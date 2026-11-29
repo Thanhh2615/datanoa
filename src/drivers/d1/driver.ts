@@ -324,6 +324,15 @@ function resolveD1Endpoint(profile: ConnectionProfile, authToken?: string): stri
     if (!validated.ok) {
       throw new DatabaseDriverError(validated.error, 'INVALID_ENDPOINT', 'd1')
     }
+    const parsedCustom = new URL(validated.url)
+    if (
+      /^\/client\/v4\/accounts\/[a-zA-Z0-9_-]{1,128}\/d1\/database\/[a-zA-Z0-9_-]{1,128}\/?$/i.test(
+        parsedCustom.pathname
+      )
+    ) {
+      parsedCustom.pathname = `${parsedCustom.pathname.replace(/\/+$/, '')}/query`
+      return parsedCustom.toString()
+    }
     return validated.url
   }
   const accountId = (profile.d1AccountId || '').trim()
@@ -395,7 +404,14 @@ export class D1Session implements IDatabaseSession {
     const headers = this.buildHeaders()
     try {
       const parsedEndpoint = new URL(this.endpoint)
-      if (this.tlsOptions !== undefined && parsedEndpoint.protocol === 'https:') {
+      if (this.tlsOptions !== undefined) {
+        if (parsedEndpoint.protocol !== 'https:') {
+          throw new DatabaseDriverError(
+            'Refusing to send Cloudflare D1 request over plaintext HTTP when TLS options are explicitly configured.',
+            'TLS_REQUIRED',
+            'd1'
+          )
+        }
         const res = await sendD1HttpsPost(
           parsedEndpoint,
           headers,

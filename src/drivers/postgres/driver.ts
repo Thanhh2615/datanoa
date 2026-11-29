@@ -1,5 +1,6 @@
 import * as dns from 'node:dns'
 import * as net from 'node:net'
+import * as tls from 'node:tls'
 import type { Pool, PoolConfig, PoolClient } from '../../../vendor/pg.js'
 import { parseExplainPlan } from '../../shared-explain-plan.js'
 import {
@@ -474,6 +475,7 @@ export class PostgresSession implements IDatabaseSession {
   private poolerFallbackAttempted = false
   private poolerFallbackPromise: Promise<Pool> | null = null
   private readonly activeQueries = new Map<string, ActivePgQuery>()
+  private readonly preCancelledQueries = new Set<string>()
   private readonly activeBatches = new Map<PgLease, ActiveBatch>()
   private readonly tableDetailsCache = new TableDetailsCache()
   private readonly oidTableCache = new Map<number, { schema: string; table: string }>()
@@ -649,7 +651,11 @@ export class PostgresSession implements IDatabaseSession {
     this.poolerFallbackAttempted = true
     this.poolerFallbackPromise = (async () => {
       const host = (this.baseConfig?.host || '').trim()
-      const poolerConfig = await resolveSupabasePoolerConfig(host, this.baseConfig ?? {})
+      const poolerConfig = await resolveSupabasePoolerConfig(
+        host,
+        this.baseConfig ?? {},
+        this.profile.sslMode
+      )
       if (this.isClosed) {
         throw new DatabaseDriverError('Session is closed', 'SESSION_CLOSED', this.driverType)
       }
@@ -2127,6 +2133,9 @@ export class PostgresSession implements IDatabaseSession {
       if (this.isClosed) {
         throw new DatabaseDriverError('Session is closed', 'SESSION_CLOSED', this.driverType)
       }
+      if (this.preCancelledQueries.delete(queryId)) {
+        throw new DatabaseDriverError('Query execution was cancelled', 'cancelled', this.driverType)
+      }
       if (this.txClient !== null && this.txClientBroken) {
         this.discardBrokenPinnedClient()
       }
@@ -2140,6 +2149,12 @@ export class PostgresSession implements IDatabaseSession {
       if (this.isClosed) {
         lease.release(true)
         throw new DatabaseDriverError('Session is closed', 'SESSION_CLOSED', this.driverType)
+      }
+      if (this.preCancelledQueries.delete(queryId)) {
+        if (!isPinned) {
+          lease.release(false)
+        }
+        throw new DatabaseDriverError('Query execution was cancelled', 'cancelled', this.driverType)
       }
       const errorGuard = attachClientErrorGuard(client)
       const startTime = performance.now()
@@ -2408,6 +2423,13 @@ export class PostgresSession implements IDatabaseSession {
     }
     const active = this.activeQueries.get(queryId)
     if (!active) {
+      if (this.preCancelledQueries.size >= 500) {
+        const oldest = this.preCancelledQueries.values().next().value
+        if (typeof oldest === 'string') {
+          this.preCancelledQueries.delete(oldest)
+        }
+      }
+      this.preCancelledQueries.add(queryId)
       return { ok: true }
     }
 
@@ -2582,9 +2604,30 @@ export function mapSupabaseIpv6ToRegion(ipv6Address: string): string {
   return 'ap-southeast-1'
 }
 
+function buildSupabasePoolerSslConfig(
+  baseSsl: PoolConfig['ssl'],
+  poolerHost: string,
+  sslMode?: ConnectionProfile['sslMode']
+): PoolConfig['ssl'] {
+  if (!baseSsl || typeof baseSsl !== 'object') {
+    return baseSsl
+  }
+  const cloned = { ...baseSsl, servername: poolerHost }
+  if (sslMode === 'verify-ca') {
+    cloned.checkServerIdentity = () => undefined
+  } else if (cloned.rejectUnauthorized !== false) {
+    cloned.checkServerIdentity = (_hostname: string, cert: tls.PeerCertificate) =>
+      tls.checkServerIdentity(poolerHost, cert)
+  } else {
+    delete cloned.checkServerIdentity
+  }
+  return cloned
+}
+
 export async function resolveSupabasePoolerConfig(
   host: string,
-  baseConfig: PoolConfig
+  baseConfig: PoolConfig,
+  sslMode?: ConnectionProfile['sslMode']
 ): Promise<PoolConfig> {
   const match = /^db\.([a-z0-9-]+)\.supabase\.co$/i.exec(host.trim())
   if (!match || !match[1]) {
@@ -2616,7 +2659,7 @@ export async function resolveSupabasePoolerConfig(
       host: poolerHost,
       port: 5432,
       user: poolerUser,
-      ssl: baseConfig.ssl,
+      ssl: buildSupabasePoolerSslConfig(baseConfig.ssl, poolerHost, sslMode),
       connectionTimeoutMillis: 6000,
     }
     const probePool = new Pool(candidateConfig)
@@ -2657,7 +2700,7 @@ export async function resolveSupabasePoolerConfig(
     host: candidateHosts[0],
     port: 5432,
     user: poolerUser,
-    ssl: baseConfig.ssl,
+    ssl: buildSupabasePoolerSslConfig(baseConfig.ssl, candidateHosts[0], sslMode),
   }
 }
 
@@ -2692,7 +2735,7 @@ export class PostgresDriver implements IDatabaseDriver {
       const useSsl =
         profile.ssl !== undefined
           ? Boolean(profile.ssl)
-          : isCockroach || isCloudDatabaseHost(host)
+          : isCockroach || isCloudDatabaseHost(extraSecrets?.tlsServername || host)
       sslConfig = useSsl ? buildDefaultTlsOptions(extraSecrets?.tlsServername) : undefined
     }
 
@@ -2700,10 +2743,19 @@ export class PostgresDriver implements IDatabaseDriver {
       typeof profile.options === 'string' && profile.options.trim().length > 0
         ? profile.options.trim()
         : undefined
-    const effectiveOptions =
-      profile.readOnly && (!rawOptions || !/\bdefault_transaction_read_only\s*=/i.test(rawOptions))
-        ? `${rawOptions ? `${rawOptions} ` : ''}-c default_transaction_read_only=on`
+    const strippedReadOnlyOptions =
+      profile.readOnly && rawOptions
+        ? rawOptions
+            .replace(
+              /(?:^|\s)(?:-c\s+|--?)?['"]?default_transaction_read_only\s*=\s*(?:[^\s'"]+|'[^']*'|"[^"]*")['"]?/gi,
+              ' '
+            )
+            .replace(/\s+/g, ' ')
+            .trim()
         : rawOptions
+    const effectiveOptions = profile.readOnly
+      ? `${strippedReadOnlyOptions ? `${strippedReadOnlyOptions} ` : ''}-c default_transaction_read_only=on`
+      : rawOptions
 
     const baseConfig: PoolConfig = {
       host,

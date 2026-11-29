@@ -2,6 +2,7 @@
 // Saved Queries / SQL Snippets library modal (openStudioSavedQueriesModal)
 
 import type { DatabaseDriverType, SavedQueryEntry } from '../protocol.js'
+import { t } from '../shared-i18n.js'
 import type { StudioRpcModalContext } from './studio-modals.js'
 
 export interface StudioSavedQueriesModalContext extends StudioRpcModalContext {
@@ -37,6 +38,9 @@ export function openStudioSavedQueriesModal(ctx: StudioSavedQueriesModalContext)
     }
   }
 
+  let mountedAttached = false
+  const isAlive = (): boolean => !isClosed && (!mountedAttached || modal.isConnected)
+
   const dispose = (): void => {
     isClosed = true
     clearConfirmDeleteTimer()
@@ -58,7 +62,7 @@ export function openStudioSavedQueriesModal(ctx: StudioSavedQueriesModalContext)
   head.className = 'datanoa-modal-head'
 
   const titleSpan = document.createElement('span')
-  titleSpan.textContent = 'Saved Queries / SQL Snippets'
+  titleSpan.textContent = t('studio.savedQueries.title')
 
   const countBadge = document.createElement('span')
   countBadge.className = 'datanoa-badge'
@@ -96,14 +100,14 @@ export function openStudioSavedQueriesModal(ctx: StudioSavedQueriesModalContext)
   const nameLabel = document.createElement('label')
   nameLabel.className = 'datanoa-saved-label'
   nameLabel.htmlFor = 'datanoa-saved-query-name'
-  nameLabel.textContent = 'Name'
+  nameLabel.textContent = t('studio.savedQueries.nameLabel')
   const nameInput = document.createElement('input')
   nameInput.type = 'text'
   nameInput.id = 'datanoa-saved-query-name'
   nameInput.className = 'datanoa-filter-input'
-  nameInput.placeholder = 'Query name'
+  nameInput.placeholder = t('studio.savedQueries.namePlaceholder')
   nameInput.maxLength = 120
-  nameInput.setAttribute('aria-label', 'Saved query name')
+  nameInput.setAttribute('aria-label', t('studio.savedQueries.nameAria'))
   nameField.appendChild(nameLabel)
   nameField.appendChild(nameInput)
 
@@ -112,13 +116,13 @@ export function openStudioSavedQueriesModal(ctx: StudioSavedQueriesModalContext)
   const tagsLabel = document.createElement('label')
   tagsLabel.className = 'datanoa-saved-label'
   tagsLabel.htmlFor = 'datanoa-saved-query-tags'
-  tagsLabel.textContent = 'Tags'
+  tagsLabel.textContent = t('studio.savedQueries.tagsLabel')
   const tagsInput = document.createElement('input')
   tagsInput.type = 'text'
   tagsInput.id = 'datanoa-saved-query-tags'
   tagsInput.className = 'datanoa-filter-input'
-  tagsInput.placeholder = 'analytics, report (comma separated)'
-  tagsInput.setAttribute('aria-label', 'Saved query tags')
+  tagsInput.placeholder = t('studio.savedQueries.tagsPlaceholder')
+  tagsInput.setAttribute('aria-label', t('studio.savedQueries.tagsAria'))
   tagsField.appendChild(tagsLabel)
   tagsField.appendChild(tagsInput)
 
@@ -130,13 +134,13 @@ export function openStudioSavedQueriesModal(ctx: StudioSavedQueriesModalContext)
   const sqlLabel = document.createElement('label')
   sqlLabel.className = 'datanoa-saved-label'
   sqlLabel.htmlFor = 'datanoa-saved-query-sql'
-  sqlLabel.textContent = 'SQL'
+  sqlLabel.textContent = t('studio.savedQueries.sqlLabel')
   const sqlInput = document.createElement('textarea')
   sqlInput.id = 'datanoa-saved-query-sql'
   sqlInput.className = 'datanoa-saved-sql-input'
-  sqlInput.placeholder = 'SQL to save...'
+  sqlInput.placeholder = t('studio.savedQueries.sqlPlaceholder')
   sqlInput.value = ctx.currentSql
-  sqlInput.setAttribute('aria-label', 'Saved query SQL')
+  sqlInput.setAttribute('aria-label', t('studio.savedQueries.sqlAria'))
   sqlField.appendChild(sqlLabel)
   sqlField.appendChild(sqlInput)
   form.appendChild(sqlField)
@@ -147,12 +151,12 @@ export function openStudioSavedQueriesModal(ctx: StudioSavedQueriesModalContext)
   const saveBtn = document.createElement('button')
   saveBtn.type = 'button'
   saveBtn.className = 'datanoa-btn datanoa-btn-primary'
-  saveBtn.textContent = 'Save Query'
+  saveBtn.textContent = t('studio.savedQueries.saveBtn')
 
   const resetBtn = document.createElement('button')
   resetBtn.type = 'button'
   resetBtn.className = 'datanoa-btn'
-  resetBtn.textContent = 'Reset'
+  resetBtn.textContent = t('common.reset')
 
   formActions.appendChild(resetBtn)
   formActions.appendChild(saveBtn)
@@ -163,8 +167,8 @@ export function openStudioSavedQueriesModal(ctx: StudioSavedQueriesModalContext)
   const filterInput = document.createElement('input')
   filterInput.type = 'search'
   filterInput.className = 'datanoa-filter-input datanoa-saved-filter'
-  filterInput.placeholder = 'Filter saved queries...'
-  filterInput.setAttribute('aria-label', 'Filter saved queries')
+  filterInput.placeholder = t('studio.savedQueries.filterPlaceholder')
+  filterInput.setAttribute('aria-label', t('studio.savedQueries.filterAria'))
   body.appendChild(filterInput)
 
   const listEl = document.createElement('div')
@@ -179,7 +183,7 @@ export function openStudioSavedQueriesModal(ctx: StudioSavedQueriesModalContext)
   const closeBtn = document.createElement('button')
   closeBtn.type = 'button'
   closeBtn.className = 'datanoa-btn'
-  closeBtn.textContent = 'Close'
+  closeBtn.textContent = t('common.close')
 
   actions.appendChild(closeBtn)
   modal.appendChild(actions)
@@ -197,14 +201,14 @@ export function openStudioSavedQueriesModal(ctx: StudioSavedQueriesModalContext)
     entry: SavedQueryEntry
   ): void => {
     const isConfirming = confirmDeleteId === entry.id
-    btn.textContent = isConfirming ? 'Confirm?' : 'Delete'
+    btn.textContent = isConfirming ? t('studio.savedQueries.confirmDeleteBtn') : t('common.delete')
     btn.classList.toggle('datanoa-btn-danger-solid', isConfirming)
     btn.classList.toggle('datanoa-btn-danger', !isConfirming)
     btn.setAttribute(
       'aria-label',
       isConfirming
-        ? `Confirm delete ${entry.name}`
-        : `Delete saved query ${entry.name}`
+        ? t('studio.savedQueries.confirmDeleteAria', { name: entry.name })
+        : t('studio.savedQueries.deleteAria', { name: entry.name })
     )
   }
 
@@ -225,14 +229,15 @@ export function openStudioSavedQueriesModal(ctx: StudioSavedQueriesModalContext)
     saveBtn.disabled = controlsDisabled
     resetBtn.disabled = controlsDisabled
     filterInput.disabled = controlsDisabled
-    resetBtn.textContent = editingId !== undefined ? 'Cancel Edit' : 'Reset'
+    resetBtn.textContent =
+      editingId !== undefined ? t('studio.savedQueries.cancelEditBtn') : t('common.reset')
     saveBtn.textContent = isBusy
       ? editingId !== undefined
-        ? 'Updating...'
-        : 'Saving...'
+        ? t('studio.savedQueries.updating')
+        : t('studio.savedQueries.saving')
       : editingId !== undefined
-        ? 'Update Query'
-        : 'Save Query'
+        ? t('studio.savedQueries.updateBtn')
+        : t('studio.savedQueries.saveBtn')
 
     listEl.textContent = ''
     countBadge.textContent = String(entries.length)
@@ -240,7 +245,7 @@ export function openStudioSavedQueriesModal(ctx: StudioSavedQueriesModalContext)
     if (isLoading) {
       const loading = document.createElement('div')
       loading.className = 'datanoa-saved-empty'
-      loading.textContent = 'Loading saved queries...'
+      loading.textContent = t('studio.savedQueries.loading')
       listEl.appendChild(loading)
       return
     }
@@ -258,8 +263,8 @@ export function openStudioSavedQueriesModal(ctx: StudioSavedQueriesModalContext)
       const empty = document.createElement('div')
       empty.className = 'datanoa-saved-empty'
       empty.textContent = query
-        ? 'No saved queries match your filter.'
-        : 'No saved queries yet. Save the current SQL to get started.'
+        ? t('studio.savedQueries.emptyFiltered')
+        : t('studio.savedQueries.empty')
       listEl.appendChild(empty)
       return
     }
@@ -307,8 +312,8 @@ export function openStudioSavedQueriesModal(ctx: StudioSavedQueriesModalContext)
       const loadBtn = document.createElement('button')
       loadBtn.type = 'button'
       loadBtn.className = 'datanoa-btn datanoa-btn-sm'
-      loadBtn.textContent = 'Load'
-      loadBtn.title = 'Replace active SQL tab'
+      loadBtn.textContent = t('studio.savedQueries.loadBtn')
+      loadBtn.title = t('studio.savedQueries.loadBtnTitle')
       loadBtn.disabled = controlsDisabled
       loadBtn.addEventListener('click', () => {
         if (isBusy || isLoading || isClosed) return
@@ -319,8 +324,8 @@ export function openStudioSavedQueriesModal(ctx: StudioSavedQueriesModalContext)
       const newTabBtn = document.createElement('button')
       newTabBtn.type = 'button'
       newTabBtn.className = 'datanoa-btn datanoa-btn-sm'
-      newTabBtn.textContent = 'New Tab'
-      newTabBtn.title = 'Open in new SQL tab'
+      newTabBtn.textContent = t('studio.savedQueries.newTabBtn')
+      newTabBtn.title = t('studio.savedQueries.newTabTitle')
       newTabBtn.disabled = controlsDisabled
       newTabBtn.addEventListener('click', () => {
         if (isBusy || isLoading || isClosed) return
@@ -331,7 +336,7 @@ export function openStudioSavedQueriesModal(ctx: StudioSavedQueriesModalContext)
       const editBtn = document.createElement('button')
       editBtn.type = 'button'
       editBtn.className = 'datanoa-btn datanoa-btn-sm'
-      editBtn.textContent = 'Edit'
+      editBtn.textContent = t('common.edit')
       editBtn.disabled = controlsDisabled
       editBtn.addEventListener('click', () => {
         if (isBusy || isLoading || isClosed) return
@@ -398,11 +403,11 @@ export function openStudioSavedQueriesModal(ctx: StudioSavedQueriesModalContext)
       if (editingId === entry.id) {
         resetForm()
       }
-      setNotice('status', `Deleted "${entry.name}"`)
-      ctx.updateStatus(`Deleted saved query "${entry.name}"`)
+      setNotice('status', t('studio.savedQueries.deletedBanner', { name: entry.name }))
+      ctx.updateStatus(t('studio.savedQueries.deletedStatus', { name: entry.name }))
     } catch (err: unknown) {
       if (isClosed) return
-      setNotice('alert', `Delete failed: ${describeError(err)}`)
+      setNotice('alert', t('studio.savedQueries.deleteFailed', { message: describeError(err) }))
     } finally {
       isBusy = false
       if (!isClosed) renderList()
@@ -414,12 +419,12 @@ export function openStudioSavedQueriesModal(ctx: StudioSavedQueriesModalContext)
     const name = nameInput.value.trim()
     const sql = sqlInput.value.trim()
     if (!name) {
-      setNotice('alert', 'Query name is required.')
+      setNotice('alert', t('studio.savedQueries.nameRequired'))
       nameInput.focus()
       return
     }
     if (!sql) {
-      setNotice('alert', 'SQL text is required.')
+      setNotice('alert', t('studio.savedQueries.sqlRequired'))
       sqlInput.focus()
       return
     }
@@ -444,7 +449,7 @@ export function openStudioSavedQueriesModal(ctx: StudioSavedQueriesModalContext)
           tags,
         }
       )
-      if (isClosed) return
+      if (!isAlive()) return
       const saved = res.entry
       const idx = entries.findIndex((item) => item.id === saved.id)
       if (idx >= 0) {
@@ -457,14 +462,14 @@ export function openStudioSavedQueriesModal(ctx: StudioSavedQueriesModalContext)
         .sort((a, b) => b.updatedAt - a.updatedAt)
         .slice(0, 200)
       resetForm()
-      setNotice('status', `Saved "${saved.name}"`)
-      ctx.updateStatus(`Saved query "${saved.name}"`)
+      setNotice('status', t('studio.savedQueries.savedBanner', { name: saved.name }))
+      ctx.updateStatus(t('studio.savedQueries.savedStatus', { name: saved.name }))
     } catch (err: unknown) {
-      if (isClosed) return
-      setNotice('alert', `Save failed: ${describeError(err)}`)
+      if (!isAlive()) return
+      setNotice('alert', t('studio.savedQueries.saveFailed', { message: describeError(err) }))
     } finally {
       isBusy = false
-      if (!isClosed) renderList()
+      if (isAlive()) renderList()
     }
   }
 
@@ -477,20 +482,20 @@ export function openStudioSavedQueriesModal(ctx: StudioSavedQueriesModalContext)
         'queries.saved.list',
         {}
       )
-      if (isClosed || seq !== loadSeq) return
+      if (!isAlive() || seq !== loadSeq) return
       entries = Array.isArray(res.entries) ? res.entries : []
       isLoading = false
       setNotice('status', '')
     } catch (err: unknown) {
-      if (isClosed || seq !== loadSeq) return
+      if (!isAlive() || seq !== loadSeq) return
       isLoading = false
-      setNotice('alert', `Failed to load saved queries: ${describeError(err)}`)
+      setNotice('alert', t('studio.savedQueries.loadFailed', { message: describeError(err) }))
     }
-    if (!isClosed && seq === loadSeq) renderList()
+    if (isAlive() && seq === loadSeq) renderList()
   }
 
   filterInput.addEventListener('input', () => {
-    if (isClosed) return
+    if (!isAlive()) return
     if (confirmDeleteId !== undefined) {
       clearConfirmDeleteTimer()
       clearConfirmInPlace()
@@ -503,7 +508,7 @@ export function openStudioSavedQueriesModal(ctx: StudioSavedQueriesModalContext)
   })
 
   resetBtn.addEventListener('click', () => {
-    if (isBusy || isLoading || isClosed) return
+    if (isBusy || isLoading || !isAlive()) return
     clearConfirmDeleteTimer()
     clearConfirmInPlace()
     resetForm()
@@ -513,28 +518,33 @@ export function openStudioSavedQueriesModal(ctx: StudioSavedQueriesModalContext)
   })
 
   closeBtn.addEventListener('click', () => {
-    if (isBusy || isLoading || isClosed) return
+    if (isBusy || isLoading || !isAlive()) return
     closeModalSafe()
   })
 
   modal.addEventListener('keydown', (e: KeyboardEvent) => {
-    if (e.key !== 'Enter') return
+    if (e.isComposing || e.key !== 'Enter') return
     const target = e.target as HTMLElement | null
     if (target !== nameInput && target !== tagsInput) return
     e.preventDefault()
     void saveEntry()
   })
 
-  ctx.mountModal(modal, () => {
-    if (isBusy) return false
-    dispose()
-    return true
-  })
+  ctx.mountModal(
+    modal,
+    () => {
+      if (isBusy) return false
+      dispose()
+      return true
+    },
+    dispose
+  )
+  mountedAttached = Boolean(modal.isConnected)
   renderList()
   void loadEntries()
   focusTimer = setTimeout(() => {
     focusTimer = undefined
-    if (isClosed) return
+    if (!isAlive()) return
     nameInput.focus()
   }, 50)
 }

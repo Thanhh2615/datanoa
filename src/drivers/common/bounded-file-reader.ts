@@ -9,11 +9,22 @@ import * as fs from 'node:fs'
 export async function readRegularFileBounded(
   filePath: string,
   maxBytes: number,
-  label: string
+  label: string,
+  options?: { noFollow?: boolean }
 ): Promise<Buffer> {
+  if (options?.noFollow) {
+    const lst = await fs.promises.lstat(filePath)
+    if (lst.isSymbolicLink()) {
+      throw new Error(`${label} "${filePath}" must not be a symbolic link`)
+    }
+    if (!lst.isFile()) {
+      throw new Error(`${label} "${filePath}" is not a regular file`)
+    }
+  }
   const openFlags =
     fs.constants.O_RDONLY |
-    (typeof fs.constants.O_NONBLOCK === 'number' ? fs.constants.O_NONBLOCK : 0)
+    (typeof fs.constants.O_NONBLOCK === 'number' ? fs.constants.O_NONBLOCK : 0) |
+    (options?.noFollow && typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0)
   let handle: fs.promises.FileHandle | undefined
   const chunks: Buffer[] = []
   const chunkBuf = Buffer.allocUnsafe(Math.min(65_536, Math.max(1024, maxBytes + 1)))

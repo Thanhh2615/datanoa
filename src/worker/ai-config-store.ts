@@ -72,6 +72,7 @@ export interface ResolvedAiRoleConfig {
 
 export interface ResolvedDualAiConfig {
   sync: boolean
+  uiLanguage: AiExplainLanguage
   explainLanguage: AiExplainLanguage
   explainMaxTokens: number
   autocomplete: ResolvedAiRoleConfig
@@ -238,12 +239,14 @@ export class AiConfigStore {
 
   private async pinExistingKeyForRole(role: AiRole): Promise<void> {
     const { secretKey, addressKey, urlSettingKey } = keySlotFor(role)
+    const secretPinKey = `${secretKey}.address`
     const pinned = await this.orca.storage.get(addressKey)
     if ((await this.orca.secrets.get(secretKey)) && (typeof pinned !== 'string' || !pinned.trim())) {
       const url = String((await this.orca.settings.get(urlSettingKey)) ?? DEFAULT_AI_BASE_URL).trim()
       const checked = validateAiBaseUrl(url, { hasApiKey: true })
       if (checked.ok) {
         await this.orca.storage.set(addressKey, checked.url)
+        await this.orca.secrets.set(secretPinKey, checked.url).catch(() => {})
       }
     }
   }
@@ -261,12 +264,22 @@ export class AiConfigStore {
 
   async savedKeyFor(role: AiRole, baseUrl: string): Promise<string> {
     await this.pinReady
+    await this.keyWriteQueue
     const { secretKey, addressKey } = keySlotFor(role)
-    const [key, pinned] = await Promise.all([
+    const secretPinKey = `${secretKey}.address`
+    const [key, secretPin, pinned] = await Promise.all([
       this.orca.secrets.get(secretKey).then((v) => v ?? ''),
+      this.orca.secrets.get(secretPinKey).then((v) => v ?? '').catch(() => ''),
       this.orca.storage.get(addressKey),
     ])
-    if (!key || typeof pinned !== 'string' || !pinned.trim() || !sameAddress(pinned, baseUrl)) {
+    if (!key) {
+      return ''
+    }
+    const storagePin = typeof pinned === 'string' ? pinned.trim() : ''
+    if (!storagePin || !sameAddress(storagePin, baseUrl)) {
+      return ''
+    }
+    if (secretPin.trim() && !sameAddress(secretPin, baseUrl)) {
       return ''
     }
     return key
@@ -321,6 +334,7 @@ export class AiConfigStore {
       MIN_EXPLAIN_MAX_TOKENS,
       MAX_EXPLAIN_MAX_TOKENS
     )
+    const uiLanguage = parseExplainLanguage(settings.uiLanguage)
     const explainLanguage = parseExplainLanguage(settings.aiExplainLanguage)
 
     const autoFormat = parseFormat(settings.aiFormat)
@@ -380,7 +394,7 @@ export class AiConfigStore {
           maxTokens: explainMaxTokens,
         },
       }
-      return { sync, explainLanguage, explainMaxTokens, autocomplete, explain }
+      return { sync, uiLanguage, explainLanguage, explainMaxTokens, autocomplete, explain }
     }
 
     const expFormat = parseFormat(settings.aiExplainFormat)
@@ -432,7 +446,7 @@ export class AiConfigStore {
       },
     }
 
-    return { sync, explainLanguage, explainMaxTokens, autocomplete, explain }
+    return { sync, uiLanguage, explainLanguage, explainMaxTokens, autocomplete, explain }
   }
 
   async setKey(input: {
@@ -445,6 +459,7 @@ export class AiConfigStore {
       await this.pinReady
       const role = parseAiRole(input?.role)
       const { secretKey, addressKey, urlSettingKey } = keySlotFor(role)
+      const secretPinKey = `${secretKey}.address`
       const trimmed = typeof input?.key === 'string' ? input.key.trim() : ''
       if (trimmed) {
         await this.sessionManager.assertSecureSecretStorage()
@@ -456,10 +471,34 @@ export class AiConfigStore {
         if (!checked.ok) {
           throw createHostError('invalid_params', checked.error)
         }
-        await this.orca.secrets.set(secretKey, trimmed)
-        await this.orca.storage.set(addressKey, checked.url)
+        const prevSecret = await this.orca.secrets.get(secretKey).catch(() => null)
+        const prevSecretPin = await this.orca.secrets.get(secretPinKey).catch(() => null)
+        const prevAddress = await this.orca.storage.get(addressKey).catch(() => null)
+        try {
+          await this.orca.secrets.set(secretPinKey, checked.url)
+          await this.orca.secrets.set(secretKey, trimmed)
+          await this.orca.storage.set(addressKey, checked.url)
+        } catch (writeErr) {
+          if (typeof prevSecret === 'string' && prevSecret.length > 0) {
+            await this.orca.secrets.set(secretKey, prevSecret).catch(() => {})
+          } else {
+            await this.orca.secrets.delete(secretKey).catch(() => {})
+          }
+          if (typeof prevSecretPin === 'string' && prevSecretPin.length > 0) {
+            await this.orca.secrets.set(secretPinKey, prevSecretPin).catch(() => {})
+          } else {
+            await this.orca.secrets.delete(secretPinKey).catch(() => {})
+          }
+          if (typeof prevAddress === 'string' && prevAddress.trim().length > 0) {
+            await this.orca.storage.set(addressKey, prevAddress).catch(() => {})
+          } else {
+            await this.orca.storage.delete(addressKey).catch(() => {})
+          }
+          throw writeErr
+        }
       } else {
         await this.orca.secrets.delete(secretKey)
+        await this.orca.secrets.delete(secretPinKey).catch(() => {})
         await this.orca.storage.delete(addressKey)
         const settings = await this.orca.settings.get()
         const sync = settings.aiSync === undefined ? true : settings.aiSync === true
@@ -467,18 +506,28 @@ export class AiConfigStore {
         if (shouldClearSibling) {
           const siblingRole: AiRole = role === 'autocomplete' ? 'explain' : 'autocomplete'
           const sibling = keySlotFor(siblingRole)
+          const siblingSecretPinKey = `${sibling.secretKey}.address`
           const savedOwnUrl = String(settings[urlSettingKey] ?? DEFAULT_AI_BASE_URL).trim()
           const savedAutoUrl = String(settings.aiBaseUrl ?? DEFAULT_AI_BASE_URL).trim()
           const inputUrl = typeof input?.baseUrl === 'string' ? input.baseUrl.trim() : ''
-          const siblingPinned = await this.orca.storage.get(sibling.addressKey)
+          const [siblingStoragePin, siblingSecretPin] = await Promise.all([
+            this.orca.storage.get(sibling.addressKey),
+            this.orca.secrets.get(siblingSecretPinKey).catch(() => null),
+          ])
+          const siblingPinned =
+            typeof siblingSecretPin === 'string' && siblingSecretPin.trim()
+              ? siblingSecretPin.trim()
+              : typeof siblingStoragePin === 'string'
+                ? siblingStoragePin.trim()
+                : ''
           if (
-            typeof siblingPinned === 'string' &&
-            siblingPinned.trim() &&
+            siblingPinned &&
             ((inputUrl && sameAddress(siblingPinned, inputUrl)) ||
               (savedOwnUrl && sameAddress(siblingPinned, savedOwnUrl)) ||
               (savedAutoUrl && sameAddress(siblingPinned, savedAutoUrl)))
           ) {
             await this.orca.secrets.delete(sibling.secretKey)
+            await this.orca.secrets.delete(siblingSecretPinKey).catch(() => {})
             await this.orca.storage.delete(sibling.addressKey)
           }
         }

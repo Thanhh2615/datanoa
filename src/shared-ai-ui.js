@@ -3,11 +3,14 @@ import {
   DEFAULT_EXPLAIN_SVG_PALETTE,
   buildExplainNodePopoverData,
   clampExplainViewport,
+  normalizeExplainSeverity,
   renderExplainPlanSvg,
+  translateExplainWarnings,
 } from './shared-explain-svg.js'
+import { formatNumber, t, tp } from './shared-i18n.js'
 
 export const AI_EXPLAIN_LANGUAGE_OPTIONS = [
-  { value: 'auto', label: 'Auto (IDE locale)' },
+  { value: 'auto', label: 'Auto (IDE locale)', labelKey: 'shared.ai.lang.auto' },
   { value: 'vi', label: 'Tiếng Việt' },
   { value: 'en', label: 'English' },
   { value: 'ja', label: '日本語' },
@@ -53,41 +56,49 @@ export const AI_PRESET_OPTIONS = [
   {
     id: 'ollama',
     label: 'Ollama (local)',
+    labelKey: 'shared.ai.preset.ollama',
     format: 'ollama',
     baseUrl: 'http://localhost:11434/v1',
     model: 'qwen2.5-coder:1.5b',
     keyKind: 'none',
     keyPlaceholder: 'Optional for local Ollama',
+    keyPlaceholderKey: 'shared.ai.keyPlaceholder.ollama',
     editableUrl: true,
   },
   {
     id: 'mistral',
     label: 'Mistral Codestral',
+    labelKey: 'shared.ai.preset.mistral',
     format: 'mistral-fim',
     baseUrl: 'https://api.mistral.ai/v1',
     model: 'codestral-latest',
     keyKind: 'required',
     keyPlaceholder: 'Mistral API key...',
+    keyPlaceholderKey: 'shared.ai.keyPlaceholder.mistral',
     editableUrl: false,
   },
   {
     id: 'custom-openai',
     label: 'Custom (OpenAI compatible)',
+    labelKey: 'shared.ai.preset.customOpenAi',
     format: 'openai',
     baseUrl: '',
     model: '',
     keyKind: 'optional',
     keyPlaceholder: 'Optional API key...',
+    keyPlaceholderKey: 'shared.ai.keyPlaceholder.optional',
     editableUrl: true,
   },
   {
     id: 'custom-anthropic',
     label: 'Custom (Anthropic compatible)',
+    labelKey: 'shared.ai.preset.customAnthropic',
     format: 'anthropic',
     baseUrl: '',
     model: '',
     keyKind: 'optional',
     keyPlaceholder: 'Optional API key...',
+    keyPlaceholderKey: 'shared.ai.keyPlaceholder.optional',
     editableUrl: true,
   },
 ]
@@ -233,7 +244,10 @@ function describeEndpointDestination(baseUrl, fallbackDestination, fallbackHost)
         return {
           destination,
           host,
-          label: `${destination === 'local' ? 'Local' : 'Remote'} · ${host}`,
+          label: t(
+            destination === 'local' ? 'shared.ai.dest.localHost' : 'shared.ai.dest.remoteHost',
+            { host }
+          ),
         }
       }
     } catch {
@@ -241,14 +255,22 @@ function describeEndpointDestination(baseUrl, fallbackDestination, fallbackHost)
     }
   }
   if (fallbackDestination === 'local') {
-    const host = String(fallbackHost || 'localhost')
-    return { destination: 'local', host, label: `Local · ${host}` }
+    const host = String(fallbackHost || t('shared.ai.dest.defaultLocalHost'))
+    return {
+      destination: 'local',
+      host,
+      label: t('shared.ai.dest.localHost', { host }),
+    }
   }
   if (fallbackDestination === 'remote') {
-    const host = String(fallbackHost || 'external')
-    return { destination: 'remote', host, label: `Remote · ${host}` }
+    const host = String(fallbackHost || t('shared.ai.dest.defaultRemoteHost'))
+    return {
+      destination: 'remote',
+      host,
+      label: t('shared.ai.dest.remoteHost', { host }),
+    }
   }
-  return { destination: 'none', host: '', label: 'No endpoint' }
+  return { destination: 'none', host: '', label: t('shared.ai.dest.none') }
 }
 
 function normalizeRoleState(role) {
@@ -311,24 +333,26 @@ function resolveSnapshotRole(snapshot, role) {
 }
 
 function formatRoleTitleSummary(role) {
-  if (role.state === 'off') return 'Off'
+  if (role.state === 'off') return t('shared.ai.state.off')
   const dest = describeEndpointDestination(role.baseUrl, role.destination, role.host)
   const destLabel = dest.destination === 'none' ? '' : dest.label
   const modelName = role.model ? role.model.trim() : ''
   const meta = [modelName, destLabel].filter(Boolean).join(' · ')
   if (role.state === 'setup') {
     const detail = role.reason || meta
-    return detail ? `Setup (${detail})` : 'Setup'
+    return detail ? t('shared.ai.state.setupDetail', { detail }) : t('shared.ai.state.setup')
   }
   if (role.state === 'error') {
     const detail = role.reason || meta
-    return detail ? `Error (${detail})` : 'Error'
+    return detail ? t('shared.ai.state.errorDetail', { detail }) : t('common.error')
   }
   if (role.state === 'slow') {
     const detail = meta || role.reason || ''
-    return detail ? `Slow (${detail})` : 'Slow'
+    return detail ? t('shared.ai.state.slowDetail', { detail }) : t('shared.ai.state.slow')
   }
-  return meta ? `Connected (${meta})` : 'Connected'
+  return meta
+    ? t('shared.ai.state.connectedDetail', { detail: meta })
+    : t('shared.ai.state.connected')
 }
 
 export function formatAiStatusBadge(snapshot) {
@@ -342,8 +366,8 @@ export function formatAiStatusBadge(snapshot) {
   if (autocompleteState === 'off' && explainState === 'off') {
     return {
       tone: 'neutral',
-      label: 'AI · Off',
-      title: 'Configure AI SQL Assistant (Autocomplete: Off · Explain & Fix: Off)',
+      label: t('shared.ai.badge.offLabel'),
+      title: t('shared.ai.badge.offTitle'),
       autocompleteTone,
       explainTone,
       autocompleteState,
@@ -363,10 +387,13 @@ export function formatAiStatusBadge(snapshot) {
     tone = 'warn'
   }
 
-  const title = `Autocomplete: ${formatRoleTitleSummary(autoRole)} | Explain & Fix: ${formatRoleTitleSummary(explainRole)}`
+  const title = t('shared.ai.badge.activeTitle', {
+    auto: formatRoleTitleSummary(autoRole),
+    explain: formatRoleTitleSummary(explainRole),
+  })
   return {
     tone,
-    label: 'Autocomplete · Explain',
+    label: t('shared.ai.badge.activeLabel'),
     title,
     autocompleteTone,
     explainTone,
@@ -485,8 +512,8 @@ export function renderAiStatusButtonContent(buttonEl, snapshot) {
     const autoDot = el('span', `datanoa-ai-dot tone-${badge.autocompleteTone}`)
     autoDot.setAttribute('aria-hidden', 'true')
     const autoText = el('span', 'datanoa-ai-role-text')
-    autoText.appendChild(el('span', 'datanoa-ai-role-full', 'Autocomplete'))
-    autoText.appendChild(el('span', 'datanoa-ai-role-short', 'Auto'))
+    autoText.appendChild(el('span', 'datanoa-ai-role-full', t('shared.ai.role.autocomplete')))
+    autoText.appendChild(el('span', 'datanoa-ai-role-short', t('shared.ai.role.autoShort')))
     autoItem.appendChild(autoDot)
     autoItem.appendChild(autoText)
 
@@ -498,7 +525,7 @@ export function renderAiStatusButtonContent(buttonEl, snapshot) {
     explainItem.setAttribute('data-state', badge.explainState)
     const explainDot = el('span', `datanoa-ai-dot tone-${badge.explainTone}`)
     explainDot.setAttribute('aria-hidden', 'true')
-    const explainText = el('span', 'datanoa-ai-role-text', 'Explain')
+    const explainText = el('span', 'datanoa-ai-role-text', t('shared.ai.role.explainShort'))
     explainItem.appendChild(explainDot)
     explainItem.appendChild(explainText)
 
@@ -992,7 +1019,7 @@ function createHighlightedSqlPre(sqlText, dialect) {
 function populateLanguageSelect(select, selected) {
   clearNode(select)
   for (const opt of AI_EXPLAIN_LANGUAGE_OPTIONS) {
-    const o = el('option', '', opt.label)
+    const o = el('option', '', opt.labelKey ? t(opt.labelKey) : opt.label)
     o.value = opt.value
     o.selected = opt.value === selected
     select.appendChild(o)
@@ -1104,14 +1131,14 @@ function createAiPanelResizer(container, edge, onResize) {
   const resizer = el('div', `datanoa-ai-resizer is-${normalizedEdge}`)
   resizer.setAttribute('role', 'separator')
   resizer.setAttribute('aria-orientation', 'horizontal')
-  resizer.setAttribute('aria-label', 'Resize AI result panel vertically')
+  resizer.setAttribute('aria-label', t('shared.ai.resizer.aria'))
   resizer.setAttribute('aria-valuemin', String(AI_PANEL_MIN_HEIGHT))
   resizer.setAttribute('aria-valuemax', String(getAiPanelMaxHeight(container, normalizedEdge)))
   if (container.dataset?.userHeight) {
     resizer.setAttribute('aria-valuenow', container.dataset.userHeight)
   }
   resizer.tabIndex = 0
-  resizer.title = 'Drag to resize vertically (double-click to reset)'
+  resizer.title = t('shared.ai.resizer.title')
 
   const grip = el('span', 'datanoa-ai-resizer-grip')
   grip.setAttribute('aria-hidden', 'true')
@@ -1606,14 +1633,14 @@ export function resolveEffectiveExplainAiPolicy(state) {
 
 function appendAiPolicyPill(titleGroup, effectivePolicy) {
   if (effectivePolicy === 'never') {
-    const policyPill = el('span', 'datanoa-ai-pill datanoa-ai-policy-pill', 'AI Blocked · Never')
+    const policyPill = el('span', 'datanoa-ai-pill datanoa-ai-policy-pill', t('shared.ai.policy.neverPill'))
     policyPill.setAttribute('data-policy', 'never')
-    policyPill.title = 'AI assistance is disabled for this connection (policy: never)'
+    policyPill.title = t('shared.ai.policy.neverTitle')
     titleGroup.appendChild(policyPill)
   } else if (effectivePolicy === 'ask') {
-    const policyPill = el('span', 'datanoa-ai-pill datanoa-ai-policy-pill', 'Policy · Ask')
+    const policyPill = el('span', 'datanoa-ai-pill datanoa-ai-policy-pill', t('shared.ai.policy.askPill'))
     policyPill.setAttribute('data-policy', 'ask')
-    policyPill.title = 'Explicit confirmation required before sending SQL/plan to AI'
+    policyPill.title = t('shared.ai.policy.askTitle')
     titleGroup.appendChild(policyPill)
   }
 }
@@ -1779,27 +1806,35 @@ function appendPanelPrivacyPills(titleGroup, state) {
   if (!state) return
   if (state.destination === 'local' || state.destination === 'remote') {
     const host = typeof state.host === 'string' ? state.host.trim() : ''
-    const prefix = state.destination === 'local' ? 'Local' : 'Remote'
-    const label = host ? `${prefix} · ${host}` : prefix
+    const isLocal = state.destination === 'local'
+    const prefix = t(isLocal ? 'shared.ai.dest.local' : 'shared.ai.dest.remote')
+    const label = host
+      ? t(isLocal ? 'shared.ai.dest.localHost' : 'shared.ai.dest.remoteHost', { host })
+      : prefix
     const destPill = el('span', 'datanoa-ai-pill datanoa-ai-dest-pill', label)
     destPill.setAttribute('data-destination', state.destination)
-    destPill.title =
-      state.destination === 'local'
-        ? `AI requests stay on local host ${host || 'localhost'}`
-        : `AI requests are sent to external host ${host || 'remote endpoint'}`
+    destPill.title = isLocal
+      ? t('shared.ai.privacy.localTitle', { host: host || t('shared.ai.dest.defaultLocalHost') })
+      : t('shared.ai.privacy.remoteTitle', {
+          host: host || t('shared.ai.privacy.remoteEndpointFallback'),
+        })
     titleGroup.appendChild(destPill)
   }
   const colorTag = typeof state.colorTag === 'string' ? state.colorTag.trim().toLowerCase() : ''
   if (colorTag === 'prod' || colorTag === 'production') {
-    const prodPill = el('span', 'datanoa-ai-pill datanoa-ai-prod-pill', 'PROD')
+    const prodPill = el('span', 'datanoa-ai-pill datanoa-ai-prod-pill', 'PROD') // i18n-ignore: technical environment tag
     prodPill.setAttribute('data-color-tag', 'prod')
-    prodPill.title = 'Production connection — review AI requests carefully'
+    prodPill.title = t('shared.ai.privacy.prodTitle')
     titleGroup.appendChild(prodPill)
   }
   const activeSchema = typeof state.activeSchema === 'string' ? state.activeSchema.trim() : ''
   if (activeSchema) {
-    const schemaPill = el('span', 'datanoa-ai-pill datanoa-ai-schema-pill', `schema: ${activeSchema}`)
-    schemaPill.title = `Active schema: ${activeSchema}`
+    const schemaPill = el(
+      'span',
+      'datanoa-ai-pill datanoa-ai-schema-pill',
+      t('shared.ai.privacy.schemaPill', { schema: activeSchema })
+    )
+    schemaPill.title = t('shared.ai.privacy.schemaTitle', { schema: activeSchema })
     titleGroup.appendChild(schemaPill)
   }
 }
@@ -1811,11 +1846,19 @@ function formatPopoverMetric(val, suffix = '') {
   return `${rounded}${suffix}`
 }
 
+const EXPLAIN_SEVERITY_LABEL_KEYS = Object.freeze({
+  critical: 'shared.explain.severity.critical',
+  high: 'shared.explain.severity.high',
+  moderate: 'shared.explain.severity.moderate',
+  low: 'shared.explain.severity.low',
+  neutral: 'shared.explain.severity.neutral',
+})
+
 function renderExplainNodePopover(node, onClose) {
   const data = buildExplainNodePopoverData(node)
   const popover = el('div', 'datanoa-explain-node-popover')
   popover.setAttribute('role', 'region')
-  popover.setAttribute('aria-label', `Plan node details: ${data.title}`)
+  popover.setAttribute('aria-label', t('shared.explain.popoverAria', { title: data.title }))
   popover.setAttribute('data-node-id', data.id)
 
   const head = el('div', 'datanoa-explain-popover-head')
@@ -1824,41 +1867,46 @@ function renderExplainNodePopover(node, onClose) {
   if (data.subtitle) {
     headLeft.appendChild(el('span', 'datanoa-ai-pill', data.subtitle))
   }
-  const sevBadge = el('span', `datanoa-ai-sev sev-${data.severity}`, data.severity)
+  const sev = normalizeExplainSeverity(data.severity)
+  const sevBadge = el('span', `datanoa-ai-sev sev-${sev}`, t(EXPLAIN_SEVERITY_LABEL_KEYS[sev]))
   headLeft.appendChild(sevBadge)
 
-  const closeBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', '×')
+  const closeBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', '×') // i18n-ignore: close symbol
   closeBtn.type = 'button'
-  closeBtn.setAttribute('aria-label', 'Close node details')
+  closeBtn.setAttribute('aria-label', t('shared.explain.closeNodeDetails'))
   closeBtn.addEventListener('click', onClose)
   head.appendChild(headLeft)
   head.appendChild(closeBtn)
   popover.appendChild(head)
 
   if (data.warnings.length > 0) {
-    const warnStrip = el('div', 'datanoa-ai-inline-warn', data.warnings.join(' · '))
+    const warnStrip = el(
+      'div',
+      'datanoa-ai-inline-warn',
+      translateExplainWarnings(data.warnings).join(' · ')
+    )
     warnStrip.setAttribute('role', 'note')
     popover.appendChild(warnStrip)
   }
 
   const metricsGrid = el('div', 'datanoa-explain-popover-metrics')
   const metricItems = [
-    ['Exclusive Cost', formatPopoverMetric(data.metrics.exclusiveCost)],
-    ['Total Cost', formatPopoverMetric(data.metrics.totalCost)],
+    [t('shared.explain.metric.exclusiveCost'), formatPopoverMetric(data.metrics.exclusiveCost)],
+    [t('shared.explain.metric.totalCost'), formatPopoverMetric(data.metrics.totalCost)],
     [
-      'Cost Share',
+      t('shared.explain.metric.costShare'),
       data.metrics.costFraction !== null ? `${Math.round(data.metrics.costFraction * 100)}%` : '—',
     ],
-    ['Exclusive Time', formatPopoverMetric(data.metrics.exclusiveTimeMs, 'ms')],
-    ['Total Time', formatPopoverMetric(data.metrics.actualTotalTimeMs, 'ms')],
+    [t('shared.explain.metric.exclusiveTime'), formatPopoverMetric(data.metrics.exclusiveTimeMs, 'ms')],
+    [t('shared.explain.metric.totalTime'), formatPopoverMetric(data.metrics.actualTotalTimeMs, 'ms')],
     [
-      'Time Share',
+      t('shared.explain.metric.timeShare'),
       data.metrics.timeFraction !== null ? `${Math.round(data.metrics.timeFraction * 100)}%` : '—',
     ],
-    ['Est. Rows', formatPopoverMetric(data.metrics.planRows)],
-    ['Actual Rows', formatPopoverMetric(data.metrics.totalActualRows)],
-    ['Loops', formatPopoverMetric(data.metrics.actualLoops)],
-    ['Workers', formatPopoverMetric(data.metrics.processCount)],
+    [t('shared.explain.metric.estRows'), formatPopoverMetric(data.metrics.planRows)],
+    [t('shared.explain.metric.actualRows'), formatPopoverMetric(data.metrics.totalActualRows)],
+    [t('shared.explain.metric.loops'), formatPopoverMetric(data.metrics.actualLoops)],
+    [t('shared.explain.metric.workers'), formatPopoverMetric(data.metrics.processCount)],
   ]
   for (const [label, val] of metricItems) {
     const box = el('div', 'datanoa-explain-popover-metric')
@@ -1971,7 +2019,9 @@ async function copyTextWithButtonFeedback(btn, text, label, callbacks) {
   if (btn && btn._copyFeedbackSeq !== seq) {
     return ok
   }
-  const statusMsg = ok ? `Copied ${label || 'text'}` : 'Clipboard write failed'
+  const statusMsg = ok
+    ? t('shared.ai.copy.copiedWithLabel', { label: label || t('shared.ai.copy.defaultLabel') })
+    : t('shared.ai.copy.failed')
   if (typeof callbacks?.onStatus === 'function') {
     callbacks.onStatus(statusMsg)
   }
@@ -1980,13 +2030,13 @@ async function copyTextWithButtonFeedback(btn, text, label, callbacks) {
     clearTimeout(btn._copyResetTimer)
     btn._copyResetTimer = undefined
   }
-  const orig = btn.dataset?.origLabel || btn._copyOrigLabel || btn.textContent || 'Copy'
+  const orig = btn.dataset?.origLabel || btn._copyOrigLabel || btn.textContent || t('common.copy')
   btn._copyOrigLabel = orig
   if (btn.dataset) {
     btn.dataset.origLabel = orig
     btn.dataset.copyState = ok ? 'copied' : 'failed'
   }
-  btn.textContent = ok ? 'Copied' : 'Clipboard write failed'
+  btn.textContent = ok ? t('common.copied') : t('shared.ai.copy.failed')
   btn.title = statusMsg
   btn.setAttribute?.('aria-label', statusMsg)
   if (typeof setTimeout === 'function') {
@@ -2052,16 +2102,19 @@ function buildExplainVisualOrRawSection(container, state, callbacks, viewState) 
     const frame = el('div', 'datanoa-explain-frame')
     const rawBar = el('div', 'datanoa-explain-summary-bar')
     const pills = el('div', 'datanoa-explain-summary-pills')
+    const rawNodeCount = plan.nodeCount ?? 0
     appendExplainMetaSegments(pills, [
       { text: plan.format || 'raw-text' },
-      { text: `${plan.nodeCount ?? 0} nodes` },
-      ...(isNormalizedFallback ? [{ text: 'Normalized JSON', warn: true }] : []),
+      { text: tp('shared.explain.nodeCount', rawNodeCount, { count: rawNodeCount }) },
+      ...(isNormalizedFallback ? [{ text: t('shared.explain.normalizedJson'), warn: true }] : []),
     ])
     const acts = el('div', 'datanoa-explain-summary-actions')
-    const copyBtnLabel = isNormalizedFallback ? 'Copy Normalized Plan' : 'Copy Raw Plan'
+    const copyBtnLabel = isNormalizedFallback
+      ? t('shared.explain.copyNormalizedPlan')
+      : t('shared.explain.copyRawPlan')
     const copyToastLabel = isNormalizedFallback
-      ? 'Summarized / Normalized Plan'
-      : 'Raw EXPLAIN plan'
+      ? t('shared.explain.normalizedPlanLabel')
+      : t('shared.explain.rawPlanLabel')
     const copyRawBtn = el(
       'button',
       'btn btn-ghost btn-sm datanoa-ai-btn datanoa-explain-copy-raw-btn',
@@ -2080,7 +2133,7 @@ function buildExplainVisualOrRawSection(container, state, callbacks, viewState) 
       const notice = el(
         'div',
         'datanoa-ai-inline-warn',
-        'Summarized / Normalized Plan (raw output truncated for size)'
+        t('shared.explain.normalizedPlanTruncatedNote')
       )
       notice.setAttribute('role', 'note')
       rawWrap.appendChild(notice)
@@ -2101,20 +2154,34 @@ function buildExplainVisualOrRawSection(container, state, callbacks, viewState) 
   const pills = el('div', 'datanoa-explain-summary-pills')
   const metaSegments = [
     { text: svgRes.summary.format },
-    { text: `${svgRes.summary.nodeCount} node${svgRes.summary.nodeCount === 1 ? '' : 's'}` },
+    { text: tp('shared.explain.nodeCount', svgRes.summary.nodeCount, { count: svgRes.summary.nodeCount }) },
   ]
   if (svgRes.summary.planningTimeMs !== null) {
-    metaSegments.push({ text: `Plan ${formatExplainDuration(svgRes.summary.planningTimeMs)}` })
+    metaSegments.push({
+      text: t('shared.explain.planDuration', {
+        duration: formatExplainDuration(svgRes.summary.planningTimeMs),
+      }),
+    })
   }
   if (svgRes.summary.executionTimeMs !== null) {
-    metaSegments.push({ text: `Exec ${formatExplainDuration(svgRes.summary.executionTimeMs)}` })
+    metaSegments.push({
+      text: t('shared.explain.execDuration', {
+        duration: formatExplainDuration(svgRes.summary.executionTimeMs),
+      }),
+    })
   }
   if (svgRes.summary.totalCost !== null) {
-    metaSegments.push({ text: `Cost ${formatPopoverMetric(svgRes.summary.totalCost)}` })
+    metaSegments.push({
+      text: t('shared.explain.costSummary', {
+        value: formatPopoverMetric(svgRes.summary.totalCost),
+      }),
+    })
   }
   if (svgRes.summary.warningCount > 0) {
     metaSegments.push({
-      text: `${svgRes.summary.warningCount} warning${svgRes.summary.warningCount === 1 ? '' : 's'}`,
+      text: tp('shared.explain.warningCount', svgRes.summary.warningCount, {
+        count: svgRes.summary.warningCount,
+      }),
       warn: true,
     })
   }
@@ -2122,27 +2189,35 @@ function buildExplainVisualOrRawSection(container, state, callbacks, viewState) 
 
   const actions = el('div', 'datanoa-explain-summary-actions')
   const zoomGroup = el('div', 'datanoa-explain-zoom-group')
-  const zoomOutBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', '−')
+  const zoomOutBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', '−') // i18n-ignore: minus symbol
   zoomOutBtn.type = 'button'
-  zoomOutBtn.setAttribute('aria-label', 'Zoom out EXPLAIN tree')
-  const zoomResetBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', '100%')
+  zoomOutBtn.setAttribute('aria-label', t('shared.explain.zoomOut'))
+  const zoomResetBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', '100%') // i18n-ignore: zoom percentage
   zoomResetBtn.type = 'button'
-  zoomResetBtn.setAttribute('aria-label', 'Reset EXPLAIN tree zoom to 100%')
-  const zoomInBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', '+')
+  zoomResetBtn.setAttribute('aria-label', t('shared.explain.zoomReset'))
+  const zoomInBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', '+') // i18n-ignore: plus symbol
   zoomInBtn.type = 'button'
-  zoomInBtn.setAttribute('aria-label', 'Zoom in EXPLAIN tree')
-  const zoomFitBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn datanoa-explain-fit-btn', 'Fit')
+  zoomInBtn.setAttribute('aria-label', t('shared.explain.zoomIn'))
+  const zoomFitBtn = el(
+    'button',
+    'btn btn-ghost btn-sm datanoa-ai-btn datanoa-explain-fit-btn',
+    t('shared.explain.zoomFitLabel')
+  )
   zoomFitBtn.type = 'button'
-  zoomFitBtn.setAttribute('aria-label', 'Fit EXPLAIN tree to view')
+  zoomFitBtn.setAttribute('aria-label', t('shared.explain.zoomFitAria'))
   zoomGroup.appendChild(zoomOutBtn)
   zoomGroup.appendChild(zoomResetBtn)
   zoomGroup.appendChild(zoomInBtn)
   zoomGroup.appendChild(zoomFitBtn)
 
-  const copySvgBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn datanoa-explain-copy-svg-btn', 'Copy SVG')
+  const copySvgBtn = el(
+    'button',
+    'btn btn-ghost btn-sm datanoa-ai-btn datanoa-explain-copy-svg-btn',
+    t('shared.explain.copySvg')
+  )
   copySvgBtn.type = 'button'
   copySvgBtn.addEventListener('click', () => {
-    triggerExplainCopy(container, copySvgBtn, callbacks, svgRes.svg, 'SVG')
+    triggerExplainCopy(container, copySvgBtn, callbacks, svgRes.svg, t('shared.explain.svgLabel'))
   })
   actions.appendChild(zoomGroup)
   actions.appendChild(copySvgBtn)
@@ -2152,13 +2227,7 @@ function buildExplainVisualOrRawSection(container, state, callbacks, viewState) 
 
   if (!plan.root || svgRes.nodes.length === 0) {
     wrap.appendChild(frame)
-    wrap.appendChild(
-      el(
-        'p',
-        'datanoa-ai-hint',
-        'No structured tree nodes could be extracted for this plan. Switch to Raw Plan to inspect the raw output.'
-      )
-    )
+    wrap.appendChild(el('p', 'datanoa-ai-hint', t('shared.explain.emptyTree')))
     return wrap
   }
 
@@ -2388,7 +2457,7 @@ function buildExplainVisualOrRawSection(container, state, callbacks, viewState) 
 
   if (Array.isArray(plan.missingIndexes) && plan.missingIndexes.length > 0) {
     const idxSec = el('div', 'datanoa-ai-section datanoa-explain-missing-indexes')
-    idxSec.appendChild(el('div', 'datanoa-ai-section-label', 'Missing Index Hints (from EXPLAIN plan)'))
+    idxSec.appendChild(el('div', 'datanoa-ai-section-label', t('shared.explain.missingIndexesHeading')))
     const list = el('div', 'datanoa-ai-list')
     for (const mi of plan.missingIndexes) {
       if (!mi?.ddl) continue
@@ -2396,13 +2465,13 @@ function buildExplainVisualOrRawSection(container, state, callbacks, viewState) 
       const top = el('div', 'datanoa-ai-item-top')
       const reasonText =
         typeof mi.impact === 'number'
-          ? `${mi.table} · Impact ${mi.impact}%`
-          : mi.table || 'Suggested index'
+          ? t('shared.explain.missingIndexImpact', { table: mi.table, impact: mi.impact })
+          : mi.table || t('shared.explain.suggestedIndexDefault')
       top.appendChild(el('span', 'datanoa-ai-item-detail', reasonText))
-      const copyDdlBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', 'Copy DDL')
+      const copyDdlBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', t('shared.explain.copyDdl'))
       copyDdlBtn.type = 'button'
       copyDdlBtn.addEventListener('click', () => {
-        triggerExplainCopy(container, copyDdlBtn, callbacks, mi.ddl, 'DDL')
+        triggerExplainCopy(container, copyDdlBtn, callbacks, mi.ddl, t('shared.explain.ddlLabel'))
       })
       top.appendChild(copyDdlBtn)
       card.appendChild(top)
@@ -2435,7 +2504,7 @@ function buildExplainAiReadyBody(container, state, callbacks) {
     const notice = el(
       'div',
       'datanoa-ai-inline-warn',
-      'Model returned unstructured text instead of a structured plan analysis. Review carefully or switch Explain & Fix to a chat/instruct model.'
+      t('shared.ai.explain.unstructuredWarning')
     )
     notice.setAttribute('role', 'note')
     body.appendChild(notice)
@@ -2451,16 +2520,23 @@ function buildExplainAiReadyBody(container, state, callbacks) {
     const validBottlenecks = res.bottlenecks.filter((item) => item && typeof item === 'object')
     if (validBottlenecks.length > 0) {
       const sec = el('div', 'datanoa-ai-section')
-      sec.appendChild(el('div', 'datanoa-ai-section-label', 'Bottlenecks'))
+      sec.appendChild(el('div', 'datanoa-ai-section-label', t('shared.ai.explain.bottlenecksHeading')))
       const list = el('div', 'datanoa-ai-list')
+      const sevLabelKeys = {
+        high: 'shared.ai.explain.severity.high',
+        medium: 'shared.ai.explain.severity.medium',
+        low: 'shared.ai.explain.severity.low',
+      }
       for (const item of validBottlenecks) {
         const rawSev = String(item.severity || 'medium').toLowerCase()
         const sevSafe = rawSev === 'high' || rawSev === 'low' ? rawSev : 'medium'
-        const sevLabel = sevSafe === 'high' ? 'High' : sevSafe === 'low' ? 'Low' : 'Medium'
+        const sevLabel = t(sevLabelKeys[sevSafe])
         const card = el('div', `datanoa-ai-item sev-${sevSafe}`)
         const top = el('div', 'datanoa-ai-item-top')
         top.appendChild(el('span', `datanoa-ai-sev sev-${sevSafe}`, sevLabel))
-        top.appendChild(el('strong', 'datanoa-ai-item-title', item.title || 'Bottleneck'))
+        top.appendChild(
+          el('strong', 'datanoa-ai-item-title', item.title || t('shared.ai.explain.bottleneckDefaultTitle'))
+        )
         card.appendChild(top)
         if (item.detail) {
           card.appendChild(el('p', 'datanoa-ai-item-detail', item.detail))
@@ -2478,16 +2554,24 @@ function buildExplainAiReadyBody(container, state, callbacks) {
     )
     if (validIndexes.length > 0) {
       const sec = el('div', 'datanoa-ai-section')
-      sec.appendChild(el('div', 'datanoa-ai-section-label', 'Suggested Indexes'))
+      sec.appendChild(
+        el('div', 'datanoa-ai-section-label', t('shared.ai.explain.suggestedIndexesHeading'))
+      )
       const list = el('div', 'datanoa-ai-list')
       for (const idx of validIndexes) {
         const card = el('div', 'datanoa-ai-item')
         const top = el('div', 'datanoa-ai-item-top')
-        top.appendChild(el('span', 'datanoa-ai-item-detail', idx.reason || 'Suggested index'))
-        const copyDdlBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', 'Copy DDL')
+        top.appendChild(
+          el('span', 'datanoa-ai-item-detail', idx.reason || t('shared.explain.suggestedIndexDefault'))
+        )
+        const copyDdlBtn = el(
+          'button',
+          'btn btn-ghost btn-sm datanoa-ai-btn',
+          t('shared.explain.copyDdl')
+        )
         copyDdlBtn.type = 'button'
         copyDdlBtn.addEventListener('click', () => {
-          triggerExplainCopy(container, copyDdlBtn, callbacks, idx.ddl, 'DDL')
+          triggerExplainCopy(container, copyDdlBtn, callbacks, idx.ddl, t('shared.explain.ddlLabel'))
         })
         top.appendChild(copyDdlBtn)
         card.appendChild(top)
@@ -2504,21 +2588,31 @@ function buildExplainAiReadyBody(container, state, callbacks) {
     const sec = el('div', 'datanoa-ai-section')
     const top = el('div', 'datanoa-ai-item-top')
     top.appendChild(
-      el('div', 'datanoa-ai-section-label', 'Optimized Equivalent SQL (review before executing)')
+      el('div', 'datanoa-ai-section-label', t('shared.ai.explain.optimizedSqlHeading'))
     )
     const actions = el('div', 'datanoa-ai-row-actions')
 
-    const replaceBtn = el('button', 'btn btn-primary btn-sm datanoa-ai-btn', 'Replace Query')
+    const replaceBtn = el(
+      'button',
+      'btn btn-primary btn-sm datanoa-ai-btn',
+      t('shared.ai.explain.replaceQuery')
+    )
     replaceBtn.type = 'button'
     replaceBtn.addEventListener('click', () => explainPanelCallbacksMap.get(container)?.onApplySql?.(res.optimizedSql))
 
-    const copyBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', 'Copy SQL')
+    const copyBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', t('shared.ai.explain.copySql'))
     copyBtn.type = 'button'
     copyBtn.addEventListener('click', () => {
-      triggerExplainCopy(container, copyBtn, callbacks, res.optimizedSql, 'Optimized SQL')
+      triggerExplainCopy(
+        container,
+        copyBtn,
+        callbacks,
+        res.optimizedSql,
+        t('shared.ai.explain.optimizedSqlLabel')
+      )
     })
 
-    const newTabBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', 'New Tab')
+    const newTabBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', t('shared.ai.explain.newTab'))
     newTabBtn.type = 'button'
     newTabBtn.addEventListener('click', () => explainPanelCallbacksMap.get(container)?.onOpenNewTab?.(res.optimizedSql))
 
@@ -2536,7 +2630,7 @@ function buildExplainAiReadyBody(container, state, callbacks) {
     : rawCaveats
   if (remainingCaveats.length > 0) {
     const sec = el('div', 'datanoa-ai-section')
-    sec.appendChild(el('div', 'datanoa-ai-section-label', 'Caveats'))
+    sec.appendChild(el('div', 'datanoa-ai-section-label', t('shared.ai.explain.caveatsHeading')))
     const ul = el('ul', 'datanoa-ai-caveats')
     for (const c of remainingCaveats) {
       ul.appendChild(el('li', '', c))
@@ -2630,7 +2724,7 @@ export function renderSharedExplainAiPanel(container, state, callbacks) {
 
   const header = el('div', 'datanoa-ai-explain-bar')
   const titleGroup = el('div', 'datanoa-ai-explain-title-group')
-  titleGroup.appendChild(el('span', 'datanoa-ai-explain-title', 'Execution Plan Analysis'))
+  titleGroup.appendChild(el('span', 'datanoa-ai-explain-title', t('shared.ai.explain.panelTitle')))
 
   if (state.phase === 'ready' && state.result && typeof state.result.durationMs === 'number') {
     const metaPill = el(
@@ -2649,16 +2743,16 @@ export function renderSharedExplainAiPanel(container, state, callbacks) {
   if (hasExplainPlan) {
     const switcher = el('div', 'datanoa-explain-view-switcher')
     switcher.setAttribute('role', 'tablist')
-    switcher.setAttribute('aria-label', 'EXPLAIN view mode')
+    switcher.setAttribute('aria-label', t('shared.ai.explain.viewModeAria'))
 
-    const visualTab = el('button', 'datanoa-explain-view-tab', 'Visual Tree')
+    const visualTab = el('button', 'datanoa-explain-view-tab', t('shared.ai.explain.tabVisual'))
     visualTab.type = 'button'
     visualTab.setAttribute('role', 'tab')
     visualTab.setAttribute('data-explain-view', 'visual')
     visualTab.setAttribute('aria-selected', viewState.activeView === 'visual' ? 'true' : 'false')
     visualTab.addEventListener('click', () => switchExplainView('visual'))
 
-    const rawTab = el('button', 'datanoa-explain-view-tab', 'Raw Plan')
+    const rawTab = el('button', 'datanoa-explain-view-tab', t('shared.ai.explain.tabRaw'))
     rawTab.type = 'button'
     rawTab.setAttribute('role', 'tab')
     rawTab.setAttribute('data-explain-view', 'raw')
@@ -2670,7 +2764,7 @@ export function renderSharedExplainAiPanel(container, state, callbacks) {
     aiTab.setAttribute('role', 'tab')
     aiTab.setAttribute('data-explain-view', 'ai')
     aiTab.setAttribute('aria-selected', viewState.activeView === 'ai' ? 'true' : 'false')
-    aiTab.appendChild(createTextOrSpan('AI Analysis'))
+    aiTab.appendChild(createTextOrSpan(t('shared.ai.explain.tabAi')))
     if (state.phase === 'loading' || state.phase === 'ready' || state.phase === 'error') {
       const dotTone = state.phase === 'loading' ? 'info' : state.phase === 'ready' ? 'ok' : 'danger'
       const dot = el('span', 'datanoa-explain-tab-dot')
@@ -2716,26 +2810,32 @@ export function renderSharedExplainAiPanel(container, state, callbacks) {
   }
 
   if (state.phase === 'loading') {
-    const cancelBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', 'Cancel')
+    const cancelBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', t('common.cancel'))
     cancelBtn.type = 'button'
     cancelBtn.addEventListener('click', () => explainPanelCallbacksMap.get(container)?.onCancel?.())
     controls.appendChild(cancelBtn)
   } else if (effectivePolicy === 'never') {
-    const label = state.phase === 'ready' || state.phase === 'error' ? 'Re-analyze' : 'Analyze with AI'
+    const label =
+      state.phase === 'ready' || state.phase === 'error'
+        ? t('shared.ai.explain.reanalyze')
+        : t('shared.ai.explain.analyze')
     const disabledBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', label)
     disabledBtn.type = 'button'
     disabledBtn.disabled = true
     disabledBtn.setAttribute('aria-disabled', 'true')
     disabledBtn.setAttribute('data-ai-policy', 'never')
-    disabledBtn.title = 'AI assistance is disabled for this connection (policy: never). Visual EXPLAIN Tree remains available offline.'
+    disabledBtn.title = t('shared.ai.explain.disabledOfflineTitle')
     controls.appendChild(disabledBtn)
   } else if (!state.aiEnabled || !state.aiReady) {
-    const setupBtn = el('button', 'btn btn-primary btn-sm datanoa-ai-btn', 'Configure Explain & Fix AI')
+    const setupBtn = el('button', 'btn btn-primary btn-sm datanoa-ai-btn', t('shared.ai.explain.configureBtn'))
     setupBtn.type = 'button'
     setupBtn.addEventListener('click', () => explainPanelCallbacksMap.get(container)?.onConfigureAi?.())
     controls.appendChild(setupBtn)
   } else {
-    const label = state.phase === 'ready' || state.phase === 'error' ? 'Re-analyze' : 'Analyze with AI'
+    const label =
+      state.phase === 'ready' || state.phase === 'error'
+        ? t('shared.ai.explain.reanalyze')
+        : t('shared.ai.explain.analyze')
     const cls =
       state.phase === 'idle' && (!hasExplainPlan || viewState.activeView !== 'ai')
         ? 'btn btn-primary btn-sm datanoa-ai-btn'
@@ -2753,11 +2853,19 @@ export function renderSharedExplainAiPanel(container, state, callbacks) {
     collapseBtn.setAttribute('aria-expanded', collapsedFlag ? 'false' : 'true')
     collapseBtn.setAttribute(
       'aria-label',
-      collapsedFlag ? 'Expand Execution Plan panel' : 'Collapse Execution Plan panel'
+      collapsedFlag ? t('shared.ai.explain.expandAria') : t('shared.ai.explain.collapseAria')
     )
-    collapseBtn.title = collapsedFlag ? 'Expand Execution Plan' : 'Collapse Execution Plan'
+    collapseBtn.title = collapsedFlag
+      ? t('shared.ai.explain.expandTitle')
+      : t('shared.ai.explain.collapseTitle')
     collapseBtn.appendChild(createChevronDownIcon())
-    collapseBtn.appendChild(el('span', 'datanoa-explain-collapse-label', collapsedFlag ? 'Expand' : 'Collapse'))
+    collapseBtn.appendChild(
+      el(
+        'span',
+        'datanoa-explain-collapse-label',
+        collapsedFlag ? t('shared.ai.explain.expandBtn') : t('shared.ai.explain.collapseBtn')
+      )
+    )
     collapseBtn.addEventListener('click', () => explainPanelCallbacksMap.get(container)?.onToggleCollapsed?.())
     controls.appendChild(collapseBtn)
   }
@@ -2772,25 +2880,27 @@ export function renderSharedExplainAiPanel(container, state, callbacks) {
   if (viewState.pendingAskConfirm && effectivePolicy === 'ask' && state.phase !== 'loading') {
     const confirmBar = el('div', 'datanoa-ai-confirm-bar')
     confirmBar.setAttribute('role', 'region')
-    confirmBar.setAttribute('aria-label', 'Confirm AI EXPLAIN request')
-    const schemaNote = state.activeSchema ? ` (schema: ${state.activeSchema})` : ''
-    const hostNote = state.host ? ` to ${state.host}` : ''
+    confirmBar.setAttribute('aria-label', t('shared.ai.explain.confirmAria'))
+    const schemaNote = state.activeSchema
+      ? t('shared.ai.explain.confirmSchemaSuffix', { schema: state.activeSchema })
+      : ''
+    const hostNote = state.host ? t('shared.ai.confirmHostSuffix', { host: state.host }) : ''
     const prodNote =
       state.colorTag === 'prod' || String(state.colorTag).toLowerCase() === 'production'
-        ? ' [PROD connection]'
+        ? t('shared.ai.confirmProdSuffix')
         : ''
     confirmBar.appendChild(
       el(
         'span',
         'datanoa-ai-confirm-text',
-        `Confirm sending sanitized SQL, schema${schemaNote}, and EXPLAIN plan${hostNote}${prodNote}?`
+        t('shared.ai.explain.confirmText', { schemaNote, hostNote, prodNote })
       )
     )
     const confirmActions = el('div', 'datanoa-ai-row-actions')
     const confirmBtn = el(
       'button',
       'btn btn-primary btn-sm datanoa-ai-btn datanoa-ai-confirm-analyze-btn',
-      'Confirm & Analyze'
+      t('shared.ai.explain.confirmBtn')
     )
     confirmBtn.type = 'button'
     confirmBtn.addEventListener('click', () => {
@@ -2807,7 +2917,7 @@ export function renderSharedExplainAiPanel(container, state, callbacks) {
     const cancelConfirmBtn = el(
       'button',
       'btn btn-ghost btn-sm datanoa-ai-btn datanoa-ai-confirm-cancel-btn',
-      'Cancel'
+      t('common.cancel')
     )
     cancelConfirmBtn.type = 'button'
     cancelConfirmBtn.addEventListener('click', () => {
@@ -2842,8 +2952,8 @@ export function renderSharedExplainAiPanel(container, state, callbacks) {
           'p',
           'datanoa-ai-hint',
           hasExplainPlan
-            ? 'AI assistance is disabled for this connection (policy: never). Switch to Visual Tree or Raw Plan to inspect offline.'
-            : 'AI assistance is disabled for this connection (policy: never).'
+            ? t('shared.ai.explain.disabledOfflineHint')
+            : t('shared.ai.policy.disabledHint')
         )
       )
       container.appendChild(scrollWrap)
@@ -2855,8 +2965,8 @@ export function renderSharedExplainAiPanel(container, state, callbacks) {
     if (!state.aiEnabled || !state.aiReady) {
       const scrollWrap = el('div', 'datanoa-ai-panel-scroll')
       const note = !state.aiEnabled
-        ? 'Explain & Fix AI is turned off. Enable Explain & Fix in AI SQL Assistant settings to analyze execution plans.'
-        : 'Explain & Fix AI setup is incomplete. Configure provider credentials in AI SQL Assistant settings to analyze this EXPLAIN plan.'
+        ? t('shared.ai.explain.turnedOffHint')
+        : t('shared.ai.explain.incompleteHint')
       scrollWrap.appendChild(el('p', 'datanoa-ai-hint', note))
       container.appendChild(scrollWrap)
       if (isResizable && resizeEdge === 'bottom') {
@@ -2867,14 +2977,8 @@ export function renderSharedExplainAiPanel(container, state, callbacks) {
     if (hasExplainPlan) {
       const scrollWrap = el('div', 'datanoa-ai-panel-scroll')
       const emptyBox = el('div', 'datanoa-explain-ai-empty')
-      emptyBox.appendChild(
-        el(
-          'p',
-          'datanoa-ai-hint',
-          'Run AI Analysis to detect bottlenecks, suggest indexes, and rewrite this query.'
-        )
-      )
-      const runBtn = el('button', 'btn btn-primary btn-sm datanoa-ai-btn', 'Analyze with AI')
+      emptyBox.appendChild(el('p', 'datanoa-ai-hint', t('shared.ai.explain.emptyHint')))
+      const runBtn = el('button', 'btn btn-primary btn-sm datanoa-ai-btn', t('shared.ai.explain.analyze'))
       runBtn.type = 'button'
       runBtn.addEventListener('click', triggerAnalyze)
       emptyBox.appendChild(runBtn)
@@ -2889,7 +2993,7 @@ export function renderSharedExplainAiPanel(container, state, callbacks) {
 
   if (state.phase === 'loading') {
     const scrollWrap = el('div', 'datanoa-ai-panel-scroll')
-    scrollWrap.appendChild(createAiLoadingNode('Analyzing execution plan and index opportunities...'))
+    scrollWrap.appendChild(createAiLoadingNode(t('shared.ai.explain.loading')))
     container.appendChild(scrollWrap)
     return
   }
@@ -2898,13 +3002,15 @@ export function renderSharedExplainAiPanel(container, state, callbacks) {
     const scrollWrap = el('div', 'datanoa-ai-panel-scroll')
     const errWrap = el('div', 'datanoa-ai-error-box')
     errWrap.setAttribute('role', 'alert')
-    errWrap.appendChild(el('div', 'datanoa-ai-error-text', state.error || 'Could not analyze execution plan'))
+    errWrap.appendChild(
+      el('div', 'datanoa-ai-error-text', state.error || t('shared.ai.explain.errorFallback'))
+    )
     const errActions = el('div', 'datanoa-ai-row-actions')
-    const retryBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', 'Retry')
+    const retryBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', t('common.retry'))
     retryBtn.type = 'button'
     retryBtn.disabled = effectivePolicy === 'never'
     retryBtn.addEventListener('click', triggerAnalyze)
-    const cfgBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', 'AI Settings')
+    const cfgBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', t('shared.ai.settingsBtn'))
     cfgBtn.type = 'button'
     cfgBtn.addEventListener('click', () => explainPanelCallbacksMap.get(container)?.onConfigureAi?.())
     errActions.appendChild(retryBtn)
@@ -3000,7 +3106,7 @@ export function renderSharedAiFixPanel(container, state, callbacks) {
 
   const header = el('div', 'datanoa-ai-explain-bar')
   const titleGroup = el('div', 'datanoa-ai-explain-title-group')
-  titleGroup.appendChild(el('span', 'datanoa-ai-explain-title', 'AI Query Fix'))
+  titleGroup.appendChild(el('span', 'datanoa-ai-explain-title', t('shared.ai.fix.panelTitle')))
 
   if (state.phase === 'ready' && state.result) {
     const res = state.result
@@ -3022,26 +3128,34 @@ export function renderSharedAiFixPanel(container, state, callbacks) {
 
   const controls = el('div', 'datanoa-ai-explain-controls')
   if (state.phase === 'loading') {
-    const cancelBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', 'Cancel')
+    const cancelBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', t('common.cancel'))
     cancelBtn.type = 'button'
     cancelBtn.addEventListener('click', () => fixPanelCallbacksMap.get(container)?.onCancel?.())
     controls.appendChild(cancelBtn)
   } else if (state.phase === 'idle') {
     if (effectivePolicy === 'never') {
-      const disabledBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn datanoa-ai-fix-trigger-btn', 'Fix with AI')
+      const disabledBtn = el(
+        'button',
+        'btn btn-ghost btn-sm datanoa-ai-btn datanoa-ai-fix-trigger-btn',
+        t('shared.ai.fix.actionBtn')
+      )
       disabledBtn.type = 'button'
       disabledBtn.disabled = true
       disabledBtn.setAttribute('aria-disabled', 'true')
       disabledBtn.setAttribute('data-ai-policy', 'never')
-      disabledBtn.title = 'AI assistance is disabled for this connection (policy: never).'
+      disabledBtn.title = t('shared.ai.policy.disabledHint')
       controls.appendChild(disabledBtn)
     } else if (!state.aiEnabled || !state.aiReady) {
-      const setupBtn = el('button', 'btn btn-primary btn-sm datanoa-ai-btn', 'Configure Explain & Fix AI')
+      const setupBtn = el('button', 'btn btn-primary btn-sm datanoa-ai-btn', t('shared.ai.explain.configureBtn'))
       setupBtn.type = 'button'
       setupBtn.addEventListener('click', () => fixPanelCallbacksMap.get(container)?.onConfigureAi?.())
       controls.appendChild(setupBtn)
     } else {
-      const fixBtn = el('button', 'btn btn-primary btn-sm datanoa-ai-btn datanoa-ai-fix-trigger-btn', 'Fix with AI')
+      const fixBtn = el(
+        'button',
+        'btn btn-primary btn-sm datanoa-ai-btn datanoa-ai-fix-trigger-btn',
+        t('shared.ai.fix.actionBtn')
+      )
       fixBtn.type = 'button'
       fixBtn.addEventListener('click', triggerFix)
       controls.appendChild(fixBtn)
@@ -3049,7 +3163,7 @@ export function renderSharedAiFixPanel(container, state, callbacks) {
   }
 
   if (state.phase !== 'ready') {
-    const dismissBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', 'Dismiss')
+    const dismissBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', t('common.dismiss'))
     dismissBtn.type = 'button'
     dismissBtn.addEventListener('click', () => fixPanelCallbacksMap.get(container)?.onDismiss?.())
     controls.appendChild(dismissBtn)
@@ -3061,24 +3175,24 @@ export function renderSharedAiFixPanel(container, state, callbacks) {
   if (viewState.pendingAskConfirm && effectivePolicy === 'ask' && state.phase !== 'loading') {
     const confirmBar = el('div', 'datanoa-ai-confirm-bar')
     confirmBar.setAttribute('role', 'region')
-    confirmBar.setAttribute('aria-label', 'Confirm AI Query Fix request')
-    const hostNote = state.host ? ` to ${state.host}` : ''
+    confirmBar.setAttribute('aria-label', t('shared.ai.fix.confirmAria'))
+    const hostNote = state.host ? t('shared.ai.confirmHostSuffix', { host: state.host }) : ''
     const prodNote =
       state.colorTag === 'prod' || String(state.colorTag).toLowerCase() === 'production'
-        ? ' [PROD connection]'
+        ? t('shared.ai.confirmProdSuffix')
         : ''
     confirmBar.appendChild(
       el(
         'span',
         'datanoa-ai-confirm-text',
-        `Confirm sending sanitized SQL, error message, and schema${hostNote}${prodNote}?`
+        t('shared.ai.fix.confirmText', { hostNote, prodNote })
       )
     )
     const confirmActions = el('div', 'datanoa-ai-row-actions')
     const confirmBtn = el(
       'button',
       'btn btn-primary btn-sm datanoa-ai-btn datanoa-ai-confirm-fix-btn',
-      'Confirm & Fix (send SQL)'
+      t('shared.ai.fix.confirmBtn')
     )
     confirmBtn.type = 'button'
     confirmBtn.addEventListener('click', () => {
@@ -3088,7 +3202,7 @@ export function renderSharedAiFixPanel(container, state, callbacks) {
     const cancelConfirmBtn = el(
       'button',
       'btn btn-ghost btn-sm datanoa-ai-btn datanoa-ai-confirm-cancel-btn',
-      'Cancel'
+      t('common.cancel')
     )
     cancelConfirmBtn.type = 'button'
     cancelConfirmBtn.addEventListener('click', () => {
@@ -3108,21 +3222,17 @@ export function renderSharedAiFixPanel(container, state, callbacks) {
         el(
           'p',
           'datanoa-ai-hint datanoa-ai-policy-blocked-msg',
-          'AI assistance is disabled for this connection (policy: never).'
+          t('shared.ai.policy.disabledHint')
         )
       )
     } else if (!state.aiEnabled || !state.aiReady) {
       const note = !state.aiEnabled
-        ? 'Explain & Fix AI is turned off. Enable Explain & Fix in AI SQL Assistant settings to suggest SQL fixes.'
-        : 'Explain & Fix AI setup is incomplete. Configure provider credentials in AI SQL Assistant settings to suggest SQL fixes.'
+        ? t('shared.ai.fix.turnedOffHint')
+        : t('shared.ai.fix.incompleteHint')
       scrollWrap.appendChild(el('p', 'datanoa-ai-hint', note))
     } else if (effectivePolicy === 'ask' && !viewState.pendingAskConfirm) {
       scrollWrap.appendChild(
-        el(
-          'p',
-          'datanoa-ai-hint',
-          'Explicit confirmation is required before sending SQL from this connection to AI (policy: ask).'
-        )
+        el('p', 'datanoa-ai-hint', t('shared.ai.fix.askRequiredHint'))
       )
     }
     container.appendChild(scrollWrap)
@@ -3134,9 +3244,7 @@ export function renderSharedAiFixPanel(container, state, callbacks) {
 
   if (state.phase === 'loading') {
     const scrollWrap = el('div', 'datanoa-ai-panel-scroll')
-    scrollWrap.appendChild(
-      createAiLoadingNode('Analyzing SQL error and schema to suggest a fix...')
-    )
+    scrollWrap.appendChild(createAiLoadingNode(t('shared.ai.fix.loading')))
     container.appendChild(scrollWrap)
     return
   }
@@ -3147,34 +3255,41 @@ export function renderSharedAiFixPanel(container, state, callbacks) {
     errWrap.setAttribute('role', 'alert')
     const errText =
       effectivePolicy === 'never'
-        ? state.error || 'AI assistance is disabled for this connection (policy: never).'
-        : state.error || 'Could not suggest a SQL fix'
+        ? state.error || t('shared.ai.policy.disabledHint')
+        : state.error || t('shared.ai.fix.errorFallback')
     errWrap.appendChild(el('div', 'datanoa-ai-error-text', errText))
     if (effectivePolicy === 'never') {
       errWrap.appendChild(
-        el(
-          'div',
-          'datanoa-ai-hint datanoa-ai-policy-blocked-msg',
-          'AI Query Fix is blocked by connection policy (policy: never).'
-        )
+        el('div', 'datanoa-ai-hint datanoa-ai-policy-blocked-msg', t('shared.ai.fix.blockedMsg'))
       )
     }
     const errActions = el('div', 'datanoa-ai-row-actions')
     if (effectivePolicy === 'never') {
-      const retryBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn datanoa-ai-fix-trigger-btn', 'Retry')
+      const retryBtn = el(
+        'button',
+        'btn btn-ghost btn-sm datanoa-ai-btn datanoa-ai-fix-trigger-btn',
+        t('common.retry')
+      )
       retryBtn.type = 'button'
       retryBtn.disabled = true
       retryBtn.setAttribute('aria-disabled', 'true')
       retryBtn.setAttribute('data-ai-policy', 'never')
-      retryBtn.title = 'AI assistance is disabled for this connection (policy: never).'
+      retryBtn.title = t('shared.ai.policy.disabledHint')
       errActions.appendChild(retryBtn)
     } else if (state.aiEnabled && state.aiReady) {
-      const retryBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn datanoa-ai-fix-trigger-btn', 'Retry')
+      const retryBtn = el(
+        'button',
+        'btn btn-ghost btn-sm datanoa-ai-btn datanoa-ai-fix-trigger-btn',
+        t('common.retry')
+      )
       retryBtn.type = 'button'
       retryBtn.addEventListener('click', triggerFix)
       errActions.appendChild(retryBtn)
     }
-    const cfgLabel = state.aiEnabled && state.aiReady ? 'AI Settings' : 'Configure Explain & Fix AI'
+    const cfgLabel =
+      state.aiEnabled && state.aiReady
+        ? t('shared.ai.settingsBtn')
+        : t('shared.ai.explain.configureBtn')
     const cfgBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', cfgLabel)
     cfgBtn.type = 'button'
     cfgBtn.addEventListener('click', () => fixPanelCallbacksMap.get(container)?.onConfigureAi?.())
@@ -3211,21 +3326,25 @@ export function renderSharedAiFixPanel(container, state, callbacks) {
   const actions = el('div', 'datanoa-ai-row-actions datanoa-ai-fix-footer')
   const hasFixedSql = fixedSql.trim().length > 0
 
-  const replaceBtn = el('button', 'btn btn-primary btn-sm datanoa-ai-btn', 'Replace Query')
+  const replaceBtn = el(
+    'button',
+    'btn btn-primary btn-sm datanoa-ai-btn',
+    t('shared.ai.explain.replaceQuery')
+  )
   replaceBtn.type = 'button'
   replaceBtn.disabled = !hasFixedSql
   replaceBtn.addEventListener('click', () => {
     if (hasFixedSql) fixPanelCallbacksMap.get(container)?.onReplaceQuery?.(fixedSql)
   })
 
-  const copyBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', 'Copy SQL')
+  const copyBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', t('shared.ai.explain.copySql'))
   copyBtn.type = 'button'
   copyBtn.disabled = !hasFixedSql
   copyBtn.addEventListener('click', () => {
     if (hasFixedSql) fixPanelCallbacksMap.get(container)?.onCopySql?.(fixedSql)
   })
 
-  const footerDismissBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', 'Dismiss')
+  const footerDismissBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', t('common.dismiss'))
   footerDismissBtn.type = 'button'
   footerDismissBtn.addEventListener('click', () => fixPanelCallbacksMap.get(container)?.onDismiss?.())
 
@@ -3408,15 +3527,16 @@ export async function openSharedAiConfigModal(options) {
   // Header: clean title + close button only
   const head = el('div', 'datanoa-ai-modal-head')
   const titleWrap = el('div', 'datanoa-ai-modal-title-wrap')
-  const titleEl = el('h3', 'datanoa-ai-modal-title', 'AI SQL Assistant')
+  const titleEl = el('h3', 'datanoa-ai-modal-title', t('shared.ai.modal.title'))
   titleEl.id = `${modalUid}-title`
   card.setAttribute('aria-labelledby', titleEl.id)
   titleWrap.appendChild(titleEl)
   head.appendChild(titleWrap)
 
-  const closeX = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', '×')
+  const closeX = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', '×') // i18n-ignore: close symbol
   closeX.type = 'button'
-  closeX.setAttribute('aria-label', 'Close AI SQL Assistant settings')
+  closeX.setAttribute('aria-label', t('shared.ai.modal.closeAria'))
+  closeX.setAttribute('data-ai-modal-close', '1')
   closeX.addEventListener('click', close)
   head.appendChild(closeX)
   card.appendChild(head)
@@ -3428,7 +3548,7 @@ export async function openSharedAiConfigModal(options) {
   const roleBar = el('div', 'datanoa-ai-role-bar')
   const roleTabs = el('div', 'datanoa-ai-role-tabs')
   roleTabs.setAttribute('role', 'tablist')
-  roleTabs.setAttribute('aria-label', 'AI task configuration')
+  roleTabs.setAttribute('aria-label', t('shared.ai.modal.taskConfigAria'))
 
   const createRoleTab = (role, label, ariaLabel) => {
     const tab = el('button', 'datanoa-ai-role-tab')
@@ -3447,18 +3567,26 @@ export async function openSharedAiConfigModal(options) {
     return { tab, dot }
   }
 
-  const autoTabParts = createRoleTab('autocomplete', 'Autocomplete', 'Autocomplete settings')
-  const explainTabParts = createRoleTab('explain', 'Explain & Fix', 'Explain and Fix settings')
+  const autoTabParts = createRoleTab(
+    'autocomplete',
+    t('shared.ai.role.autocomplete'),
+    t('shared.ai.modal.autocompleteTabAria')
+  )
+  const explainTabParts = createRoleTab(
+    'explain',
+    t('shared.ai.role.explainFix'),
+    t('shared.ai.modal.explainTabAria')
+  )
   roleTabs.appendChild(autoTabParts.tab)
   roleTabs.appendChild(explainTabParts.tab)
 
   const syncBtn = el('button', 'datanoa-ai-sync-btn')
   syncBtn.type = 'button'
   syncBtn.setAttribute('aria-pressed', syncMode ? 'true' : 'false')
-  syncBtn.setAttribute('aria-label', 'Sync provider across Autocomplete and Explain and Fix')
+  syncBtn.setAttribute('aria-label', t('shared.ai.modal.syncAria'))
   const syncIndicator = el('span', 'datanoa-ai-sync-indicator')
   syncIndicator.setAttribute('aria-hidden', 'true')
-  const syncText = el('span', '', 'Sync both')
+  const syncText = el('span', '', t('shared.ai.modal.syncBtn'))
   syncBtn.appendChild(syncIndicator)
   syncBtn.appendChild(syncText)
 
@@ -3481,14 +3609,10 @@ export async function openSharedAiConfigModal(options) {
   const splitEnabledCheckbox = el('input')
   splitEnabledCheckbox.type = 'checkbox'
   splitEnabledCheckbox.id = splitEnabledId
-  splitEnabledCheckbox.setAttribute('aria-label', 'Enable inline SQL autocomplete')
+  splitEnabledCheckbox.setAttribute('aria-label', t('shared.ai.modal.enableAutocomplete'))
   const splitToggleTextWrap = el('div', 'datanoa-ai-toggle-text')
-  const splitToggleTitle = el('strong', '', 'Enable inline SQL autocomplete')
-  const splitToggleHint = el(
-    'span',
-    'datanoa-ai-hint',
-    'Local schema and keyword completion remains active when disabled'
-  )
+  const splitToggleTitle = el('strong', '', t('shared.ai.modal.enableAutocomplete'))
+  const splitToggleHint = el('span', 'datanoa-ai-hint', t('shared.ai.modal.autocompleteDisabledHint'))
   splitToggleTextWrap.appendChild(splitToggleTitle)
   splitToggleTextWrap.appendChild(splitToggleHint)
   splitToggleRow.appendChild(splitEnabledCheckbox)
@@ -3516,20 +3640,20 @@ export async function openSharedAiConfigModal(options) {
 
   const syncAutoToggle = createSyncToggle(
     'sync-auto-enabled',
-    'Autocomplete',
-    'Inline SQL ghost text',
-    'Enable inline SQL autocomplete'
+    t('shared.ai.role.autocomplete'),
+    t('shared.ai.modal.autocompleteShortHint'),
+    t('shared.ai.modal.enableAutocomplete')
   )
   const syncExplainToggle = createSyncToggle(
     'sync-explain-enabled',
-    'Explain & Fix',
-    'Plan analysis and error fixes',
-    'Enable EXPLAIN analysis and Fix with AI'
+    t('shared.ai.role.explainFix'),
+    t('shared.ai.modal.explainShortHint'),
+    t('shared.ai.modal.enableExplainAria')
   )
   syncTogglesWrap.appendChild(syncAutoToggle.row)
   syncTogglesWrap.appendChild(syncExplainToggle.row)
 
-  const destPill = el('span', 'datanoa-ai-pill datanoa-ai-dest-pill', 'No endpoint')
+  const destPill = el('span', 'datanoa-ai-pill datanoa-ai-dest-pill', t('shared.ai.dest.none'))
   destPill.setAttribute('data-destination', 'none')
 
   roleCardHead.appendChild(splitToggleRow)
@@ -3537,21 +3661,11 @@ export async function openSharedAiConfigModal(options) {
   roleCardHead.appendChild(destPill)
   roleCard.appendChild(roleCardHead)
 
-  const syncBanner = el(
-    'div',
-    'datanoa-ai-sync-banner',
-    'Both tasks share one provider — click a tab above or turn off Sync both to configure separately'
-  )
+  const syncBanner = el('div', 'datanoa-ai-sync-banner', t('shared.ai.modal.syncBanner'))
   syncBanner.hidden = !syncMode
   roleCard.appendChild(syncBanner)
 
-  roleCard.appendChild(
-    el(
-      'p',
-      'datanoa-ai-scope-note',
-      'Sends table and column names, foreign keys, index metadata, and sanitized queries on the active connection. Table rows and credentials are never transmitted.'
-    )
-  )
+  roleCard.appendChild(el('p', 'datanoa-ai-scope-note', t('shared.ai.modal.scopeNote')))
 
   const grid = el('div', 'datanoa-ai-form-grid')
 
@@ -3568,9 +3682,9 @@ export async function openSharedAiConfigModal(options) {
   }
 
   const presetSelect = el('select', 'datanoa-ai-input')
-  const presetField = createLabeledField('Provider', 'provider', presetSelect)
+  const presetField = createLabeledField(t('shared.ai.modal.fieldProvider'), 'provider', presetSelect)
   for (const p of AI_PRESET_OPTIONS) {
-    const opt = el('option', '', p.label)
+    const opt = el('option', '', p.labelKey ? t(p.labelKey) : p.label)
     opt.value = p.id
     presetSelect.appendChild(opt)
   }
@@ -3580,18 +3694,18 @@ export async function openSharedAiConfigModal(options) {
   const urlInput = el('input', 'datanoa-ai-input')
   urlInput.type = 'url'
   urlInput.placeholder = 'https://api.openai.com/v1'
-  const urlField = createLabeledField('Base URL', 'base-url', urlInput)
+  const urlField = createLabeledField(t('shared.ai.modal.fieldBaseUrl'), 'base-url', urlInput)
   urlField.appendChild(urlInput)
   grid.appendChild(urlField)
 
   const modelInput = el('input', 'datanoa-ai-input')
   modelInput.type = 'text'
-  modelInput.placeholder = 'e.g. gpt-4o-mini'
-  const modelField = createLabeledField('Model', 'model', modelInput)
+  modelInput.placeholder = t('shared.ai.modal.modelPlaceholder')
+  const modelField = createLabeledField(t('shared.ai.modal.fieldModel'), 'model', modelInput)
   const modelRow = el('div', 'datanoa-ai-inline-row')
-  const fetchModelsBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', 'Models')
+  const fetchModelsBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', t('shared.ai.modal.modelsBtn'))
   fetchModelsBtn.type = 'button'
-  fetchModelsBtn.setAttribute('aria-label', 'Fetch available models')
+  fetchModelsBtn.setAttribute('aria-label', t('shared.ai.modal.modelsAria'))
   modelRow.appendChild(modelInput)
   modelRow.appendChild(fetchModelsBtn)
   modelField.appendChild(modelRow)
@@ -3601,11 +3715,12 @@ export async function openSharedAiConfigModal(options) {
   keyInput.type = 'password'
   keyInput.autocomplete = 'new-password'
   keyInput.spellcheck = false
-  const keyField = createLabeledField('API Key (OS keyring)', 'api-key', keyInput, 'API Key (OS keyring)')
+  const apiKeyLabel = t('shared.ai.modal.fieldApiKey')
+  const keyField = createLabeledField(apiKeyLabel, 'api-key', keyInput, apiKeyLabel)
   const keyRow = el('div', 'datanoa-ai-inline-row')
-  const clearKeyBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', 'Clear')
+  const clearKeyBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', t('common.clear'))
   clearKeyBtn.type = 'button'
-  clearKeyBtn.setAttribute('aria-label', 'Clear saved API key')
+  clearKeyBtn.setAttribute('aria-label', t('shared.ai.modal.clearKeyAria'))
   keyRow.appendChild(keyInput)
   keyRow.appendChild(clearKeyBtn)
   keyField.appendChild(keyRow)
@@ -3616,7 +3731,11 @@ export async function openSharedAiConfigModal(options) {
   tokensInput.min = '16'
   tokensInput.max = String(MAX_INLINE_TOKENS)
   tokensInput.value = String(drafts.autocomplete.maxTokens)
-  const tokensField = createLabeledField('Inline max tokens', 'inline-max-tokens', tokensInput)
+  const tokensField = createLabeledField(
+    t('shared.ai.modal.fieldInlineMaxTokens'),
+    'inline-max-tokens',
+    tokensInput
+  )
   tokensField.appendChild(tokensInput)
   grid.appendChild(tokensField)
 
@@ -3626,7 +3745,7 @@ export async function openSharedAiConfigModal(options) {
   explainTokensInput.max = String(MAX_EXPLAIN_MAX_TOKENS)
   explainTokensInput.value = String(drafts.explain.explainMaxTokens)
   const explainTokensField = createLabeledField(
-    'EXPLAIN & Fix max tokens',
+    t('shared.ai.modal.fieldExplainMaxTokens'),
     'explain-max-tokens',
     explainTokensInput
   )
@@ -3635,7 +3754,8 @@ export async function openSharedAiConfigModal(options) {
 
   const langSelect = el('select', 'datanoa-ai-input')
   populateLanguageSelect(langSelect, drafts.explain.explainLanguage)
-  const langField = createLabeledField('Response language', 'explain-language', langSelect, 'Response language', true)
+  const langLabel = t('shared.ai.modal.fieldResponseLanguage')
+  const langField = createLabeledField(langLabel, 'explain-language', langSelect, langLabel, true)
   langField.appendChild(langSelect)
   grid.appendChild(langField)
 
@@ -3644,12 +3764,8 @@ export async function openSharedAiConfigModal(options) {
   // Autocomplete model capability guidance
   const autoTipEl = el('div', 'datanoa-ai-inline-tip')
   autoTipEl.setAttribute('role', 'note')
-  autoTipEl.appendChild(el('strong', 'datanoa-ai-inline-tip-title', 'Recommended for autocomplete:'))
-  autoTipEl.appendChild(
-    createTextOrSpan(
-      ' Base/FIM-only models only insert at the cursor and cannot rewrite broken SQL. Pick an instruction or chat model with FIM support for both inline completions and fixes, or set an instruction/chat model on EXPLAIN for Fix with AI.'
-    )
-  )
+  autoTipEl.appendChild(el('strong', 'datanoa-ai-inline-tip-title', t('shared.ai.modal.autoTipTitle')))
+  autoTipEl.appendChild(createTextOrSpan(` ${t('shared.ai.modal.autoTipBody')}`))
   autoTipEl.hidden = syncMode || activeRole !== 'autocomplete'
   roleCard.appendChild(autoTipEl)
 
@@ -3667,12 +3783,12 @@ export async function openSharedAiConfigModal(options) {
   const modelSearchInput = el('input', 'datanoa-ai-input datanoa-ai-model-search')
   modelSearchInput.id = `${modalUid}-model-search`
   modelSearchInput.type = 'search'
-  modelSearchInput.placeholder = 'Search models'
-  modelSearchInput.setAttribute('aria-label', 'Search loaded models')
+  modelSearchInput.placeholder = t('shared.ai.modal.searchModelsPlaceholder')
+  modelSearchInput.setAttribute('aria-label', t('shared.ai.modal.searchModelsAria'))
   const modelsCountEl = el('span', 'datanoa-ai-models-count')
-  const toggleModelsBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', 'Show all')
+  const toggleModelsBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', t('shared.ai.modal.showAll'))
   toggleModelsBtn.type = 'button'
-  toggleModelsBtn.setAttribute('aria-label', 'Show all models')
+  toggleModelsBtn.setAttribute('aria-label', t('shared.ai.modal.showAllAria'))
   toggleModelsBtn.hidden = true
   modelsBarEl.appendChild(modelSearchInput)
   modelsBarEl.appendChild(modelsCountEl)
@@ -3706,10 +3822,10 @@ export async function openSharedAiConfigModal(options) {
 
   // Telemetry strip (Autocomplete & Sync mode only)
   const statsBox = el('div', 'datanoa-ai-stats-box')
-  const statsValuesEl = el('div', 'datanoa-ai-stats-values', 'Loading telemetry...')
-  const resetStatsBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', 'Reset')
+  const statsValuesEl = el('div', 'datanoa-ai-stats-values', t('shared.ai.modal.loadingTelemetry'))
+  const resetStatsBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', t('common.reset'))
   resetStatsBtn.type = 'button'
-  resetStatsBtn.setAttribute('aria-label', 'Reset AI telemetry statistics')
+  resetStatsBtn.setAttribute('aria-label', t('shared.ai.modal.resetStatsAria'))
   statsBox.appendChild(statsValuesEl)
   statsBox.appendChild(resetStatsBtn)
   body.appendChild(statsBox)
@@ -3718,21 +3834,25 @@ export async function openSharedAiConfigModal(options) {
 
   // Footer Actions
   const actions = el('div', 'datanoa-ai-modal-actions')
-  const testBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', 'Test Connection')
+  const testConnLabel = t('shared.ai.modal.testConnection')
+  const testBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', testConnLabel)
   testBtn.type = 'button'
-  testBtn.setAttribute('aria-label', 'Test Connection')
-  const benchBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', 'Benchmark')
+  testBtn.setAttribute('aria-label', testConnLabel)
+  const benchLabel = t('shared.ai.modal.benchmark')
+  const benchBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', benchLabel)
   benchBtn.type = 'button'
-  benchBtn.setAttribute('aria-label', 'Benchmark')
+  benchBtn.setAttribute('aria-label', benchLabel)
   const spacer = el('div', 'datanoa-ai-spacer')
-  const cancelBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', 'Cancel')
+  const cancelLabel = t('common.cancel')
+  const cancelBtn = el('button', 'btn btn-ghost btn-sm datanoa-ai-btn', cancelLabel)
   cancelBtn.type = 'button'
-  cancelBtn.setAttribute('aria-label', 'Cancel')
+  cancelBtn.setAttribute('aria-label', cancelLabel)
   cancelBtn.addEventListener('click', close)
 
-  const saveBtn = el('button', 'btn btn-primary btn-sm datanoa-ai-btn', 'Save')
+  const saveLabel = t('common.save')
+  const saveBtn = el('button', 'btn btn-primary btn-sm datanoa-ai-btn', saveLabel)
   saveBtn.type = 'button'
-  saveBtn.setAttribute('aria-label', 'Save')
+  saveBtn.setAttribute('aria-label', saveLabel)
 
   actions.appendChild(testBtn)
   actions.appendChild(benchBtn)
@@ -3759,15 +3879,18 @@ export async function openSharedAiConfigModal(options) {
     destPill.textContent = info.label
     destPill.title =
       info.destination === 'local'
-        ? `Requests stay on local host ${info.host}`
+        ? t('shared.ai.modal.destLocalTitle', { host: info.host })
         : info.destination === 'remote'
-          ? `Requests are sent to external host ${info.host}`
-          : 'No AI endpoint URL configured'
+          ? t('shared.ai.modal.destRemoteTitle', { host: info.host })
+          : t('shared.ai.modal.destNoneTitle')
   }
 
   const syncKeyPlaceholderAndClearBtn = () => {
     const draft = getActiveDraft()
     const preset = AI_PRESET_OPTIONS.find((p) => p.id === draft.presetId) || AI_PRESET_OPTIONS[0]
+    const defaultKeyPlaceholder = preset.keyPlaceholderKey
+      ? t(preset.keyPlaceholderKey)
+      : preset.keyPlaceholder
     const isSplitExplain = !syncMode && activeRole === 'explain'
     const currentNormUrl = normUrl(draft.baseUrl)
     const autoHasPinnedKeyForUrl =
@@ -3788,22 +3911,22 @@ export async function openSharedAiConfigModal(options) {
       draft.keyDraft = ''
       keyInput.value = ''
       keyInput.disabled = true
-      keyInput.placeholder = preset.keyPlaceholder
+      keyInput.placeholder = defaultKeyPlaceholder
       clearKeyBtn.disabled = !draftHasPinnedOwnKey
       return
     }
     keyInput.disabled = false
 
     if (isSplitExplain && draft.usingSharedKey && !draftHasPinnedOwnKey) {
-      keyInput.placeholder = 'Reusing Autocomplete key on this host — paste to override'
+      keyInput.placeholder = t('shared.ai.modal.sharedKeyPlaceholder')
       clearKeyBtn.disabled = true
       return
     }
 
     const hasStoredOwnKey = draftHasPinnedOwnKey
     keyInput.placeholder = hasStoredOwnKey
-      ? 'Saved in OS keyring — paste to replace'
-      : preset.keyPlaceholder
+      ? t('shared.ai.modal.savedKeyPlaceholder')
+      : defaultKeyPlaceholder
     clearKeyBtn.disabled = !hasStoredOwnKey
   }
 
@@ -3813,8 +3936,8 @@ export async function openSharedAiConfigModal(options) {
     if (checkExplain && isLikelyFimOnlyModel(draft.format, draft.model)) {
       fimWarnEl.hidden = false
       fimWarnEl.textContent = syncMode
-        ? 'Base and FIM models work best for inline autocomplete. For EXPLAIN and Fix with AI, pick an instruction or chat model or disable Sync both.'
-        : 'Base and FIM models work best for inline autocomplete. Pick an instruction or chat model for EXPLAIN analysis and Fix with AI.'
+        ? t('shared.ai.modal.fimWarnSync')
+        : t('shared.ai.modal.fimWarnSplit')
     } else {
       fimWarnEl.hidden = true
       fimWarnEl.textContent = ''
@@ -3859,22 +3982,30 @@ export async function openSharedAiConfigModal(options) {
 
     if (filtered.length > cap) {
       toggleModelsBtn.hidden = false
-      toggleModelsBtn.textContent = cache.showAll ? 'Show less' : `Show all (${filtered.length})`
+      toggleModelsBtn.textContent = cache.showAll
+        ? t('shared.ai.modal.showLess')
+        : t('shared.ai.modal.showAllCount', { count: filtered.length })
       toggleModelsBtn.setAttribute(
         'aria-label',
-        cache.showAll ? 'Show fewer models' : `Show all ${filtered.length} models`
+        cache.showAll
+          ? t('shared.ai.modal.showFewerAria')
+          : t('shared.ai.modal.showAllCountAria', { count: filtered.length })
       )
     } else {
       toggleModelsBtn.hidden = true
     }
 
     modelsCountEl.textContent = isSearching
-      ? `${filtered.length}/${cache.items.length} matched`
-      : `${cache.items.length} models`
+      ? t('shared.ai.modal.modelsMatched', { matched: filtered.length, total: cache.items.length })
+      : tp('shared.ai.modal.modelsCount', cache.items.length, { count: cache.items.length })
 
     if (visible.length === 0) {
       modelsResultEl.appendChild(
-        el('span', 'datanoa-ai-hint', `No models match "${modelSearchInput.value.trim()}"`)
+        el(
+          'span',
+          'datanoa-ai-hint',
+          t('shared.ai.modal.noModelsMatch', { query: modelSearchInput.value.trim() })
+        )
       )
       return
     }
@@ -3885,7 +4016,7 @@ export async function openSharedAiConfigModal(options) {
       const chip = el('button', `datanoa-ai-chip${isSelected ? ' is-selected' : ''}`, label)
       chip.type = 'button'
       chip.title = item.model
-      chip.setAttribute('aria-label', `Select model ${item.model}`)
+      chip.setAttribute('aria-label', t('shared.ai.modal.selectModelAria', { model: item.model }))
       chip.addEventListener('click', () => {
         modelInput.value = item.model
         getActiveDraft().model = item.model
@@ -3949,14 +4080,14 @@ export async function openSharedAiConfigModal(options) {
       syncExplainToggle.cb.checked = drafts.explain.enabled
     } else if (isSplitExplain) {
       splitEnabledCheckbox.checked = drafts.explain.enabled
-      splitEnabledCheckbox.setAttribute('aria-label', 'Enable EXPLAIN analysis and Fix with AI')
-      splitToggleTitle.textContent = 'Enable EXPLAIN analysis & Fix with AI'
-      splitToggleHint.textContent = 'Used for query plan analysis and SQL error fixes'
+      splitEnabledCheckbox.setAttribute('aria-label', t('shared.ai.modal.enableExplainAria'))
+      splitToggleTitle.textContent = t('shared.ai.modal.enableExplainTitle')
+      splitToggleHint.textContent = t('shared.ai.modal.explainHint')
     } else {
       splitEnabledCheckbox.checked = drafts.autocomplete.enabled
-      splitEnabledCheckbox.setAttribute('aria-label', 'Enable inline SQL autocomplete')
-      splitToggleTitle.textContent = 'Enable inline SQL autocomplete'
-      splitToggleHint.textContent = 'Local schema and keyword completion remains active when disabled'
+      splitEnabledCheckbox.setAttribute('aria-label', t('shared.ai.modal.enableAutocomplete'))
+      splitToggleTitle.textContent = t('shared.ai.modal.enableAutocomplete')
+      splitToggleHint.textContent = t('shared.ai.modal.autocompleteDisabledHint')
     }
 
     presetSelect.value = preset.id
@@ -3978,10 +4109,10 @@ export async function openSharedAiConfigModal(options) {
     benchBtn.hidden = isSplitExplain
 
     const testLabel = syncMode
-      ? 'Test Connection'
+      ? t('shared.ai.modal.testConnection')
       : isSplitExplain
-        ? 'Test Explain & Fix'
-        : 'Test Autocomplete'
+        ? t('shared.ai.modal.testExplain')
+        : t('shared.ai.modal.testAutocomplete')
     testBtn.textContent = testLabel
     testBtn.setAttribute('aria-label', testLabel)
 
@@ -4000,7 +4131,7 @@ export async function openSharedAiConfigModal(options) {
     const targetCache = modelCaches[targetKey]
     const baseUrl = targetDraft.baseUrl.trim()
     if (!/^https?:\/\//i.test(baseUrl)) {
-      if (!silent) setFeedback('Enter a valid http:// or https:// base URL', 'error')
+      if (!silent) setFeedback(t('shared.ai.modal.invalidBaseUrl'), 'error')
       return
     }
     const preset = AI_PRESET_OPTIONS.find((p) => p.id === targetDraft.presetId) || AI_PRESET_OPTIONS[0]
@@ -4008,7 +4139,7 @@ export async function openSharedAiConfigModal(options) {
     const mySeq = ++loadModelsSeq
     fetchModelsBtn.disabled = true
     fetchModelsBtn.classList.add('is-loading')
-    if (!silent) setFeedback('Loading models...', 'loading')
+    if (!silent) setFeedback(t('shared.ai.modal.loadingModels'), 'loading')
     try {
       const res = await rpc(
         'ai.models.list',
@@ -4024,7 +4155,7 @@ export async function openSharedAiConfigModal(options) {
       const curSig = `${drafts[targetKey].format}|${normUrl(drafts[targetKey].baseUrl)}`
       if (curSig !== cacheSignature) return
       if (!res?.ok) {
-        if (!silent) setFeedback(res?.message || 'Could not list models', 'error')
+        if (!silent) setFeedback(res?.message || t('shared.ai.modal.couldNotListModels'), 'error')
         return
       }
       let usageMap = {}
@@ -4056,8 +4187,10 @@ export async function openSharedAiConfigModal(options) {
       if (!silent) {
         setFeedback(
           targetCache.items.length > 0
-            ? `Loaded ${targetCache.items.length} model(s). Search or click a model to select it.`
-            : 'Provider returned 0 compatible models',
+            ? tp('shared.ai.modal.loadedModels', targetCache.items.length, {
+                count: targetCache.items.length,
+              })
+            : t('shared.ai.modal.noCompatibleModels'),
           targetCache.items.length > 0 ? 'ok' : 'neutral'
         )
       }
@@ -4351,10 +4484,15 @@ export async function openSharedAiConfigModal(options) {
       const sum = s?.summary || {}
       const p50 = typeof sum.p50 === 'number' ? `${sum.p50}ms` : '—'
       const p95 = typeof sum.p95 === 'number' ? `${sum.p95}ms` : '—'
-      statsValuesEl.textContent =
-        `Shown ${sum.shown ?? 0} · Accepted ${sum.accepted ?? 0} · Kept ${sum.kept ?? 0} · p50 ${p50} · p95 ${p95}`
+      statsValuesEl.textContent = t('shared.ai.modal.statsSummary', {
+        shown: formatNumber(sum.shown ?? 0),
+        accepted: formatNumber(sum.accepted ?? 0),
+        kept: formatNumber(sum.kept ?? 0),
+        p50,
+        p95,
+      })
     } catch {
-      if (!disposed) statsValuesEl.textContent = 'Stats unavailable'
+      if (!disposed) statsValuesEl.textContent = t('shared.ai.modal.statsUnavailable')
     }
   }
 
@@ -4498,14 +4636,11 @@ export async function openSharedAiConfigModal(options) {
       const roleSnap = fresh?.roles?.[role]
       const stillHasKey = roleSnap ? Boolean(roleSnap.hasKey) : Boolean(fresh?.hasKey)
       if (!stillHasKey) {
-        setFeedback('API key removed from OS keyring', 'ok')
+        setFeedback(t('shared.ai.modal.keyRemoved'), 'ok')
       } else if (role === 'explain' && roleSnap?.usingSharedKey) {
-        setFeedback(
-          'Explain & Fix key removed; still reusing shared Autocomplete key on this host',
-          'neutral'
-        )
+        setFeedback(t('shared.ai.modal.keyRemovedSharedStillActive'), 'neutral')
       } else {
-        setFeedback('Saved API key is still present in OS keyring for this endpoint', 'error')
+        setFeedback(t('shared.ai.modal.keyStillPresent'), 'error')
       }
     } catch (err) {
       if (!disposed && mySeq === actionSeq) {
@@ -4542,7 +4677,7 @@ export async function openSharedAiConfigModal(options) {
     mutating = true
     benchBtn.disabled = true
     benchBtn.classList.add('is-loading')
-    setFeedback('Benchmarking SQL completion speed...', 'loading')
+    setFeedback(t('shared.ai.modal.benchmarking'), 'loading')
     try {
       const { filtered } = getSortedAndFilteredModels(autoCache)
       const currentM = autoDraft.model.trim()
@@ -4551,7 +4686,7 @@ export async function openSharedAiConfigModal(options) {
           ? [...new Set([currentM, ...filtered.map((x) => x.model)].filter(Boolean))].slice(0, 4)
           : [currentM].filter(Boolean)
       if (candidates.length === 0) {
-        setFeedback('Enter a model or fetch models first', 'error')
+        setFeedback(t('shared.ai.modal.enterOrFetchModelFirst'), 'error')
         return
       }
       const res = await rpc(
@@ -4586,9 +4721,12 @@ export async function openSharedAiConfigModal(options) {
           syncFimWarning()
           renderModelList()
         }
-        setFeedback(`Fastest: ${rows[0].model} (${rows[0].ms}ms)`, 'ok')
+        setFeedback(
+          t('shared.ai.modal.fastestModel', { model: rows[0].model, ms: rows[0].ms }),
+          'ok'
+        )
       } else {
-        setFeedback(res?.message || 'No candidate model passed SQL benchmark', 'error')
+        setFeedback(res?.message || t('shared.ai.modal.noBenchmarkPassed'), 'error')
       }
     } catch (err) {
       if (!disposed && mySeq === actionSeq) {
@@ -4621,30 +4759,43 @@ export async function openSharedAiConfigModal(options) {
   const formatSyncTestFeedback = (autoRes, expRes) => {
     if (autoRes?.ok && expRes?.ok) {
       return {
-        text: `Connected (Autocomplete ${autoRes.ms ?? 0}ms · Explain & Fix ${expRes.ms ?? 0}ms)`,
+        text: t('shared.ai.modal.syncConnected', {
+          autoMs: autoRes.ms ?? 0,
+          explainMs: expRes.ms ?? 0,
+        }),
         tone: 'ok',
       }
     }
     const autoMsg = String(autoRes?.message || '').trim()
     const expMsg = String(expRes?.message || '').trim()
+    const failedFallback = t('shared.ai.modal.connectionTestFailedLower')
     if (!autoRes?.ok && !expRes?.ok) {
       if (autoMsg && expMsg && autoMsg === expMsg) return { text: autoMsg, tone: 'error' }
       if (autoMsg || expMsg) {
         return {
-          text: `Autocomplete failed: ${autoMsg || 'connection test failed'} · Explain & Fix failed: ${expMsg || 'connection test failed'}`,
+          text: t('shared.ai.modal.syncBothFailed', {
+            autoMsg: autoMsg || failedFallback,
+            explainMsg: expMsg || failedFallback,
+          }),
           tone: 'error',
         }
       }
-      return { text: 'Connection test failed', tone: 'error' }
+      return { text: t('shared.ai.modal.connectionTestFailed'), tone: 'error' }
     }
     if (!autoRes?.ok) {
       return {
-        text: `Autocomplete failed: ${autoMsg || 'connection test failed'} · Explain & Fix ok (${expRes?.ms ?? 0}ms)`,
+        text: t('shared.ai.modal.syncAutoFailed', {
+          autoMsg: autoMsg || failedFallback,
+          explainMs: expRes?.ms ?? 0,
+        }),
         tone: 'error',
       }
     }
     return {
-      text: `Autocomplete ok (${autoRes.ms ?? 0}ms), Explain & Fix failed: ${expMsg || 'incompatible model'}`,
+      text: t('shared.ai.modal.syncExplainFailed', {
+        autoMs: autoRes.ms ?? 0,
+        explainMsg: expMsg || t('shared.ai.modal.incompatibleModel'),
+      }),
       tone: 'error',
     }
   }
@@ -4656,7 +4807,7 @@ export async function openSharedAiConfigModal(options) {
     mutating = true
     testBtn.disabled = true
     testBtn.classList.add('is-loading')
-    setFeedback('Testing provider...', 'loading')
+    setFeedback(t('shared.ai.modal.testingProvider'), 'loading')
     try {
       // Test the unsaved draft directly WITHOUT persisting broken settings/keys to config or keyring
       if (syncMode) {
@@ -4672,8 +4823,8 @@ export async function openSharedAiConfigModal(options) {
           if (disposed || mySeq !== actionSeq) return
           setFeedback(
             expRes?.ok
-              ? `Explain & Fix connected in ${expRes.ms ?? 0}ms`
-              : expRes?.message || 'Connection test failed',
+              ? t('shared.ai.modal.explainConnected', { ms: expRes.ms ?? 0 })
+              : expRes?.message || t('shared.ai.modal.connectionTestFailed'),
             expRes?.ok ? 'ok' : 'error'
           )
         } else if (autoOn && expOn) {
@@ -4700,14 +4851,15 @@ export async function openSharedAiConfigModal(options) {
           if (disposed || mySeq !== actionSeq) return
           setFeedback(
             autoRes?.ok
-              ? `Connected in ${autoRes.ms ?? 0}ms`
-              : autoRes?.message || 'Connection test failed',
+              ? t('shared.ai.modal.connectedIn', { ms: autoRes.ms ?? 0 })
+              : autoRes?.message || t('shared.ai.modal.connectionTestFailed'),
             autoRes?.ok ? 'ok' : 'error'
           )
         }
       } else {
         const role = activeRole
-        const roleLabel = role === 'explain' ? 'Explain & Fix' : 'Autocomplete'
+        const roleLabel =
+          role === 'explain' ? t('shared.ai.role.explainFix') : t('shared.ai.role.autocomplete')
         const res = await rpc(
           'ai.provider.test',
           buildDraftTestInput(role, drafts[role]),
@@ -4716,8 +4868,8 @@ export async function openSharedAiConfigModal(options) {
         if (disposed || mySeq !== actionSeq) return
         setFeedback(
           res?.ok
-            ? `${roleLabel} connected in ${res.ms ?? 0}ms`
-            : res?.message || `${roleLabel} connection test failed`,
+            ? t('shared.ai.modal.roleConnected', { role: roleLabel, ms: res.ms ?? 0 })
+            : res?.message || t('shared.ai.modal.roleConnectionFailed', { role: roleLabel }),
           res?.ok ? 'ok' : 'error'
         )
       }

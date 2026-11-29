@@ -25,13 +25,17 @@ export interface ErLayoutStateStoreOptions {
   isActive?: () => boolean
 }
 
+function isUnsafeKey(key: string): boolean {
+  return key === '__proto__' || key === 'constructor' || key === 'prototype'
+}
+
 function normalizePositions(raw: unknown): Record<string, ErNodePosition> {
   if (!isPlainRecord(raw)) return {}
   const out: Record<string, ErNodePosition> = {}
   let count = 0
   for (const [nodeId, pos] of Object.entries(raw)) {
     if (count >= MAX_POSITIONS_PER_SCHEMA) break
-    if (!nodeId || !isPlainRecord(pos)) continue
+    if (!nodeId || isUnsafeKey(nodeId) || !isPlainRecord(pos)) continue
     const x = pos.x
     const y = pos.y
     if (typeof x === 'number' && Number.isFinite(x) && typeof y === 'number' && Number.isFinite(y)) {
@@ -131,6 +135,7 @@ export class ErLayoutStateStore {
   private serializeMap(): Record<string, ErLayoutStateEntry> {
     const out: Record<string, ErLayoutStateEntry> = {}
     for (const [k, v] of this.entries.entries()) {
+      if (isUnsafeKey(k)) continue
       out[k] = v
     }
     return out
@@ -186,7 +191,7 @@ export class ErLayoutStateStore {
       }
       if (isPlainRecord(rawStore)) {
         for (const [schemaKey, rawEntry] of Object.entries(rawStore)) {
-          if (!schemaKey) continue
+          if (!schemaKey || isUnsafeKey(schemaKey)) continue
           const clean = normalizeErLayoutStateEntry(rawEntry)
           if (clean) {
             this.entries.set(schemaKey, clean)
@@ -213,8 +218,8 @@ export class ErLayoutStateStore {
     return await this.enqueueOp(async () => {
       await this.ensureLoaded()
       const key = typeof schemaKey === 'string' ? schemaKey.trim() : ''
-      if (!key) {
-        return { schemaKey: '', entry: null, revision: 0 }
+      if (!key || isUnsafeKey(key)) {
+        return { schemaKey: key, entry: null, revision: 0 }
       }
       const found = this.entries.get(key)
       if (!found) {
@@ -242,13 +247,13 @@ export class ErLayoutStateStore {
     return await this.enqueueOp(async () => {
       await this.ensureLoaded()
       const key = typeof input?.schemaKey === 'string' ? input.schemaKey.trim() : ''
-      if (!key || this.isEvicted()) {
+      if (!key || isUnsafeKey(key) || this.isEvicted()) {
         return { ok: false, schemaKey: key, entry: null, revision: 0 }
       }
 
       const current = this.entries.get(key) ?? null
       const nextRevision = (current?.revision ?? 0) + 1
-      let mergedPositions: Record<string, ErNodePosition> = { ...(current?.positions ?? {}) }
+      let mergedPositions: Record<string, ErNodePosition> = normalizePositions(current?.positions)
       if (input.patch.positions !== undefined) {
         if (input.replacePositions === true) {
           mergedPositions = normalizePositions(input.patch.positions)
@@ -256,7 +261,7 @@ export class ErLayoutStateStore {
           for (const [nodeId, rawPos] of Object.entries(
             input.patch.positions as Record<string, unknown>
           )) {
-            if (!nodeId) continue
+            if (!nodeId || isUnsafeKey(nodeId)) continue
             if (rawPos === null) {
               delete mergedPositions[nodeId]
             } else if (isPlainRecord(rawPos)) {

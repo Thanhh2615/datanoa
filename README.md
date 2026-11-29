@@ -31,6 +31,7 @@
 - **Opt-In Dual-Role AI SQL Assistant:** Off by default (`aiEnabled: false`, `aiExplainEnabled: false`). Supports OpenAI-compatible, Anthropic-compatible, Ollama & Mistral Codestral FIM (`7` presets) with shared or split role models/OS-keyring keys, **Inline Ghost Autocomplete** (`Tab`), **Mini-NEP** multi-hunk inline statement edits (`Alt+\`) with worker AST grammar checks, **`Fix with AI`**, **Analyze EXPLAIN with AI** (9 languages + auto), credential redaction, and fail-closed `prod` `aiPolicy`.
 - **Virtualized Data Grid & Schema Tools:** Virtual scrolling, **Columns Manager** (filter, show/hide, drag/`Alt+Arrow` reorder, pin up to 2/3 viewport width, **Wrap cells** + max lines, **Conditional Highlighting**), transposed row view, staged inline edits + `DML Preview`, live aggregates, FK jump (`Ctrl+Click`/`↗`), lossless `BIGINT` JSON/Value Inspector, `CSV`/`TSV`/`JSON`/`NDJSON` import (+ streaming PostgreSQL `COPY`), `CSV`/`TSV`/`JSON`/`NDJSON`/`SQL`/`Markdown` export, connection/folder drag-reorder & multi-schema quick pickers, and **Table Designer** with migration SQL preview.
 - **Security & Workspace Discovery:** Multi-hop **SSH jump tunnels** (0–4 hops + bastion configured in Studio via bundled `ssh2` + `~/.ssh/known_hosts` trust modal; Side Panel preserves existing hops), fail-closed **TLS/mTLS** (including MSSQL `strict` TDS 8.0) with safe 1-click fixes, and **Workspace Auto-Discovery** (`.env`, Docker Compose across 10 engines, local `.db`/`.sqlite`).
+- **9-Language UI (`Auto` + 9 Locales) & Live Language Switcher:** Full localization across Fullscreen Studio and Docked Side Panel (`en`, `vi`, `ja`, `zh`, `ko`, `es`, `fr`, `de`, `pt`, plus `Auto` following Orca UI), switchable live without reload from the **Studio status bar**, **Side Panel header**, or **Command Palette (`Ctrl+K`)**.
 
 ---
 
@@ -81,7 +82,7 @@ Extend Datanoa with locally installed Node.js adapters — zero automatic networ
 - **Local Dev:** `git clone https://github.com/Thanhh2615/datanoa.git && cd datanoa && npm install && npm run verify && orca plugin dev load .`
 
 1. Open **Fullscreen Studio** (`+` -> **Datanoa Studio**, or any `.sql` / `.datanoa` file) or **Side Panel** (Right Sidebar **Datanoa** icon).
-2. Click **`+ Connect`**, paste a URI (`postgres://`, `mysql://`, `mssql://`, `oracle://`, `mongodb://`, `redis://`, `libsql://`, `d1://`, `clickhouse://`, `sqlite://`), or run **`Auto-Detect (.env, Docker, .db)`**.
+2. Click **`+ Connect`**, paste a URI (`postgres://`, `mysql://`, `mssql://`, `oracle://`, `mongodb://`, `redis://`, `libsql://`, `d1://`, `clickhouse://`, `sqlite://`, `duckdb://`, `snowflake://`, `bigquery://`, `cassandra://`, `elasticsearch://`, `neo4j://`, or `jdbc:*`), or run **`Auto-Detect (.env, Docker, .db)`**.
 
 ---
 
@@ -150,7 +151,7 @@ Datanoa runs as an Orca `trusted-worker` plugin with strict least-privilege stor
 | `secrets:own` | Passwords, tokens, TLS passphrases, per-hop SSH secrets, and host-pinned AI API keys in Orca's OS keyring. |
 | `workspace:read` | Scans `.env`, `docker-compose*.yml`/`compose*.yml`, and local SQLite `.db` files on user request. |
 | `workspace:write` | Writes `.datanoa/` sessions, user-requested exports (data, DDL, ER `.mmd`/`.gv`/`.svg`/`.png`), and BYOD driver scaffolds. |
-| `settings:own` | Reads `maxRows` (`1–50000`), `queryTimeoutSeconds` (`1–110`), AI settings (`aiEnabled: false`, `aiExplainEnabled: false` by default), and keymaps. |
+| `settings:own` | Reads `uiLanguage` (`auto` + 9 locales), `maxRows` (`1–50000`), `queryTimeoutSeconds` (`1–110`), AI settings (`aiEnabled: false`, `aiExplainEnabled: false` by default), and keymaps. |
 
 ### Data Flow & Safeguards
 

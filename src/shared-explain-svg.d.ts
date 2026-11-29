@@ -99,6 +99,12 @@ export declare function clampExplainViewport(
   containerSize?: { width: number; height: number }
 ): ExplainViewportState
 
+export declare function normalizeExplainSeverity(severity: unknown): ExplainSeverity
+
+export declare function translateExplainWarning(warning: unknown): string
+
+export declare function translateExplainWarnings(warnings: unknown): string[]
+
 export declare function renderExplainPlanSvg(
   plan: ParsedExplainPlan,
   options?: ExplainSvgLayoutOptions

@@ -4,6 +4,7 @@
 
 import { findStatementAtCaret } from './panel-core.js'
 import { isSqlClauseColumnContext } from '../shared-sql-core.js'
+import { t } from '../shared-i18n.js'
 
 const MAX_PANEL_CONSOLE_TABS = 20
 const MAX_PANEL_CONSOLE_SQL_LEN = 50000
@@ -72,10 +73,11 @@ function generatePanelTabId() {
   return `ptab_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
 }
 
-function buildEmptyTab(id, title, sql = '') {
+function buildEmptyTab(id, title, sql = '', defaultIndex = null) {
   return {
     id,
     title,
+    defaultIndex: Number.isInteger(defaultIndex) && defaultIndex > 0 ? defaultIndex : null,
     sql: String(sql || '').slice(0, MAX_PANEL_CONSOLE_SQL_LEN),
     cursorOffset: 0,
     lastResult: null,
@@ -95,23 +97,41 @@ export function createPanelConsoleTabsManager(initial) {
   let activeTabId = ''
 
   if (typeof initial === 'string') {
-    const first = buildEmptyTab(generatePanelTabId(), 'Console 1', initial)
+    const first = buildEmptyTab(
+      generatePanelTabId(),
+      t('panel.sql.tabs.defaultTitle', { n: 1 }),
+      initial,
+      1
+    )
     tabs = [first]
     activeTabId = first.id
   } else if (initial && Array.isArray(initial.tabs) && initial.tabs.length > 0) {
     tabs = initial.tabs
       .slice(0, MAX_PANEL_CONSOLE_TABS)
-      .map((t, idx) =>
-        buildEmptyTab(
-          typeof t?.id === 'string' && t.id ? t.id : generatePanelTabId(),
-          typeof t?.title === 'string' && t.title.trim() ? t.title.trim() : `Console ${idx + 1}`,
-          typeof t?.sql === 'string' ? t.sql : ''
+      .map((tItem, idx) => {
+        const hasTitle = typeof tItem?.title === 'string' && tItem.title.trim().length > 0
+        const defaultIndex =
+          Number.isInteger(tItem?.defaultIndex) && tItem.defaultIndex > 0
+            ? tItem.defaultIndex
+            : hasTitle
+              ? null
+              : idx + 1
+        return buildEmptyTab(
+          typeof tItem?.id === 'string' && tItem.id ? tItem.id : generatePanelTabId(),
+          hasTitle ? tItem.title.trim() : t('panel.sql.tabs.defaultTitle', { n: idx + 1 }),
+          typeof tItem?.sql === 'string' ? tItem.sql : '',
+          defaultIndex
         )
-      )
-    const exists = tabs.some((t) => t.id === initial.activeTabId)
+      })
+    const exists = tabs.some((tItem) => tItem.id === initial.activeTabId)
     activeTabId = exists ? initial.activeTabId : tabs[0].id
   } else {
-    const first = buildEmptyTab(generatePanelTabId(), 'Console 1', '')
+    const first = buildEmptyTab(
+      generatePanelTabId(),
+      t('panel.sql.tabs.defaultTitle', { n: 1 }),
+      '',
+      1
+    )
     tabs = [first]
     activeTabId = first.id
   }
@@ -125,14 +145,25 @@ export function createPanelConsoleTabsManager(initial) {
   }
 
   function getActiveTab() {
-    return tabs.find((t) => t.id === activeTabId) || tabs[0]
+    return tabs.find((tab) => tab.id === activeTabId) || tabs[0]
   }
 
-  function generateNextTitle() {
-    const used = new Set(tabs.map((t) => t.title.toLowerCase()))
+  function generateNextDefaultTab() {
+    const used = new Set(tabs.map((tab) => tab.title.toLowerCase()))
+    const usedDefaultIndices = new Set(
+      tabs.map((tab) => tab.defaultIndex).filter((n) => Number.isInteger(n) && n > 0)
+    )
+    const localizedPrefix = t('panel.sql.tabs.defaultTitle', { n: '' }).trim().toLowerCase()
     let n = 1
-    while (used.has(`console ${n}`)) n++
-    return `Console ${n}`
+    while (
+      usedDefaultIndices.has(n) ||
+      used.has(`console ${n}`) ||
+      (localizedPrefix && used.has(`${localizedPrefix} ${n}`)) ||
+      used.has(t('panel.sql.tabs.defaultTitle', { n }).toLowerCase())
+    ) {
+      n++
+    }
+    return { n, title: t('panel.sql.tabs.defaultTitle', { n }) }
   }
 
   let accessClock = 1
@@ -168,18 +199,26 @@ export function createPanelConsoleTabsManager(initial) {
 
   function addTab(initialSql = '', customTitle) {
     if (tabs.length >= MAX_PANEL_CONSOLE_TABS) {
-      const oldestInactive = tabs
+      const inactive = tabs
         .filter((t) => t.id !== activeTabId)
-        .sort((a, b) => (a.lastAccessedAt || 0) - (b.lastAccessedAt || 0))[0]
-      if (oldestInactive) {
-        const idx = tabs.indexOf(oldestInactive)
+        .sort((a, b) => (a.lastAccessedAt || 0) - (b.lastAccessedAt || 0))
+      const victim = inactive.find((t) => !String(t.sql || '').trim()) || inactive[0]
+      if (victim) {
+        const idx = tabs.indexOf(victim)
         if (idx >= 0) tabs.splice(idx, 1)
       } else {
         return getActiveTab()
       }
     }
-    const title = (customTitle && customTitle.trim()) || generateNextTitle()
-    const newTab = buildEmptyTab(generatePanelTabId(), title, initialSql)
+    const trimmedCustom = customTitle && customTitle.trim() ? customTitle.trim() : ''
+    const nextDefault = trimmedCustom ? null : generateNextDefaultTab()
+    const title = trimmedCustom || nextDefault.title
+    const newTab = buildEmptyTab(
+      generatePanelTabId(),
+      title,
+      initialSql,
+      nextDefault ? nextDefault.n : null
+    )
     touchTab(newTab)
     tabs.push(newTab)
     activeTabId = newTab.id
@@ -206,6 +245,7 @@ export function createPanelConsoleTabsManager(initial) {
     const tab = tabs.find((t) => t.id === tabId)
     if (!tab) return false
     tab.title = trimmed.slice(0, 40)
+    tab.defaultIndex = null
     return true
   }
 
@@ -271,6 +311,9 @@ export function createPanelConsoleTabsManager(initial) {
         return {
           id: t.id,
           title: t.title,
+          ...(Number.isInteger(t.defaultIndex) && t.defaultIndex > 0
+            ? { defaultIndex: t.defaultIndex }
+            : {}),
           sql: safeSql,
         }
       }),
@@ -295,118 +338,118 @@ export function createPanelConsoleTabsManager(initial) {
 }
 
 const PANEL_SQL_KEYWORD_COMPLETIONS = [
-  { label: 'SELECT', detail: 'SQL clause', boost: 40 },
-  { label: 'SELECT * FROM ', detail: 'SQL snippet', boost: 45 },
-  { label: 'FROM', detail: 'SQL clause', boost: 42 },
-  { label: 'WHERE', detail: 'SQL clause', boost: 42 },
-  { label: 'ORDER BY', detail: 'SQL clause', boost: 40 },
-  { label: 'GROUP BY', detail: 'SQL clause', boost: 38 },
-  { label: 'LIMIT', detail: 'SQL clause', boost: 40 },
-  { label: 'OFFSET', detail: 'SQL clause', boost: 35 },
-  { label: 'HAVING', detail: 'SQL clause', boost: 34 },
-  { label: 'LEFT JOIN', detail: 'SQL join', boost: 36 },
-  { label: 'INNER JOIN', detail: 'SQL join', boost: 36 },
-  { label: 'INSERT INTO', detail: 'SQL DML', boost: 34 },
-  { label: 'VALUES', detail: 'SQL DML', boost: 32 },
-  { label: 'UPDATE', detail: 'SQL DML', boost: 34 },
-  { label: 'SET', detail: 'SQL DML', boost: 34 },
-  { label: 'DELETE FROM', detail: 'SQL DML', boost: 32 },
-  { label: 'EXPLAIN', detail: 'SQL plan', boost: 32 },
-  { label: 'EXPLAIN QUERY PLAN', detail: 'SQLite plan', boost: 31 },
-  { label: 'DISTINCT', detail: 'SQL keyword', boost: 30 },
-  { label: 'AND', detail: 'SQL operator', boost: 35 },
-  { label: 'OR', detail: 'SQL operator', boost: 34 },
-  { label: 'NOT', detail: 'SQL operator', boost: 30 },
-  { label: 'IS NULL', detail: 'SQL predicate', boost: 34 },
-  { label: 'IS NOT NULL', detail: 'SQL predicate', boost: 35 },
-  { label: 'LIKE', detail: 'SQL predicate', boost: 34 },
-  { label: 'IN', detail: 'SQL predicate', boost: 33 },
-  { label: 'BETWEEN', detail: 'SQL predicate', boost: 32 },
-  { label: 'ASC', detail: 'sort order', boost: 35 },
-  { label: 'DESC', detail: 'sort order', boost: 36 },
-  { label: 'COUNT(*)', detail: 'aggregate', boost: 38 },
-  { label: 'SUM()', detail: 'aggregate', boost: 34 },
-  { label: 'AVG()', detail: 'aggregate', boost: 34 },
-  { label: 'MIN()', detail: 'aggregate', boost: 34 },
-  { label: 'MAX()', detail: 'aggregate', boost: 34 },
-  { label: 'COALESCE()', detail: 'scalar fn', boost: 32 },
+  { label: 'SELECT', detailKey: 'panel.sql.completion.sqlClause', boost: 40 },
+  { label: 'SELECT * FROM ', detailKey: 'panel.sql.completion.sqlSnippet', boost: 45 },
+  { label: 'FROM', detailKey: 'panel.sql.completion.sqlClause', boost: 42 },
+  { label: 'WHERE', detailKey: 'panel.sql.completion.sqlClause', boost: 42 },
+  { label: 'ORDER BY', detailKey: 'panel.sql.completion.sqlClause', boost: 40 },
+  { label: 'GROUP BY', detailKey: 'panel.sql.completion.sqlClause', boost: 38 },
+  { label: 'LIMIT', detailKey: 'panel.sql.completion.sqlClause', boost: 40 },
+  { label: 'OFFSET', detailKey: 'panel.sql.completion.sqlClause', boost: 35 },
+  { label: 'HAVING', detailKey: 'panel.sql.completion.sqlClause', boost: 34 },
+  { label: 'LEFT JOIN', detailKey: 'panel.sql.completion.sqlJoin', boost: 36 },
+  { label: 'INNER JOIN', detailKey: 'panel.sql.completion.sqlJoin', boost: 36 },
+  { label: 'INSERT INTO', detailKey: 'panel.sql.completion.sqlDml', boost: 34 },
+  { label: 'VALUES', detailKey: 'panel.sql.completion.sqlDml', boost: 32 },
+  { label: 'UPDATE', detailKey: 'panel.sql.completion.sqlDml', boost: 34 },
+  { label: 'SET', detailKey: 'panel.sql.completion.sqlDml', boost: 34 },
+  { label: 'DELETE FROM', detailKey: 'panel.sql.completion.sqlDml', boost: 32 },
+  { label: 'EXPLAIN', detailKey: 'panel.sql.completion.sqlPlan', boost: 32 },
+  { label: 'EXPLAIN QUERY PLAN', detailKey: 'panel.sql.completion.sqlitePlan', boost: 31 },
+  { label: 'DISTINCT', detailKey: 'panel.sql.completion.sqlKeyword', boost: 30 },
+  { label: 'AND', detailKey: 'panel.sql.completion.sqlOperator', boost: 35 },
+  { label: 'OR', detailKey: 'panel.sql.completion.sqlOperator', boost: 34 },
+  { label: 'NOT', detailKey: 'panel.sql.completion.sqlOperator', boost: 30 },
+  { label: 'IS NULL', detailKey: 'panel.sql.completion.sqlPredicate', boost: 34 },
+  { label: 'IS NOT NULL', detailKey: 'panel.sql.completion.sqlPredicate', boost: 35 },
+  { label: 'LIKE', detailKey: 'panel.sql.completion.sqlPredicate', boost: 34 },
+  { label: 'IN', detailKey: 'panel.sql.completion.sqlPredicate', boost: 33 },
+  { label: 'BETWEEN', detailKey: 'panel.sql.completion.sqlPredicate', boost: 32 },
+  { label: 'ASC', detailKey: 'panel.sql.completion.sortOrder', boost: 35 },
+  { label: 'DESC', detailKey: 'panel.sql.completion.sortOrder', boost: 36 },
+  { label: 'COUNT(*)', detailKey: 'panel.sql.completion.aggregate', boost: 38 },
+  { label: 'SUM()', detailKey: 'panel.sql.completion.aggregate', boost: 34 },
+  { label: 'AVG()', detailKey: 'panel.sql.completion.aggregate', boost: 34 },
+  { label: 'MIN()', detailKey: 'panel.sql.completion.aggregate', boost: 34 },
+  { label: 'MAX()', detailKey: 'panel.sql.completion.aggregate', boost: 34 },
+  { label: 'COALESCE()', detailKey: 'panel.sql.completion.scalarFn', boost: 32 },
 ]
 
 const PANEL_REDIS_COMPLETIONS = [
-  { label: 'SCAN 0 MATCH * COUNT 50', detail: 'cursor scan', boost: 95 },
-  { label: 'GET', detail: 'string read', boost: 90 },
-  { label: 'SET', detail: 'string write', boost: 85 },
-  { label: 'HGETALL', detail: 'hash read', boost: 88 },
-  { label: 'HGET', detail: 'hash field', boost: 84 },
-  { label: 'HSET', detail: 'hash write', boost: 82 },
-  { label: 'LRANGE', detail: 'list read', boost: 84 },
-  { label: 'LPUSH', detail: 'list write', boost: 80 },
-  { label: 'SMEMBERS', detail: 'set read', boost: 84 },
-  { label: 'SADD', detail: 'set write', boost: 80 },
-  { label: 'ZRANGE', detail: 'zset read', boost: 84 },
-  { label: 'TTL', detail: 'key expiry', boost: 82 },
-  { label: 'TYPE', detail: 'key type', boost: 82 },
-  { label: 'DEL', detail: 'key delete', boost: 75 },
-  { label: 'KEYS *', detail: 'key pattern', boost: 78 },
-  { label: 'INFO', detail: 'server info', boost: 76 },
-  { label: 'DBSIZE', detail: 'key count', boost: 76 },
+  { label: 'SCAN 0 MATCH * COUNT 50', detailKey: 'panel.sql.completion.cursorScan', boost: 95 },
+  { label: 'GET', detailKey: 'panel.sql.completion.stringRead', boost: 90 },
+  { label: 'SET', detailKey: 'panel.sql.completion.stringWrite', boost: 85 },
+  { label: 'HGETALL', detailKey: 'panel.sql.completion.hashRead', boost: 88 },
+  { label: 'HGET', detailKey: 'panel.sql.completion.hashField', boost: 84 },
+  { label: 'HSET', detailKey: 'panel.sql.completion.hashWrite', boost: 82 },
+  { label: 'LRANGE', detailKey: 'panel.sql.completion.listRead', boost: 84 },
+  { label: 'LPUSH', detailKey: 'panel.sql.completion.listWrite', boost: 80 },
+  { label: 'SMEMBERS', detailKey: 'panel.sql.completion.setRead', boost: 84 },
+  { label: 'SADD', detailKey: 'panel.sql.completion.setWrite', boost: 80 },
+  { label: 'ZRANGE', detailKey: 'panel.sql.completion.zsetRead', boost: 84 },
+  { label: 'TTL', detailKey: 'panel.sql.completion.keyExpiry', boost: 82 },
+  { label: 'TYPE', detailKey: 'panel.sql.completion.keyType', boost: 82 },
+  { label: 'DEL', detailKey: 'panel.sql.completion.keyDelete', boost: 75 },
+  { label: 'KEYS *', detailKey: 'panel.sql.completion.keyPattern', boost: 78 },
+  { label: 'INFO', detailKey: 'panel.sql.completion.serverInfo', boost: 76 },
+  { label: 'DBSIZE', detailKey: 'panel.sql.completion.keyCount', boost: 76 },
 ]
 
 const PANEL_MSSQL_COMPLETIONS = [
-  { label: 'TOP 100', detail: 'T-SQL limit', boost: 46 },
-  { label: 'OFFSET 0 ROWS FETCH NEXT 50 ROWS ONLY', detail: 'T-SQL paging', boost: 40 },
-  { label: 'WITH (NOLOCK)', detail: 'T-SQL hint', boost: 34 },
-  { label: 'CROSS APPLY', detail: 'T-SQL join', boost: 36 },
-  { label: 'GETDATE()', detail: 'scalar fn', boost: 38 },
-  { label: 'SYSDATETIME()', detail: 'scalar fn', boost: 34 },
-  { label: 'NEWID()', detail: 'scalar fn', boost: 34 },
-  { label: 'ISNULL()', detail: 'scalar fn', boost: 38 },
-  { label: 'TRY_CAST()', detail: 'scalar fn', boost: 34 },
-  { label: 'STRING_AGG()', detail: 'aggregate', boost: 34 },
+  { label: 'TOP 100', detailKey: 'panel.sql.completion.tsqlLimit', boost: 46 },
+  { label: 'OFFSET 0 ROWS FETCH NEXT 50 ROWS ONLY', detailKey: 'panel.sql.completion.tsqlPaging', boost: 40 },
+  { label: 'WITH (NOLOCK)', detailKey: 'panel.sql.completion.tsqlHint', boost: 34 },
+  { label: 'CROSS APPLY', detailKey: 'panel.sql.completion.tsqlJoin', boost: 36 },
+  { label: 'GETDATE()', detailKey: 'panel.sql.completion.scalarFn', boost: 38 },
+  { label: 'SYSDATETIME()', detailKey: 'panel.sql.completion.scalarFn', boost: 34 },
+  { label: 'NEWID()', detailKey: 'panel.sql.completion.scalarFn', boost: 34 },
+  { label: 'ISNULL()', detailKey: 'panel.sql.completion.scalarFn', boost: 38 },
+  { label: 'TRY_CAST()', detailKey: 'panel.sql.completion.scalarFn', boost: 34 },
+  { label: 'STRING_AGG()', detailKey: 'panel.sql.completion.aggregate', boost: 34 },
 ]
 
 const PANEL_ORACLE_COMPLETIONS = [
-  { label: 'FETCH FIRST 100 ROWS ONLY', detail: 'Oracle paging', boost: 44 },
-  { label: 'DUAL', detail: 'Oracle table', boost: 40 },
-  { label: 'ROWNUM', detail: 'Oracle pseudo', boost: 38 },
-  { label: 'CONNECT BY PRIOR', detail: 'Oracle tree', boost: 34 },
-  { label: 'SYSDATE', detail: 'Oracle date', boost: 40 },
-  { label: 'SYSTIMESTAMP', detail: 'Oracle time', boost: 36 },
-  { label: 'NVL()', detail: 'scalar fn', boost: 40 },
-  { label: 'NVL2()', detail: 'scalar fn', boost: 36 },
-  { label: 'DECODE()', detail: 'scalar fn', boost: 36 },
-  { label: 'TO_DATE()', detail: 'scalar fn', boost: 36 },
-  { label: 'TO_CHAR()', detail: 'scalar fn', boost: 36 },
-  { label: 'LISTAGG()', detail: 'aggregate', boost: 34 },
-  { label: 'EXPLAIN PLAN FOR', detail: 'Oracle plan', boost: 34 },
+  { label: 'FETCH FIRST 100 ROWS ONLY', detailKey: 'panel.sql.completion.oraclePaging', boost: 44 },
+  { label: 'DUAL', detailKey: 'panel.sql.completion.oracleTable', boost: 40 },
+  { label: 'ROWNUM', detailKey: 'panel.sql.completion.oraclePseudo', boost: 38 },
+  { label: 'CONNECT BY PRIOR', detailKey: 'panel.sql.completion.oracleTree', boost: 34 },
+  { label: 'SYSDATE', detailKey: 'panel.sql.completion.oracleDate', boost: 40 },
+  { label: 'SYSTIMESTAMP', detailKey: 'panel.sql.completion.oracleTime', boost: 36 },
+  { label: 'NVL()', detailKey: 'panel.sql.completion.scalarFn', boost: 40 },
+  { label: 'NVL2()', detailKey: 'panel.sql.completion.scalarFn', boost: 36 },
+  { label: 'DECODE()', detailKey: 'panel.sql.completion.scalarFn', boost: 36 },
+  { label: 'TO_DATE()', detailKey: 'panel.sql.completion.scalarFn', boost: 36 },
+  { label: 'TO_CHAR()', detailKey: 'panel.sql.completion.scalarFn', boost: 36 },
+  { label: 'LISTAGG()', detailKey: 'panel.sql.completion.aggregate', boost: 34 },
+  { label: 'EXPLAIN PLAN FOR', detailKey: 'panel.sql.completion.oraclePlan', boost: 34 },
 ]
 
 const PANEL_MONGO_COMPLETIONS = [
-  { label: 'db.getCollection("")', type: 'function', detail: 'MQL collection', boost: 95 },
-  { label: 'find({})', type: 'function', detail: 'MQL query', boost: 94 },
-  { label: 'findOne({})', type: 'function', detail: 'MQL query', boost: 92 },
-  { label: 'aggregate([])', type: 'function', detail: 'MQL pipeline', boost: 93 },
-  { label: 'countDocuments({})', type: 'function', detail: 'MQL count', boost: 90 },
-  { label: 'distinct("")', type: 'function', detail: 'MQL distinct', boost: 86 },
-  { label: 'insertOne({})', type: 'function', detail: 'MQL write', boost: 85 },
-  { label: 'updateOne({}, { $set: {} })', type: 'function', detail: 'MQL write', boost: 85 },
-  { label: 'deleteOne({})', type: 'function', detail: 'MQL delete', boost: 84 },
-  { label: 'explain("queryPlanner")', type: 'function', detail: 'MQL explain', boost: 86 },
-  { label: '$match', type: 'keyword', detail: 'MQL stage', boost: 92 },
-  { label: '$group', type: 'keyword', detail: 'MQL stage', boost: 91 },
-  { label: '$project', type: 'keyword', detail: 'MQL stage', boost: 90 },
-  { label: '$lookup', type: 'keyword', detail: 'MQL stage', boost: 89 },
-  { label: '$unwind', type: 'keyword', detail: 'MQL stage', boost: 88 },
-  { label: '$sort', type: 'keyword', detail: 'MQL stage', boost: 88 },
-  { label: '$limit', type: 'keyword', detail: 'MQL stage', boost: 87 },
-  { label: '$set', type: 'keyword', detail: 'MQL operator', boost: 88 },
-  { label: '$eq', type: 'keyword', detail: 'MQL operator', boost: 86 },
-  { label: '$gt', type: 'keyword', detail: 'MQL operator', boost: 86 },
-  { label: '$in', type: 'keyword', detail: 'MQL operator', boost: 86 },
-  { label: '$and', type: 'keyword', detail: 'MQL operator', boost: 85 },
-  { label: '$or', type: 'keyword', detail: 'MQL operator', boost: 85 },
-  { label: 'ObjectId()', type: 'function', detail: 'BSON helper', boost: 89 },
-  { label: 'ISODate()', type: 'function', detail: 'BSON helper', boost: 88 },
+  { label: 'db.getCollection("")', type: 'function', detailKey: 'panel.sql.completion.mqlCollection', boost: 95 },
+  { label: 'find({})', type: 'function', detailKey: 'panel.sql.completion.mqlQuery', boost: 94 },
+  { label: 'findOne({})', type: 'function', detailKey: 'panel.sql.completion.mqlQuery', boost: 92 },
+  { label: 'aggregate([])', type: 'function', detailKey: 'panel.sql.completion.mqlPipeline', boost: 93 },
+  { label: 'countDocuments({})', type: 'function', detailKey: 'panel.sql.completion.mqlCount', boost: 90 },
+  { label: 'distinct("")', type: 'function', detailKey: 'panel.sql.completion.mqlDistinct', boost: 86 },
+  { label: 'insertOne({})', type: 'function', detailKey: 'panel.sql.completion.mqlWrite', boost: 85 },
+  { label: 'updateOne({}, { $set: {} })', type: 'function', detailKey: 'panel.sql.completion.mqlWrite', boost: 85 },
+  { label: 'deleteOne({})', type: 'function', detailKey: 'panel.sql.completion.mqlDelete', boost: 84 },
+  { label: 'explain("queryPlanner")', type: 'function', detailKey: 'panel.sql.completion.mqlExplain', boost: 86 },
+  { label: '$match', type: 'keyword', detailKey: 'panel.sql.completion.mqlStage', boost: 92 },
+  { label: '$group', type: 'keyword', detailKey: 'panel.sql.completion.mqlStage', boost: 91 },
+  { label: '$project', type: 'keyword', detailKey: 'panel.sql.completion.mqlStage', boost: 90 },
+  { label: '$lookup', type: 'keyword', detailKey: 'panel.sql.completion.mqlStage', boost: 89 },
+  { label: '$unwind', type: 'keyword', detailKey: 'panel.sql.completion.mqlStage', boost: 88 },
+  { label: '$sort', type: 'keyword', detailKey: 'panel.sql.completion.mqlStage', boost: 88 },
+  { label: '$limit', type: 'keyword', detailKey: 'panel.sql.completion.mqlStage', boost: 87 },
+  { label: '$set', type: 'keyword', detailKey: 'panel.sql.completion.mqlOperator', boost: 88 },
+  { label: '$eq', type: 'keyword', detailKey: 'panel.sql.completion.mqlOperator', boost: 86 },
+  { label: '$gt', type: 'keyword', detailKey: 'panel.sql.completion.mqlOperator', boost: 86 },
+  { label: '$in', type: 'keyword', detailKey: 'panel.sql.completion.mqlOperator', boost: 86 },
+  { label: '$and', type: 'keyword', detailKey: 'panel.sql.completion.mqlOperator', boost: 85 },
+  { label: '$or', type: 'keyword', detailKey: 'panel.sql.completion.mqlOperator', boost: 85 },
+  { label: 'ObjectId()', type: 'function', detailKey: 'panel.sql.completion.bsonHelper', boost: 89 },
+  { label: 'ISODate()', type: 'function', detailKey: 'panel.sql.completion.bsonHelper', boost: 88 },
 ]
 
 function computePanelMongoCompletions(before, safePos, safeSchema, explicit) {
@@ -420,7 +463,7 @@ function computePanelMongoCompletions(before, safePos, safeSchema, explicit) {
         label: 'getCollection',
         apply: 'getCollection("")',
         type: 'function',
-        detail: 'MongoDB collection',
+        detail: t('panel.sql.completion.mongoCollectionFn'),
         boost: 99,
       })
     }
@@ -430,7 +473,7 @@ function computePanelMongoCompletions(before, safePos, safeSchema, explicit) {
         options.push({
           label: colName,
           type: 'class',
-          detail: 'collection',
+          detail: t('panel.sql.completion.collection'),
           boost: m.starts ? 95 : 84,
         })
       }
@@ -452,7 +495,12 @@ function computePanelMongoCompletions(before, safePos, safeSchema, explicit) {
         !item.label.startsWith('ObjectId') &&
         !item.label.startsWith('ISODate') &&
         matchesCompletionWord(item.label, prefix).ok
-    )
+    ).map((item) => ({
+      label: item.label,
+      type: item.type,
+      detail: t(item.detailKey),
+      boost: item.boost,
+    }))
     return options.length > 0 ? { from, options } : null
   }
 
@@ -471,7 +519,7 @@ function computePanelMongoCompletions(before, safePos, safeSchema, explicit) {
       options.push({
         label: colName,
         type: 'class',
-        detail: 'collection',
+        detail: t('panel.sql.completion.collection'),
         boost: m.starts ? 94 : 80,
       })
     }
@@ -483,7 +531,7 @@ function computePanelMongoCompletions(before, safePos, safeSchema, explicit) {
         options.push({
           label: field,
           type: 'property',
-          detail: `${colName} field`,
+          detail: t('panel.sql.completion.colField', { col: colName }),
           boost: fm.starts ? 88 : 74,
         })
       }
@@ -493,7 +541,9 @@ function computePanelMongoCompletions(before, safePos, safeSchema, explicit) {
     const m = matchesCompletionWord(item.label, lowerWord)
     if (m.ok) {
       options.push({
-        ...item,
+        label: item.label,
+        type: item.type,
+        detail: t(item.detailKey),
         boost: m.starts ? item.boost : item.boost - 10,
       })
     }
@@ -569,7 +619,7 @@ export function computePanelSqlCompletions(
         .map((col) => ({
           label: col,
           type: 'property',
-          detail: `${resolvedTable} col`,
+          detail: t('panel.sql.completion.qualifiedCol', { table: resolvedTable }),
           boost: col.toLowerCase().startsWith(lowerPrefix) ? 99 : 88,
         }))
       if (options.length > 0) {
@@ -590,7 +640,7 @@ export function computePanelSqlCompletions(
           options.push({
             label: bareName,
             type: 'class',
-            detail: `${rawQualifier} table`,
+            detail: t('panel.sql.completion.qualifiedTable', { schema: rawQualifier }),
             boost: bareName.toLowerCase().startsWith(lowerPrefix) ? 96 : 84,
           })
         }
@@ -613,7 +663,7 @@ export function computePanelSqlCompletions(
     ).map((item) => ({
       label: item.label,
       type: 'keyword',
-      detail: item.detail,
+      detail: t(item.detailKey),
       boost: item.boost,
     }))
     return options.length > 0 ? { from, options } : null
@@ -676,7 +726,10 @@ export function computePanelSqlCompletions(
     options.push({
       label: tableName,
       type: 'class',
-      detail: colCount > 0 ? `table (${colCount} cols)` : 'table',
+      detail:
+        colCount > 0
+          ? t('panel.sql.completion.tableWithCols', { count: colCount })
+          : t('panel.sql.completion.table'),
       boost: m.starts ? baseBoost : baseBoost - 12,
     })
     seenLabels.add(tblKey)
@@ -689,7 +742,7 @@ export function computePanelSqlCompletions(
       options.push({
         label: 'DUAL',
         type: 'class',
-        detail: 'Oracle table',
+        detail: t('panel.sql.completion.oracleTable'),
         boost: dualMatch.starts ? baseBoost : baseBoost - 12,
       })
       seenLabels.add('tbl:dual')
@@ -699,7 +752,7 @@ export function computePanelSqlCompletions(
   if (!isTableContext) {
     const orderedTables = [
       ...Array.from(referencedTables),
-      ...Object.keys(safeSchema).filter((t) => !referencedTables.has(t)),
+      ...Object.keys(safeSchema).filter((tName) => !referencedTables.has(tName)),
     ]
     for (const tableName of orderedTables) {
       const cols = safeSchema[tableName] || []
@@ -714,7 +767,9 @@ export function computePanelSqlCompletions(
           options.push({
             label: col,
             type: 'property',
-            detail: isPrimaryTable ? `${tableName} col` : `col (${tableName})`,
+            detail: isPrimaryTable
+              ? t('panel.sql.completion.qualifiedCol', { table: tableName })
+              : t('panel.sql.completion.colOfTable', { table: tableName }),
             boost: m.starts ? baseBoost : baseBoost - 10,
           })
         }
@@ -734,13 +789,19 @@ export function computePanelSqlCompletions(
     for (const kw of [...PANEL_SQL_KEYWORD_COMPLETIONS, ...dialectExtras]) {
       const m = matchesCompletionWord(kw.label, lowerWord)
       if (!m.ok) continue
-      const isFunc = kw.detail === 'aggregate' || kw.detail === 'scalar fn'
+      const isFunc =
+        kw.detailKey === 'panel.sql.completion.aggregate' ||
+        kw.detailKey === 'panel.sql.completion.scalarFn'
       const applyText = isLowerInput && !isFunc ? kw.label.toLowerCase() : kw.label
       options.push({
         label: kw.label,
         apply: applyText,
-        type: isFunc ? 'function' : kw.detail === 'Oracle table' ? 'class' : 'keyword',
-        detail: kw.detail,
+        type: isFunc
+          ? 'function'
+          : kw.detailKey === 'panel.sql.completion.oracleTable'
+            ? 'class'
+            : 'keyword',
+        detail: t(kw.detailKey),
         boost: m.starts ? kw.boost : kw.boost - 12,
       })
     }

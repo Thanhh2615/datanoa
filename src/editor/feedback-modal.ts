@@ -1,9 +1,10 @@
 // src/editor/feedback-modal.ts
 // Privacy-Safe In-App Feedback, Bug Report & Feature Request Modal
 
-import type { DatabaseDriverType } from '../protocol.js'
+import type { DatabaseDriverType, StudioViewMode } from '../protocol.js'
 import { DATANOA_APP_VERSION } from '../shared-constants.js'
 import { sanitizeDiagnosticErrorText } from '../shared-grid-paste.js'
+import { t } from '../shared-i18n.js'
 import { copyTextFallback } from './db-icons.js'
 import type { StudioModalMountContext } from './studio-modals.js'
 
@@ -13,7 +14,7 @@ const GITHUB_NEW_ISSUE_BASE_URL = 'https://github.com/Thanhh2615/datanoa/issues/
 
 export interface StudioFeedbackModalContext extends StudioModalMountContext {
   activeDriver: DatabaseDriverType | null
-  activeViewMode: 'split' | 'grid' | 'sql' | 'inspector'
+  activeViewMode: StudioViewMode
   isReadOnly: boolean
   lastQueryErrorText: string
   updateStatus: (stateText: string, metricsText?: string) => void
@@ -42,7 +43,7 @@ function detectRuntimePlatform(): string {
 
 export function buildStudioDiagnosticSummary(ctx: {
   activeDriver: DatabaseDriverType | null
-  activeViewMode: 'split' | 'grid' | 'sql' | 'inspector'
+  activeViewMode: StudioViewMode
   isReadOnly: boolean
   lastQueryErrorText?: string
 }): string {
@@ -76,12 +77,12 @@ export function openStudioFeedbackModal(
   head.className = 'datanoa-modal-head'
   const titleEl = document.createElement('span')
   titleEl.id = 'datanoa-feedback-modal-title'
-  titleEl.textContent = 'Report Issue / Request Feature'
+  titleEl.textContent = t('studio.feedback.title')
   modal.setAttribute('aria-labelledby', titleEl.id)
   const closeBtn = document.createElement('button')
   closeBtn.type = 'button'
   closeBtn.className = 'datanoa-btn datanoa-btn-sm'
-  closeBtn.textContent = 'Close'
+  closeBtn.textContent = t('common.close')
   closeBtn.addEventListener('click', () => ctx.closeModal())
   head.appendChild(titleEl)
   head.appendChild(closeBtn)
@@ -93,7 +94,9 @@ export function openStudioFeedbackModal(
   noticeBox.className = 'datanoa-modal-box datanoa-feedback-notice is-pinned'
   noticeBox.style.display = 'none'
   noticeBox.setAttribute('role', 'status')
+  let noticeSeq = 0
   const showNotice = (status: 'success' | 'neutral', text: string): void => {
+    noticeSeq += 1
     noticeBox.className = `datanoa-modal-box datanoa-feedback-notice is-pinned${status === 'success' ? ' success' : ''}`
     noticeBox.textContent = text
     noticeBox.style.display = 'block'
@@ -106,13 +109,13 @@ export function openStudioFeedbackModal(
   bugBtn.type = 'button'
   bugBtn.dataset.kind = 'bug'
   bugBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-feedback-kind-btn'
-  bugBtn.textContent = 'Bug Report'
+  bugBtn.textContent = t('studio.feedback.bugReport')
 
   const featureBtn = document.createElement('button')
   featureBtn.type = 'button'
   featureBtn.dataset.kind = 'feature'
   featureBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-feedback-kind-btn'
-  featureBtn.textContent = 'Feature Request / UI Improvement'
+  featureBtn.textContent = t('studio.feedback.featureRequest')
 
   kindRow.appendChild(bugBtn)
   kindRow.appendChild(featureBtn)
@@ -123,13 +126,13 @@ export function openStudioFeedbackModal(
   titleField.className = 'datanoa-conn-field is-full'
   const titleLabel = document.createElement('label')
   titleLabel.htmlFor = 'datanoa-feedback-title-input'
-  titleLabel.textContent = 'Summary / Title'
+  titleLabel.textContent = t('studio.feedback.summaryLabel')
   const titleInput = document.createElement('input')
   titleInput.type = 'text'
   titleInput.id = 'datanoa-feedback-title-input'
   titleInput.className = 'datanoa-feedback-title-input datanoa-filter-input'
-  titleInput.placeholder = 'Brief summary of the bug or feature request...'
-  titleInput.setAttribute('aria-label', 'Summary / Title')
+  titleInput.placeholder = t('studio.feedback.summaryPlaceholder')
+  titleInput.setAttribute('aria-label', t('studio.feedback.summaryLabel'))
   titleField.appendChild(titleLabel)
   titleField.appendChild(titleInput)
   body.appendChild(titleField)
@@ -139,13 +142,13 @@ export function openStudioFeedbackModal(
   bodyField.className = 'datanoa-conn-field is-full'
   const bodyLabel = document.createElement('label')
   bodyLabel.htmlFor = 'datanoa-feedback-body-input'
-  bodyLabel.textContent = 'Details / Steps to Reproduce'
+  bodyLabel.textContent = t('studio.feedback.bugDetailsLabel')
   const bodyTextarea = document.createElement('textarea')
   bodyTextarea.id = 'datanoa-feedback-body-input'
   bodyTextarea.className = 'datanoa-feedback-body-input datanoa-value-textarea'
   bodyTextarea.rows = 5
-  bodyTextarea.placeholder = 'Steps to reproduce, expected behavior, and actual behavior...'
-  bodyTextarea.setAttribute('aria-label', 'Details / Steps to Reproduce')
+  bodyTextarea.placeholder = t('studio.feedback.bugDetailsPlaceholder')
+  bodyTextarea.setAttribute('aria-label', t('studio.feedback.bugDetailsLabel'))
   bodyField.appendChild(bodyLabel)
   bodyField.appendChild(bodyTextarea)
   body.appendChild(bodyField)
@@ -154,7 +157,7 @@ export function openStudioFeedbackModal(
   const diagField = document.createElement('div')
   diagField.className = 'datanoa-conn-field is-full'
   const diagLabel = document.createElement('label')
-  diagLabel.textContent = 'Privacy-Safe Diagnostic Summary (no hosts, credentials, or paths)'
+  diagLabel.textContent = t('studio.feedback.diagnosticsSummary')
   const diagPre = document.createElement('pre')
   diagPre.className = 'datanoa-feedback-diag datanoa-modal-sql'
   diagPre.setAttribute('contenteditable', 'true')
@@ -176,13 +179,13 @@ export function openStudioFeedbackModal(
     featureBtn.classList.toggle('active', !isBug)
     featureBtn.classList.toggle('datanoa-btn-primary', !isBug)
     const nextBodyLabel = isBug
-      ? 'Details / Steps to Reproduce'
-      : 'Feature Description / Use Case'
+      ? t('studio.feedback.bugDetailsLabel')
+      : t('studio.feedback.featureDetailsLabel')
     bodyLabel.textContent = nextBodyLabel
     bodyTextarea.setAttribute('aria-label', nextBodyLabel)
     bodyTextarea.placeholder = isBug
-      ? 'Steps to reproduce, expected behavior, and actual behavior...'
-      : 'Describe the feature or UI improvement and how it helps your workflow...'
+      ? t('studio.feedback.bugDetailsPlaceholder')
+      : t('studio.feedback.featureDetailsPlaceholder')
   }
 
   bugBtn.addEventListener('click', () => {
@@ -196,21 +199,26 @@ export function openStudioFeedbackModal(
   syncKindPresentation()
 
   const buildReportPayload = (): { title: string; markdownBody: string; githubUrl: string } => {
+    // GitHub issue report templates remain English so upstream maintainers can triage logs.
     const rawTitle = titleInput.value.trim()
-    const prefix = kind === 'bug' ? '[Bug]' : '[Feature]'
+    const prefix = kind === 'bug' ? '[Bug]' : '[Feature]' // i18n-ignore: English GitHub diagnostic payload
     const defaultTitle =
-      kind === 'bug' ? 'Fullscreen Studio issue report' : 'Studio feature request'
+      kind === 'bug'
+        ? 'Fullscreen Studio issue report' // i18n-ignore: English GitHub diagnostic payload
+        : 'Studio feature request' // i18n-ignore: English GitHub diagnostic payload
     const baseTitle = rawTitle || defaultTitle
     const title = baseTitle.startsWith('[') ? baseTitle : `${prefix} ${baseTitle}`
     const details =
       bodyTextarea.value.trim() ||
       (kind === 'bug'
-        ? '_Describe the steps to reproduce and what happened._'
-        : '_Describe the proposed feature or UI improvement._')
+        ? '_Describe the steps to reproduce and what happened._' // i18n-ignore: English GitHub diagnostic payload
+        : '_Describe the proposed feature or UI improvement._') // i18n-ignore: English GitHub diagnostic payload
     const diagText = (diagPre.textContent || '').trim()
     const sectionHeader =
-      kind === 'bug' ? '### Steps to Reproduce / Details' : '### Feature Request / Details'
-    const markdownBody = `${sectionHeader}\n${details}\n\n### Environment Diagnostics\n\`\`\`text\n${diagText}\n\`\`\``
+      kind === 'bug'
+        ? '### Steps to Reproduce / Details' // i18n-ignore: English GitHub diagnostic payload
+        : '### Feature Request / Details' // i18n-ignore: English GitHub diagnostic payload
+    const markdownBody = `${sectionHeader}\n${details}\n\n### Environment Diagnostics\n\`\`\`text\n${diagText}\n\`\`\`` // i18n-ignore: English GitHub diagnostic payload
     const templateParam = kind === 'bug' ? 'bug_report.yml' : 'feature_request.yml'
     const labelParam = kind === 'bug' ? 'bug' : 'enhancement'
     const githubUrl = `${GITHUB_NEW_ISSUE_BASE_URL}?template=${templateParam}&labels=${labelParam}&title=${encodeURIComponent(title)}&body=${encodeURIComponent(markdownBody)}`
@@ -223,29 +231,35 @@ export function openStudioFeedbackModal(
   const cancelBtn = document.createElement('button')
   cancelBtn.type = 'button'
   cancelBtn.className = 'datanoa-btn datanoa-btn-sm'
-  cancelBtn.textContent = 'Cancel'
+  cancelBtn.textContent = t('common.cancel')
   cancelBtn.addEventListener('click', () => ctx.closeModal())
 
   const copyBtn = document.createElement('button')
   copyBtn.type = 'button'
   copyBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-feedback-copy-btn'
-  copyBtn.textContent = 'Copy Report'
+  copyBtn.textContent = t('studio.feedback.copyReport')
   copyBtn.addEventListener('click', () => {
     const { title, markdownBody } = buildReportPayload()
     const fullMarkdown = `## ${title}\n\n${markdownBody}`
-    copyTextFallback(fullMarkdown, copyBtn)
-    showNotice('success', 'Copied full Markdown report to clipboard.')
-    ctx.updateStatus('Copied feedback report to clipboard')
+    const seq = noticeSeq
+    void copyTextFallback(fullMarkdown, copyBtn).then((copied) => {
+      if (copied) {
+        if (noticeSeq === seq) {
+          showNotice('success', t('studio.feedback.copiedReport'))
+        }
+        ctx.updateStatus(t('studio.feedback.copiedToast'))
+      }
+    })
   })
 
   const githubBtn = document.createElement('button')
   githubBtn.type = 'button'
   githubBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-btn-primary datanoa-feedback-github-btn'
-  githubBtn.textContent = 'Open on GitHub Issues ↗'
+  githubBtn.textContent = t('studio.feedback.openGithub')
   githubBtn.addEventListener('click', () => {
     const { title, markdownBody, githubUrl } = buildReportPayload()
     const fullMarkdown = `## ${title}\n\n${markdownBody}`
-    copyTextFallback(fullMarkdown)
+    void copyTextFallback(fullMarkdown)
     const openExternalFn =
       typeof window !== 'undefined'
         ? (
@@ -261,11 +275,8 @@ export function openStudioFeedbackModal(
         // Fallback already copied to clipboard
       }
     }
-    showNotice(
-      'success',
-      'Report copied to clipboard and prepared for GitHub Issues (github.com/Thanhh2615/datanoa/issues).'
-    )
-    ctx.updateStatus('Opened GitHub Issues & copied report to clipboard')
+    showNotice('success', t('studio.feedback.openedGithub'))
+    ctx.updateStatus(t('studio.feedback.openedToast'))
   })
 
   actions.appendChild(cancelBtn)

@@ -35,6 +35,7 @@ import {
   REFERENTIAL_ACTIONS,
   normalizeTableDetailsForDraft,
 } from './schema-ddl.js'
+import { t, tp } from '../shared-i18n.js'
 import { copyTextFallback } from './db-icons.js'
 
 export {
@@ -65,8 +66,7 @@ export interface SchemaInspectorOptions {
   onTruncateTable?: () => void
 }
 
-const SQLITE_REBUILD_ACTIVE_TX_ERROR =
-  'Cannot rebuild SQLite/LibSQL/D1 table while a manual transaction is active (SQLite ignores PRAGMA foreign_keys = OFF inside a transaction). Commit or rollback the transaction first.'
+const SQLITE_REBUILD_ACTIVE_TX_ERROR = (): string => t('studio.inspector.sqliteTxRebuildError')
 
 const MSSQL_COLUMN_TYPES: readonly string[] = [
   'INT',
@@ -113,6 +113,81 @@ function getSuggestedColumnTypesForDialect(dialect: DatabaseDriverType): readonl
   return COMMON_COLUMN_TYPES
 }
 
+interface TableHeaderColSpec {
+  label: string
+  width?: string
+  minWidth?: string
+  textAlign?: string
+}
+
+function createTableHeadSection(specs: ReadonlyArray<TableHeaderColSpec>): HTMLTableSectionElement {
+  const thead = document.createElement('thead')
+  const tr = document.createElement('tr')
+  for (const spec of specs) {
+    const th = document.createElement('th')
+    if (spec.width) th.style.width = spec.width
+    if (spec.minWidth) th.style.minWidth = spec.minWidth
+    if (spec.textAlign) th.style.textAlign = spec.textAlign
+    th.textContent = spec.label
+    tr.appendChild(th)
+  }
+  thead.appendChild(tr)
+  return thead
+}
+
+function createInlineNode(
+  tag: 'code' | 'strong' | 'em' | 'span',
+  text: string,
+  className?: string
+): HTMLElement {
+  const el = document.createElement(tag)
+  if (className) el.className = className
+  el.textContent = text
+  return el
+}
+
+function createTableDataCell(
+  content?: Node | string,
+  options?: { className?: string; color?: string; fontWeight?: string }
+): HTMLTableCellElement {
+  const td = document.createElement('td')
+  if (options?.className) td.className = options.className
+  if (options?.color) td.style.color = options.color
+  if (options?.fontWeight) td.style.fontWeight = options.fontWeight
+  if (typeof content === 'string') {
+    td.textContent = content
+  } else if (content) {
+    td.appendChild(content)
+  }
+  return td
+}
+
+function createTextNodeOrSpan(text: string): Node {
+  if (typeof document.createTextNode === 'function') {
+    return document.createTextNode(text)
+  }
+  return createInlineNode('span', text)
+}
+
+function createEmptyHintRow(
+  colSpan: number,
+  prefixText: string,
+  strongText: string,
+  suffixText: string
+): HTMLTableRowElement {
+  const tr = document.createElement('tr')
+  const td = document.createElement('td')
+  td.colSpan = colSpan
+  td.setAttribute?.('colspan', String(colSpan))
+  td.style.color = 'var(--muted)'
+  td.style.padding = '10px'
+  td.appendChild(createTextNodeOrSpan(prefixText))
+  td.appendChild(createInlineNode('strong', strongText))
+  td.appendChild(createTextNodeOrSpan(suffixText))
+  tr.appendChild(td)
+  return tr
+}
+
 export class SchemaInspectorView {
   private container: HTMLElement
   private currentDetails: TableDetails | null = null
@@ -128,6 +203,7 @@ export class SchemaInspectorView {
   private errorMessage: string | null = null
   private onRetryLoad?: () => void
   private isMigrating = false
+  private migrationSeq = 0
   private migrationTimerId: ReturnType<typeof setInterval> | null = null
   private confirmModalBackdrop: HTMLElement | null = null
   private confirmModalKeyCleanup: (() => void) | null = null
@@ -143,7 +219,7 @@ export class SchemaInspectorView {
   private seqCounter = 1
   private onInsertDdl?: (ddl: string) => void
   private onCopyDdl?: (ddl: string, copied?: boolean) => void
-  private copyResetTimers = new WeakMap<HTMLButtonElement, ReturnType<typeof setTimeout>>()
+  private copyResetTimers = new Map<HTMLButtonElement, ReturnType<typeof setTimeout>>()
   private onOpenDdlInConsole?: (ddl: string) => void
   private isManualTxActive?: () => boolean
   private onApplyMigration?: (
@@ -291,8 +367,9 @@ export class SchemaInspectorView {
       plan.isRebuild &&
       this.isManualTxActive?.()
     ) {
-      if (!plan.errors.includes(SQLITE_REBUILD_ACTIVE_TX_ERROR)) {
-        plan.errors.push(SQLITE_REBUILD_ACTIVE_TX_ERROR)
+      const sqliteTxRebuildError = SQLITE_REBUILD_ACTIVE_TX_ERROR()
+      if (!plan.errors.includes(sqliteTxRebuildError)) {
+        plan.errors.push(sqliteTxRebuildError)
       }
       plan.valid = false
     }
@@ -304,6 +381,13 @@ export class SchemaInspectorView {
       clearInterval(this.migrationTimerId)
       this.migrationTimerId = null
     }
+  }
+
+  private clearCopyResetTimers(): void {
+    for (const timer of this.copyResetTimers.values()) {
+      clearTimeout(timer)
+    }
+    this.copyResetTimers.clear()
   }
 
   private clearWheelListeners(): void {
@@ -364,7 +448,7 @@ export class SchemaInspectorView {
     toggleBtn.className = 'datanoa-combo-toggle'
     toggleBtn.tabIndex = -1
     toggleBtn.disabled = Boolean(options.disabled)
-    toggleBtn.title = 'Choose from list'
+    toggleBtn.title = t('studio.inspector.comboPlaceholder')
     toggleBtn.textContent = '▾'
 
     let comboItemBtns: HTMLButtonElement[] = []
@@ -606,7 +690,7 @@ export class SchemaInspectorView {
   public setError(message: string, onRetry?: () => void): void {
     this.isLoading = false
     this.loadingTableName = ''
-    this.errorMessage = message || 'Failed to load table schema.'
+    this.errorMessage = message || t('studio.inspector.loadFailedStatus')
     this.onRetryLoad = onRetry
     this.closeConfirmModal(true)
     this.closeComboPopover()
@@ -675,7 +759,7 @@ export class SchemaInspectorView {
       refs.cancelBtn.disabled = true
       refs.copyBtn.disabled = true
       refs.confirmBtn.classList?.add?.('is-loading')
-      const text = elapsedLabel || 'Executing migration... 0.0s'
+      const text = elapsedLabel || t('studio.inspector.executingStart')
       let timerSpan = refs.confirmBtn.querySelector?.('.datanoa-live-timer')
       if (!timerSpan) {
         refs.confirmBtn.innerHTML = ''
@@ -721,18 +805,19 @@ export class SchemaInspectorView {
       this.isManualTxActive?.()
     ) {
       if (this.confirmModalRefs) {
-        this.confirmModalRefs.errorBox.textContent = SQLITE_REBUILD_ACTIVE_TX_ERROR
+        this.confirmModalRefs.errorBox.textContent = t('studio.inspector.sqliteTxRebuildError')
         this.confirmModalRefs.errorBox.style.display = 'block'
       }
       return
     }
 
+    const myMigrationSeq = ++this.migrationSeq
     this.isMigrating = true
     if (this.confirmModalRefs) {
       this.confirmModalRefs.errorBox.style.display = 'none'
       this.confirmModalRefs.errorBox.textContent = ''
     }
-    this.setModalConfirmBusy(true, 'Executing migration... 0.0s')
+    this.setModalConfirmBusy(true, t('studio.inspector.executingStart'))
     if (this.stageUiRefs.applyBtn) this.stageUiRefs.applyBtn.disabled = true
     if (this.stageUiRefs.revertBtn) this.stageUiRefs.revertBtn.disabled = true
     if (this.stageUiRefs.previewApplyBtn) this.stageUiRefs.previewApplyBtn.disabled = true
@@ -740,21 +825,23 @@ export class SchemaInspectorView {
     const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now()
     this.stopMigrationTimer()
     this.migrationTimerId = setInterval(() => {
-      if (!this.isMigrating) return
+      if (!this.isMigrating || myMigrationSeq !== this.migrationSeq) return
       const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
       const elapsedSec = ((now - startedAt) / 1000).toFixed(1)
-      this.setModalConfirmBusy(true, `Executing migration... ${elapsedSec}s`)
+      this.setModalConfirmBusy(true, t('studio.inspector.executingElapsed', { elapsed: `${elapsedSec}s` }))
     }, 100)
 
     try {
       if (this.onApplyMigration) {
         await this.onApplyMigration(plan.statements, this.draft)
       }
+      if (myMigrationSeq !== this.migrationSeq) return
       this.stopMigrationTimer()
       this.isMigrating = false
       this.closeConfirmModal(true)
       this.refreshStageControls()
     } catch (err: unknown) {
+      if (myMigrationSeq !== this.migrationSeq) return
       this.stopMigrationTimer()
       this.isMigrating = false
       this.setModalConfirmBusy(false)
@@ -764,7 +851,7 @@ export class SchemaInspectorView {
         this.confirmModalRefs.errorBox.innerHTML = ''
         const errTitle = document.createElement('strong')
         errTitle.style.color = 'var(--danger)'
-        errTitle.textContent = 'Migration Execution Failed:'
+        errTitle.textContent = t('studio.inspector.migrationFailedHeading')
         const errText = document.createElement('div')
         errText.style.marginTop = '4px'
         errText.style.fontFamily = 'var(--mono-font)'
@@ -804,12 +891,15 @@ export class SchemaInspectorView {
     const headTitle = document.createElement('span')
     headTitle.id = `datanoa-struct-confirm-title-${++SchemaInspectorView.migrationConfirmTitleSeq}`
     headTitle.textContent = plan.valid
-      ? `Confirm Schema Migration — ${this.draft.originalTableName}`
-      : `Invalid Schema Changes — ${this.draft.originalTableName}`
+      ? t('studio.inspector.confirmTitle', { table: this.draft.originalTableName })
+      : t('studio.inspector.invalidTitle', { table: this.draft.originalTableName })
     backdrop.setAttribute('aria-labelledby', headTitle.id)
     const dialectBadge = document.createElement('span')
     dialectBadge.className = 'datanoa-badge datanoa-badge-pk'
-    dialectBadge.textContent = `${this.currentDialect.toUpperCase()} · ${count} change(s)`
+    dialectBadge.textContent = t('studio.inspector.confirmModalHeader', {
+      dialect: this.currentDialect.toUpperCase(),
+      count,
+    })
     head.appendChild(headTitle)
     head.appendChild(dialectBadge)
 
@@ -829,7 +919,9 @@ export class SchemaInspectorView {
       errBox.className = 'datanoa-modal-box error'
       const errTitle = document.createElement('strong')
       errTitle.style.color = 'var(--danger)'
-      errTitle.textContent = `Blocking Validation Errors (${plan.errors.length}) — Fix before applying:`
+      errTitle.textContent = t('studio.inspector.validationErrorsHeading', {
+        count: plan.errors.length,
+      })
       const errList = document.createElement('ul')
       errList.className = 'datanoa-modal-list'
       for (const errMsg of plan.errors) {
@@ -848,7 +940,9 @@ export class SchemaInspectorView {
       warnBox.className = 'datanoa-modal-box warn'
       const warnTitle = document.createElement('strong')
       warnTitle.style.color = 'var(--warn)'
-      warnTitle.textContent = `Impact & Safety Warnings (${plan.warnings.length}):`
+      warnTitle.textContent = t('studio.inspector.warningsHeading', {
+        count: plan.warnings.length,
+      })
       const warnList = document.createElement('ul')
       warnList.className = 'datanoa-modal-list'
       for (const w of plan.warnings) {
@@ -866,7 +960,9 @@ export class SchemaInspectorView {
       const diffBox = document.createElement('div')
       diffBox.className = 'datanoa-modal-box'
       const diffTitle = document.createElement('strong')
-      diffTitle.textContent = `Summary of Changes (${plan.changeSummaries.length}):`
+      diffTitle.textContent = t('studio.inspector.summaryChanges', {
+        count: plan.changeSummaries.length,
+      })
       const diffList = document.createElement('ul')
       diffList.className = 'datanoa-modal-list'
       for (const item of plan.changeSummaries) {
@@ -883,13 +979,13 @@ export class SchemaInspectorView {
     // 4. Exact SQL Script Preview
     const sqlLabel = document.createElement('div')
     sqlLabel.style.fontWeight = '600'
-    sqlLabel.textContent = 'Generated Migration SQL:'
+    sqlLabel.textContent = t('studio.inspector.generatedSqlHeading')
     const sqlPre = document.createElement('pre')
     sqlPre.className = 'datanoa-modal-sql'
     sqlPre.textContent =
       plan.statements.length > 0
         ? plan.statements.join('\n\n')
-        : '-- Fix validation errors above to generate valid migration SQL.'
+        : t('studio.inspector.generatedSqlPlaceholder')
     body.appendChild(sqlLabel)
     body.appendChild(sqlPre)
 
@@ -900,14 +996,14 @@ export class SchemaInspectorView {
     const copyBtn = document.createElement('button')
     copyBtn.type = 'button'
     copyBtn.className = 'datanoa-btn datanoa-btn-sm'
-    copyBtn.textContent = 'Copy SQL'
+    copyBtn.textContent = t('studio.inspector.copySql')
     copyBtn.disabled = plan.statements.length === 0
     copyBtn.addEventListener?.('click', () => {
       if (this.isMigrating) return
       void this.handleCopyButtonClick(
         copyBtn,
         plan.statements.join('\n\n'),
-        'Copy SQL',
+        t('studio.inspector.copySql'),
         1200,
         () => !this.isMigrating
       )
@@ -916,7 +1012,7 @@ export class SchemaInspectorView {
     const cancelBtn = document.createElement('button')
     cancelBtn.type = 'button'
     cancelBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-struct-confirm-cancel-btn'
-    cancelBtn.textContent = 'Back to Edit'
+    cancelBtn.textContent = t('studio.inspector.backToEdit')
     cancelBtn.addEventListener?.('click', () => {
       if (this.isMigrating) return
       this.closeConfirmModal()
@@ -926,7 +1022,9 @@ export class SchemaInspectorView {
       this.draft.columns.some((c) => c.status === 'deleted') ||
       this.draft.foreignKeys.some((fk) => fk.status === 'deleted')
 
-    const confirmLabel = plan.valid ? 'Confirm & Execute' : 'Fix Errors to Apply'
+    const confirmLabel = plan.valid
+      ? t('studio.inspector.confirmExecute')
+      : t('studio.inspector.fixErrorsApplyBtn')
     const confirmBtn = document.createElement('button')
     confirmBtn.type = 'button'
     confirmBtn.className = `datanoa-btn datanoa-btn-sm datanoa-struct-confirm-execute-btn ${
@@ -1006,8 +1104,9 @@ export class SchemaInspectorView {
     if (prevTimer !== undefined) {
       clearTimeout(prevTimer)
     }
-    btn.textContent = 'Copied'
+    btn.textContent = t('common.copied')
     const timer = setTimeout(() => {
+      this.copyResetTimers.delete(btn)
       if (canReset && !canReset()) return
       btn.textContent = defaultLabel
     }, resetDelayMs)
@@ -1020,7 +1119,17 @@ export class SchemaInspectorView {
     return copied
   }
 
+  public syncLiveDetailsAfterFailedMigration(details: TableDetails): void {
+    this.currentDetails = details
+    this.draft = this.buildDraftWithOriginAndTriggers(details)
+    this.initDraftColumnRefs(this.draft)
+    this.showMigrationPreview = false
+    this.render({ preserveConfirmModal: true })
+  }
+
   public clear(): void {
+    this.migrationSeq += 1
+    this.clearCopyResetTimers()
     this.clearWheelListeners()
     this.stopMigrationTimer()
     this.isMigrating = false
@@ -1143,7 +1252,7 @@ export class SchemaInspectorView {
         const fkId = cell.dataset.structFkCol
         const fk = this.draft.foreignKeys.find((item) => item.id === fkId)
         if (fk) {
-          cell.textContent = fk.column || '(unnamed)'
+          cell.textContent = fk.column || t('studio.inspector.unnamedPlaceholder')
         }
       }
     }
@@ -1176,8 +1285,8 @@ export class SchemaInspectorView {
     if (applyBtn) {
       applyBtn.textContent =
         plan.errors.length > 0 && count > 0
-          ? `Fix Errors (${plan.errors.length}) [${count}]`
-          : `Review & Apply [${count}]`
+          ? t('studio.inspector.fixErrorsCountBadge', { errors: plan.errors.length, count })
+          : t('studio.inspector.reviewApplyCount', { count })
       applyBtn.disabled = count === 0 || this.isMigrating
       applyBtn.classList?.toggle?.('datanoa-btn-primary', count > 0 && plan.errors.length === 0)
       applyBtn.classList?.toggle?.('datanoa-btn-danger', count > 0 && plan.errors.length > 0)
@@ -1186,7 +1295,9 @@ export class SchemaInspectorView {
     if (previewApplyBtn) {
       previewApplyBtn.disabled = count === 0 || this.isMigrating
       previewApplyBtn.textContent =
-        plan.errors.length > 0 ? `Fix Errors (${plan.errors.length})` : `Review & Apply [${count}]`
+        plan.errors.length > 0
+          ? t('studio.inspector.fixErrorsBadge', { errors: plan.errors.length })
+          : t('studio.inspector.reviewApplyCount', { count })
     }
 
     if (revertBtn) {
@@ -1199,7 +1310,7 @@ export class SchemaInspectorView {
 
     if (validationBar && validationTitle && validationList) {
       validationBar.style.display = count > 0 && plan.errors.length > 0 ? 'flex' : 'none'
-      validationTitle.textContent = `Validation Notice (${plan.errors.length} issue${plan.errors.length === 1 ? '' : 's'} must be resolved before applying):`
+      validationTitle.textContent = tp('studio.inspector.validationNotice', plan.errors.length)
       validationList.innerHTML = ''
       for (const errText of plan.errors) {
         const li = document.createElement('li')
@@ -1212,12 +1323,14 @@ export class SchemaInspectorView {
       previewDrawer.style.display = this.showMigrationPreview ? 'block' : 'none'
       if (this.showMigrationPreview) {
         if (plan.errors.length > 0) {
-          previewPre.textContent = plan.errors.map((e) => `-- Validation Error: ${e}`).join('\n')
+          previewPre.textContent = plan.errors
+            .map((e) => t('studio.inspector.validationErrorLine', { message: e }))
+            .join('\n')
         } else {
           previewPre.textContent =
             plan.statements.length > 0
               ? plan.statements.join('\n\n')
-              : '-- No staged structure changes yet. Edit columns, defaults, indexes, or foreign keys below.'
+              : t('studio.inspector.noStagedSqlPlaceholder')
         }
       }
     }
@@ -1259,14 +1372,32 @@ export class SchemaInspectorView {
     }
   }
 
-  public render(): void {
+  public render(options?: { preserveConfirmModal?: boolean }): void {
     const prevScrollTop = this.scrollBodyEl ? this.scrollBodyEl.scrollTop : 0
     this.clearWheelListeners()
-    this.closeConfirmModal(true)
+    const preservedBackdrop =
+      options?.preserveConfirmModal && this.confirmModalBackdrop
+        ? this.confirmModalBackdrop
+        : null
+    if (preservedBackdrop) {
+      preservedBackdrop.remove()
+    } else {
+      this.closeConfirmModal(true)
+    }
     this.closeComboPopover()
     this.scrollBodyEl = null
     this.container.innerHTML = ''
     this.stageUiRefs = {}
+    try {
+      this.renderContent(prevScrollTop)
+    } finally {
+      if (preservedBackdrop && this.confirmModalBackdrop === preservedBackdrop) {
+        this.container.appendChild(preservedBackdrop)
+      }
+    }
+  }
+
+  private renderContent(prevScrollTop: number): void {
     if (this.isLoading) {
       const topZone = document.createElement('div')
       topZone.className = 'datanoa-inspector-top-zone'
@@ -1275,8 +1406,8 @@ export class SchemaInspectorView {
       const titleEl = document.createElement('div')
       titleEl.className = 'datanoa-inspector-title'
       titleEl.textContent = this.loadingTableName
-        ? `Loading schema for "${this.loadingTableName}"...`
-        : 'Loading table schema...'
+        ? t('studio.inspector.loadingNamed', { table: this.loadingTableName })
+        : t('studio.inspector.loadingDefault')
       headerEl.appendChild(titleEl)
       topZone.appendChild(headerEl)
       this.container.appendChild(topZone)
@@ -1304,7 +1435,7 @@ export class SchemaInspectorView {
       headerEl.className = 'datanoa-inspector-header'
       const titleEl = document.createElement('div')
       titleEl.className = 'datanoa-inspector-title'
-      titleEl.textContent = 'Schema Inspector'
+      titleEl.textContent = t('studio.inspector.titleFallback')
       headerEl.appendChild(titleEl)
       topZone.appendChild(headerEl)
       this.container.appendChild(topZone)
@@ -1317,7 +1448,7 @@ export class SchemaInspectorView {
       errCard.setAttribute('role', 'alert')
       const errTitle = document.createElement('strong')
       errTitle.style.color = 'var(--danger)'
-      errTitle.textContent = 'Failed to Load Table Schema'
+      errTitle.textContent = t('studio.inspector.loadFailedTitle')
       const errDetail = document.createElement('div')
       errDetail.style.marginTop = '6px'
       errDetail.style.fontFamily = 'var(--mono-font)'
@@ -1333,7 +1464,7 @@ export class SchemaInspectorView {
         const retryBtn = document.createElement('button')
         retryBtn.type = 'button'
         retryBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-error-retry-btn'
-        retryBtn.textContent = 'Retry'
+        retryBtn.textContent = t('common.retry')
         const retryHandler = this.onRetryLoad
         retryBtn.addEventListener?.('click', () => {
           retryHandler()
@@ -1354,7 +1485,7 @@ export class SchemaInspectorView {
       const empty = document.createElement('div')
       empty.className = 'datanoa-cell-null'
       empty.style.padding = '20px'
-      empty.textContent = 'No table selected for schema inspection.'
+      empty.textContent = t('studio.inspector.noTableSelected')
       this.container.appendChild(empty)
       return
     }
@@ -1405,8 +1536,8 @@ export class SchemaInspectorView {
       nameInput.type = 'text'
       nameInput.className = 'datanoa-struct-title-input datanoa-edit-table-name-input'
       nameInput.value = this.draft.tableName
-      nameInput.title = 'Table Name — edit inline and click Apply [N] (or Ctrl+S) to rename'
-      nameInput.placeholder = 'Table name...'
+      nameInput.title = t('studio.inspector.tableNameTitle')
+      nameInput.placeholder = t('studio.inspector.tableNamePlaceholder')
       if (typeof nameInput.addEventListener === 'function') {
         nameInput.addEventListener('input', () => {
           if (!this.draft) return
@@ -1435,14 +1566,20 @@ export class SchemaInspectorView {
       const pkBadge = document.createElement('span')
       pkBadge.className = 'datanoa-badge datanoa-badge-pk'
       pkBadge.textContent =
-        primaryKey.length > 1 ? `Composite PK (${primaryKey.join(', ')})` : `PK: ${primaryKey[0]}`
+        primaryKey.length > 1
+          ? t('studio.inspector.compositePkBadge', { cols: primaryKey.join(', ') })
+          : t('studio.inspector.pkBadge', { col: primaryKey[0] })
       titleEl.appendChild(pkBadge)
     }
 
     const metaSummary = document.createElement('span')
     metaSummary.style.fontSize = '12px'
     metaSummary.style.color = 'var(--muted)'
-    metaSummary.textContent = `${columns.length} cols · ${indexes.length} idx · ${foreignKeys.length} fk`
+    metaSummary.textContent = t('studio.inspector.metaCounts', {
+      cols: columns.length,
+      idx: indexes.length,
+      fk: foreignKeys.length,
+    })
     titleEl.appendChild(metaSummary)
 
     const headerRight = document.createElement('div')
@@ -1452,7 +1589,7 @@ export class SchemaInspectorView {
       const addColBtn = document.createElement('button')
       addColBtn.type = 'button'
       addColBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-add-col-btn'
-      addColBtn.textContent = '+ Column'
+      addColBtn.textContent = t('studio.inspector.actionAddCol')
       addColBtn.addEventListener?.('click', () => {
         if (!this.draft) return
         const nextNum = this.draft.columns.length + 1
@@ -1477,7 +1614,7 @@ export class SchemaInspectorView {
       const addIdxBtn = document.createElement('button')
       addIdxBtn.type = 'button'
       addIdxBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-add-idx-btn'
-      addIdxBtn.textContent = '+ Index / Key'
+      addIdxBtn.textContent = t('studio.inspector.actionAddIdx')
       addIdxBtn.addEventListener?.('click', () => {
         if (!this.draft) return
         const activeCols = this.draft.columns.filter((c) => c.status !== 'deleted')
@@ -1503,7 +1640,7 @@ export class SchemaInspectorView {
       const addFkBtn = document.createElement('button')
       addFkBtn.type = 'button'
       addFkBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-add-fk-btn'
-      addFkBtn.textContent = '+ Foreign Key'
+      addFkBtn.textContent = t('studio.inspector.actionAddFk')
       addFkBtn.addEventListener?.('click', () => {
         if (!this.draft) return
         const activeCols = this.draft.columns.filter((c) => c.status !== 'deleted')
@@ -1532,7 +1669,7 @@ export class SchemaInspectorView {
       const previewBtn = document.createElement('button')
       previewBtn.type = 'button'
       previewBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-struct-preview-btn'
-      previewBtn.textContent = 'DDL Preview'
+      previewBtn.textContent = t('studio.inspector.ddlPreview')
       previewBtn.addEventListener?.('click', () => {
         this.showMigrationPreview = !this.showMigrationPreview
         this.refreshStageControls()
@@ -1542,8 +1679,8 @@ export class SchemaInspectorView {
       const applyBtn = document.createElement('button')
       applyBtn.type = 'button'
       applyBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-struct-apply-btn'
-      applyBtn.textContent = 'Review & Apply [0]'
-      applyBtn.title = 'Validate and confirm staged schema changes (Ctrl/Cmd + S)'
+      applyBtn.textContent = t('studio.inspector.reviewApplyCount', { count: 0 })
+      applyBtn.title = t('studio.inspector.reviewApplyTitle')
       applyBtn.addEventListener?.('click', () => {
         void this.applyStagedChanges()
       })
@@ -1552,7 +1689,7 @@ export class SchemaInspectorView {
       const revertBtn = document.createElement('button')
       revertBtn.type = 'button'
       revertBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-struct-revert-btn'
-      revertBtn.textContent = 'Revert'
+      revertBtn.textContent = t('studio.inspector.revertBtn')
       revertBtn.addEventListener?.('click', () => {
         this.revertStagedChanges()
       })
@@ -1569,8 +1706,8 @@ export class SchemaInspectorView {
         const truncateBtn = document.createElement('button')
         truncateBtn.type = 'button'
         truncateBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-btn-danger datanoa-struct-truncate-btn'
-        truncateBtn.textContent = 'Truncate'
-        truncateBtn.title = 'Truncate all rows in this table'
+        truncateBtn.textContent = t('studio.inspector.truncateBtn')
+        truncateBtn.title = t('studio.inspector.truncateTitle')
         truncateBtn.addEventListener?.('click', () => {
           if (this.isMigrating) return
           this.onTruncateTable?.()
@@ -1581,8 +1718,8 @@ export class SchemaInspectorView {
         const dropBtn = document.createElement('button')
         dropBtn.type = 'button'
         dropBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-btn-danger datanoa-struct-drop-btn'
-        dropBtn.textContent = 'Drop'
-        dropBtn.title = 'Drop this table'
+        dropBtn.textContent = t('studio.inspector.dropAction')
+        dropBtn.title = t('studio.inspector.dropTableTitle')
         dropBtn.addEventListener?.('click', () => {
           if (this.isMigrating) return
           this.onDropTable?.()
@@ -1592,7 +1729,7 @@ export class SchemaInspectorView {
     } else {
       const panHint = document.createElement('span')
       panHint.className = 'datanoa-shortcut-hint'
-      panHint.textContent = 'Ctrl + Scroll ↔ Pan wide tables & DDL'
+      panHint.textContent = t('studio.inspector.panHint')
       headerRight.appendChild(panHint)
       if (!this.readOnly && this.currentDialect !== 'redis' && this.onDropTable) {
         const dropBtn = document.createElement('button')
@@ -1600,10 +1737,10 @@ export class SchemaInspectorView {
         dropBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-btn-danger datanoa-struct-drop-btn'
         dropBtn.textContent =
           this.currentDialect === 'mongodb'
-            ? 'Drop Collection'
+            ? t('studio.inspector.dropCollectionAction')
             : kind === 'view'
-              ? 'Drop View'
-              : 'Drop'
+              ? t('studio.inspector.dropViewAction')
+              : t('studio.inspector.dropAction')
         dropBtn.addEventListener?.('click', () => {
           if (this.isMigrating) return
           this.onDropTable?.()
@@ -1640,7 +1777,9 @@ export class SchemaInspectorView {
       const drawerHead = document.createElement('div')
       drawerHead.className = 'datanoa-ddl-header datanoa-drawer-head'
       const drawerTitle = document.createElement('span')
-      drawerTitle.textContent = `Staged Schema Migration SQL (${this.currentDialect.toUpperCase()})`
+      drawerTitle.textContent = t('studio.inspector.stagedSqlHeader', {
+        dialect: this.currentDialect.toUpperCase(),
+      })
 
       const drawerActions = document.createElement('div')
       drawerActions.className = 'datanoa-ddl-actions'
@@ -1648,16 +1787,16 @@ export class SchemaInspectorView {
       const copyMigrationBtn = document.createElement('button')
       copyMigrationBtn.type = 'button'
       copyMigrationBtn.className = 'datanoa-btn datanoa-btn-sm'
-      copyMigrationBtn.textContent = 'Copy SQL'
+      copyMigrationBtn.textContent = t('studio.inspector.copySql')
       copyMigrationBtn.addEventListener?.('click', () => {
         const sql = this.stageUiRefs.previewPre?.textContent || ''
-        void this.handleCopyButtonClick(copyMigrationBtn, sql, 'Copy SQL', 1200)
+        void this.handleCopyButtonClick(copyMigrationBtn, sql, t('studio.inspector.copySql'), 1200)
       })
 
       const openInConsoleBtn = document.createElement('button')
       openInConsoleBtn.type = 'button'
       openInConsoleBtn.className = 'datanoa-btn datanoa-btn-sm'
-      openInConsoleBtn.textContent = 'Open in Console'
+      openInConsoleBtn.textContent = t('studio.inspector.openInConsole')
       openInConsoleBtn.addEventListener?.('click', () => {
         const sql = this.stageUiRefs.previewPre?.textContent || ''
         if (sql && !sql.startsWith('--')) {
@@ -1668,7 +1807,7 @@ export class SchemaInspectorView {
       const previewApplyBtn = document.createElement('button')
       previewApplyBtn.type = 'button'
       previewApplyBtn.className = 'datanoa-btn datanoa-btn-primary datanoa-btn-sm datanoa-struct-preview-apply-btn'
-      previewApplyBtn.textContent = 'Review & Apply'
+      previewApplyBtn.textContent = t('studio.inspector.reviewApply')
       previewApplyBtn.addEventListener?.('click', () => {
         void this.applyStagedChanges()
       })
@@ -1677,7 +1816,7 @@ export class SchemaInspectorView {
       const closePreviewBtn = document.createElement('button')
       closePreviewBtn.type = 'button'
       closePreviewBtn.className = 'datanoa-btn datanoa-btn-sm'
-      closePreviewBtn.textContent = 'Close'
+      closePreviewBtn.textContent = t('common.close')
       closePreviewBtn.addEventListener?.('click', () => {
         this.showMigrationPreview = false
         this.refreshStageControls()
@@ -1717,23 +1856,23 @@ export class SchemaInspectorView {
       ddlHeader.className = 'datanoa-ddl-header'
 
       const ddlTitle = document.createElement('span')
-      ddlTitle.textContent = 'DDL Definition'
+      ddlTitle.textContent = t('studio.inspector.ddlDefinition')
 
       const ddlActions = document.createElement('div')
       ddlActions.className = 'datanoa-ddl-actions'
 
       const copyBtn = document.createElement('button')
       copyBtn.className = 'datanoa-btn datanoa-btn-sm'
-      copyBtn.textContent = 'Copy DDL'
+      copyBtn.textContent = t('studio.inspector.copyDdl')
       if (typeof copyBtn.addEventListener === 'function') {
         copyBtn.addEventListener('click', () => {
-          void this.handleCopyButtonClick(copyBtn, ddlText, 'Copy DDL', 1400)
+          void this.handleCopyButtonClick(copyBtn, ddlText, t('studio.inspector.copyDdl'), 1400)
         })
       }
 
       const insertBtn = document.createElement('button')
       insertBtn.className = 'datanoa-btn datanoa-btn-sm'
-      insertBtn.textContent = 'Insert DDL in Console'
+      insertBtn.textContent = t('studio.inspector.insertDdlInConsole')
       if (typeof insertBtn.addEventListener === 'function') {
         insertBtn.addEventListener('click', () => {
           this.onInsertDdl?.(ddlText)
@@ -1773,8 +1912,7 @@ export class SchemaInspectorView {
       const mongoNotice = document.createElement('div')
       mongoNotice.className = 'datanoa-modal-box'
       mongoNotice.style.marginBottom = '10px'
-      mongoNotice.textContent =
-        'MongoDB collections are schemaless — SQL ALTER structure editing is disabled; inferred fields, indexes, and collection actions remain available.'
+      mongoNotice.textContent = t('studio.inspector.mongoSchemalessNotice')
       scrollBody.appendChild(mongoNotice)
     }
 
@@ -1783,7 +1921,7 @@ export class SchemaInspectorView {
     // Read-Only / Mock DOM Fallback (Preserves exact structure for read-only views & unit tests)
     const columnsTitle = document.createElement('div')
     columnsTitle.className = 'datanoa-section-title'
-    columnsTitle.textContent = 'Columns & Attributes'
+    columnsTitle.textContent = t('studio.inspector.columnsReadOnlyHeading')
     scrollBody.appendChild(columnsTitle)
 
     const colScrollWrap = document.createElement('div')
@@ -1793,40 +1931,58 @@ export class SchemaInspectorView {
     const tableEl = document.createElement('table')
     tableEl.className = 'datanoa-matrix-table'
 
-    const thead = document.createElement('thead')
-    thead.innerHTML = `
-      <tr>
-        <th style="width: 40px;">#</th>
-        <th>Column Name</th>
-        <th>Type</th>
-        <th>Native Type</th>
-        <th>Nullable</th>
-        <th>Default Value</th>
-        <th>Key</th>
-        <th>Extra</th>
-      </tr>
-    `
+    const thead = createTableHeadSection([
+      { label: '#', width: '40px' },
+      { label: t('studio.inspector.colName') },
+      { label: t('studio.inspector.colType') },
+      { label: t('studio.inspector.colNativeType') },
+      { label: t('studio.inspector.colNullable') },
+      { label: t('studio.inspector.colDefaultValue') },
+      { label: t('studio.inspector.colKey') },
+      { label: t('studio.inspector.colExtra') },
+    ])
     tableEl.appendChild(thead)
 
     const tbody = document.createElement('tbody')
     columns.forEach((col: ColumnInfo & { nativeType?: string }, idx: number) => {
       const tr = document.createElement('tr')
       const isPk = col.isPrimaryKey || primaryKey.includes(col.name)
-      const pkBadge = isPk ? `<span class="datanoa-badge datanoa-badge-pk">PK</span>` : ''
       const displayType = col.type || 'TEXT'
 
-      tr.innerHTML = `
-        <td style="color: var(--muted);">${idx + 1}</td>
-        <td style="font-weight: 600;">${escapeHtml(col.name)} ${pkBadge}</td>
-        <td><code>${escapeHtml(displayType)}</code></td>
-        <td style="color: var(--muted);">${escapeHtml(col.nativeType || displayType || '-')}</td>
-        <td>${col.nullable !== false ? 'YES' : '<strong>NO</strong>'}</td>
-        <td style="color: ${col.defaultValue === null || col.defaultValue === undefined ? 'var(--muted)' : 'var(--text)'};">
-          ${col.defaultValue === null || col.defaultValue === undefined ? '<em>NULL</em>' : `<code>${escapeHtml(col.defaultValue)}</code>`}
-        </td>
-        <td>${isPk ? 'PRI' : ''}</td>
-        <td style="color: var(--muted);">${col.isAutoIncrement ? 'auto_increment' : ''}</td>
-      `
+      tr.appendChild(createTableDataCell(String(idx + 1), { color: 'var(--muted)' }))
+
+      const nameTd = createTableDataCell(col.name, { fontWeight: '600' })
+      if (isPk) {
+        nameTd.appendChild(createTextNodeOrSpan(' '))
+        nameTd.appendChild(createInlineNode('span', 'PK', 'datanoa-badge datanoa-badge-pk'))
+      }
+      tr.appendChild(nameTd)
+
+      tr.appendChild(createTableDataCell(createInlineNode('code', displayType)))
+      tr.appendChild(
+        createTableDataCell(col.nativeType || displayType || '-', { color: 'var(--muted)' })
+      )
+      tr.appendChild(
+        createTableDataCell(
+          col.nullable !== false ? 'YES' : createInlineNode('strong', 'NO')
+        )
+      )
+
+      const hasDefault = col.defaultValue !== null && col.defaultValue !== undefined
+      tr.appendChild(
+        createTableDataCell(
+          hasDefault
+            ? createInlineNode('code', String(col.defaultValue))
+            : createInlineNode('em', 'NULL'),
+          { color: hasDefault ? 'var(--text)' : 'var(--muted)' }
+        )
+      )
+      tr.appendChild(createTableDataCell(isPk ? 'PRI' : ''))
+      tr.appendChild(
+        createTableDataCell(col.isAutoIncrement ? 'auto_increment' : '', {
+          color: 'var(--muted)',
+        })
+      )
       tbody.appendChild(tr)
     })
     tableEl.appendChild(tbody)
@@ -1836,7 +1992,7 @@ export class SchemaInspectorView {
     if (foreignKeys.length > 0) {
       const fkTitle = document.createElement('div')
       fkTitle.className = 'datanoa-section-title'
-      fkTitle.textContent = `Foreign Keys (${foreignKeys.length})`
+      fkTitle.textContent = t('studio.inspector.fkHeadingCount', { count: foreignKeys.length })
       scrollBody.appendChild(fkTitle)
 
       const fkScrollWrap = document.createElement('div')
@@ -1845,30 +2001,28 @@ export class SchemaInspectorView {
 
       const fkTable = document.createElement('table')
       fkTable.className = 'datanoa-matrix-table'
-      fkTable.innerHTML = `
-        <thead>
-          <tr>
-            <th>Constraint Name</th>
-            <th>Column</th>
-            <th>Referenced Table</th>
-            <th>Referenced Column</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${foreignKeys
-            .map(
-              (fk: ForeignKeyInfo) => `
-            <tr>
-              <td><code>${escapeHtml(fk.constraintName || '-')}</code></td>
-              <td><strong>${escapeHtml(fk.column)}</strong></td>
-              <td><span class="datanoa-badge datanoa-badge-fk">${escapeHtml(fk.referencedTable)}</span></td>
-              <td><code>${escapeHtml(fk.referencedColumn)}</code></td>
-            </tr>
-          `
-            )
-            .join('')}
-        </tbody>
-      `
+      fkTable.appendChild(
+        createTableHeadSection([
+          { label: t('studio.inspector.colConstraintName') },
+          { label: t('studio.inspector.colColumn') },
+          { label: t('studio.inspector.colRefTable') },
+          { label: t('studio.inspector.colRefColumn') },
+        ])
+      )
+      const fkTbody = document.createElement('tbody')
+      for (const fk of foreignKeys) {
+        const tr = document.createElement('tr')
+        tr.appendChild(createTableDataCell(createInlineNode('code', fk.constraintName || '-')))
+        tr.appendChild(createTableDataCell(createInlineNode('strong', fk.column)))
+        tr.appendChild(
+          createTableDataCell(
+            createInlineNode('span', fk.referencedTable, 'datanoa-badge datanoa-badge-fk')
+          )
+        )
+        tr.appendChild(createTableDataCell(createInlineNode('code', fk.referencedColumn)))
+        fkTbody.appendChild(tr)
+      }
+      fkTable.appendChild(fkTbody)
       fkScrollWrap.appendChild(fkTable)
       scrollBody.appendChild(fkScrollWrap)
     }
@@ -1876,7 +2030,7 @@ export class SchemaInspectorView {
     if (indexes.length > 0) {
       const idxTitle = document.createElement('div')
       idxTitle.className = 'datanoa-section-title'
-      idxTitle.textContent = `Indexes (${indexes.length})`
+      idxTitle.textContent = t('studio.inspector.idxHeadingCount', { count: indexes.length })
       scrollBody.appendChild(idxTitle)
 
       const idxScrollWrap = document.createElement('div')
@@ -1885,30 +2039,38 @@ export class SchemaInspectorView {
 
       const idxTable = document.createElement('table')
       idxTable.className = 'datanoa-matrix-table'
-      idxTable.innerHTML = `
-        <thead>
-          <tr>
-            <th>Index Name</th>
-            <th>Columns</th>
-            <th>Unique</th>
-            <th>Primary</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${indexes
-            .map(
-              (idx: IndexInfo) => `
-            <tr>
-              <td><code>${escapeHtml(idx.name)}</code></td>
-              <td><strong>${(idx.columns || []).map((c: string) => escapeHtml(c)).join(', ')}</strong></td>
-              <td>${idx.isUnique ? '<span class="datanoa-badge datanoa-badge-unique">UNIQUE</span>' : 'NO'}</td>
-              <td>${idx.isPrimary ? '<span class="datanoa-badge datanoa-badge-pk">PRIMARY</span>' : 'NO'}</td>
-            </tr>
-          `
-            )
-            .join('')}
-        </tbody>
-      `
+      idxTable.appendChild(
+        createTableHeadSection([
+          { label: t('studio.inspector.colIndexName') },
+          { label: t('studio.inspector.colColumns') },
+          { label: t('studio.inspector.colUnique') },
+          { label: t('studio.inspector.colPrimary') },
+        ])
+      )
+      const idxTbody = document.createElement('tbody')
+      for (const idx of indexes) {
+        const tr = document.createElement('tr')
+        tr.appendChild(createTableDataCell(createInlineNode('code', idx.name)))
+        tr.appendChild(
+          createTableDataCell(createInlineNode('strong', (idx.columns || []).join(', ')))
+        )
+        tr.appendChild(
+          createTableDataCell(
+            idx.isUnique
+              ? createInlineNode('span', 'UNIQUE', 'datanoa-badge datanoa-badge-unique')
+              : 'NO'
+          )
+        )
+        tr.appendChild(
+          createTableDataCell(
+            idx.isPrimary
+              ? createInlineNode('span', 'PRIMARY', 'datanoa-badge datanoa-badge-pk')
+              : 'NO'
+          )
+        )
+        idxTbody.appendChild(tr)
+      }
+      idxTable.appendChild(idxTbody)
       idxScrollWrap.appendChild(idxTable)
       scrollBody.appendChild(idxScrollWrap)
     }
@@ -1927,7 +2089,9 @@ export class SchemaInspectorView {
     const title = document.createElement('div')
     title.className = 'datanoa-section-title'
     title.style.marginBottom = '0'
-    title.textContent = `Columns (${draft.columns.filter((c) => c.status !== 'deleted').length})`
+    title.textContent = t('studio.inspector.columnsHeadingCount', {
+      count: draft.columns.filter((c) => c.status !== 'deleted').length,
+    })
     head.appendChild(title)
     section.appendChild(head)
 
@@ -1938,19 +2102,16 @@ export class SchemaInspectorView {
     const table = document.createElement('table')
     table.className = 'datanoa-matrix-table datanoa-struct-grid datanoa-struct-columns-table'
 
-    const thead = document.createElement('thead')
-    thead.innerHTML = `
-      <tr>
-        <th style="width: 36px;">#</th>
-        <th style="min-width: 160px;">Column Name</th>
-        <th style="min-width: 140px;">Data Type</th>
-        <th style="width: 70px; text-align: center;">PK</th>
-        <th style="width: 84px; text-align: center;">Nullable</th>
-        <th style="min-width: 190px;">Default Value</th>
-        <th style="width: 110px;">State</th>
-        <th style="width: 96px; text-align: right;">Action</th>
-      </tr>
-    `
+    const thead = createTableHeadSection([
+      { label: '#', width: '36px' },
+      { label: t('studio.inspector.colName'), minWidth: '160px' },
+      { label: t('studio.inspector.colDataType'), minWidth: '140px' },
+      { label: 'PK', width: '70px', textAlign: 'center' },
+      { label: t('studio.inspector.colNullable'), width: '84px', textAlign: 'center' },
+      { label: t('studio.inspector.colDefaultValue'), minWidth: '190px' },
+      { label: t('studio.inspector.colState'), width: '110px' },
+      { label: t('studio.inspector.colAction'), width: '96px', textAlign: 'right' },
+    ])
     table.appendChild(thead)
 
     const tbody = document.createElement('tbody')
@@ -2004,7 +2165,7 @@ export class SchemaInspectorView {
       const { wrap: typeWrap } = this.createComboCellInput({
         value: col.dataType,
         items: getSuggestedColumnTypesForDialect(this.currentDialect),
-        placeholder: 'TEXT, INTEGER...',
+        placeholder: t('studio.inspector.typePlaceholder'),
         className: 'datanoa-struct-cell-input datanoa-col-type-input',
         disabled: isDeleted,
         onChange: (nextVal) => {
@@ -2012,7 +2173,7 @@ export class SchemaInspectorView {
           typeTd.classList.toggle(
             'datanoa-struct-cell-dirty',
             col.status === 'existing' &&
-              col.dataType.trim().toUpperCase() !== (col.originalDataType ?? 'TEXT').trim().toUpperCase()
+              col.dataType.trim().toUpperCase() !== (col.originalDataType ?? 'TEXT').trim().toUpperCase() // i18n-ignore: SQL default column type
           )
           stateBadge.textContent = this.getColumnStateLabel(col)
           this.refreshStageControls()
@@ -2021,7 +2182,7 @@ export class SchemaInspectorView {
       typeTd.classList.toggle(
         'datanoa-struct-cell-dirty',
         col.status === 'existing' &&
-          col.dataType.trim().toUpperCase() !== (col.originalDataType ?? 'TEXT').trim().toUpperCase()
+          col.dataType.trim().toUpperCase() !== (col.originalDataType ?? 'TEXT').trim().toUpperCase() // i18n-ignore: SQL default column type
       )
       typeTd.appendChild(typeWrap)
       tr.appendChild(typeTd)
@@ -2095,13 +2256,15 @@ export class SchemaInspectorView {
       defInput.className = 'datanoa-struct-cell-input datanoa-col-default-input'
       defInput.value = col.defaultValue
       defInput.disabled = isDeleted
-      defInput.placeholder = col.nullable ? 'NULL (none)' : 'No default'
+      defInput.placeholder = col.nullable
+        ? t('studio.inspector.nullDefaultOption')
+        : t('studio.inspector.noDefault')
 
       const clearDefBtn = document.createElement('button')
       clearDefBtn.type = 'button'
       clearDefBtn.className = 'datanoa-clear-default-btn'
       clearDefBtn.textContent = '×'
-      clearDefBtn.title = 'Clear default value (DROP DEFAULT)'
+      clearDefBtn.title = t('studio.inspector.clearDefaultTitle')
       clearDefBtn.style.display = col.defaultValue.length > 0 && !isDeleted ? 'inline-flex' : 'none'
 
       const syncDefaultDirty = () => {
@@ -2151,7 +2314,7 @@ export class SchemaInspectorView {
       actionBtn.type = 'button'
       actionBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-col-drop-btn'
       if (col.status === 'new') {
-        actionBtn.textContent = 'Remove'
+        actionBtn.textContent = t('studio.inspector.removeAction')
         actionBtn.addEventListener('click', () => {
           const pos = draft.columns.indexOf(col)
           if (pos !== -1) draft.columns.splice(pos, 1)
@@ -2159,13 +2322,13 @@ export class SchemaInspectorView {
           this.render()
         })
       } else if (col.status === 'deleted') {
-        actionBtn.textContent = 'Undo'
+        actionBtn.textContent = t('studio.inspector.undoAction')
         actionBtn.addEventListener('click', () => {
           col.status = 'existing'
           this.render()
         })
       } else {
-        actionBtn.textContent = 'Drop'
+        actionBtn.textContent = t('studio.inspector.dropAction')
         actionBtn.addEventListener('click', () => {
           col.status = 'deleted'
           this.pruneDeletedColumnRefsInDraft(draft)
@@ -2185,10 +2348,10 @@ export class SchemaInspectorView {
   }
 
   private getColumnStateLabel(col: DraftColumnItem): string {
-    if (col.status === 'new') return 'NEW'
-    if (col.status === 'deleted') return 'DROP'
-    if (isDraftColumnDirty(col)) return 'MODIFIED'
-    return col.isPrimaryKey ? 'PK' : 'OK'
+    if (col.status === 'new') return 'NEW' // i18n-ignore: compact SQL schema state badge
+    if (col.status === 'deleted') return 'DROP' // i18n-ignore: compact SQL schema state badge
+    if (isDraftColumnDirty(col)) return 'MODIFIED' // i18n-ignore: compact SQL schema state badge
+    return col.isPrimaryKey ? 'PK' : 'OK' // i18n-ignore: compact SQL schema state badge
   }
 
   private renderEditableForeignKeysSection(draft: TableStructureDraft, parentEl: HTMLElement): void {
@@ -2201,7 +2364,9 @@ export class SchemaInspectorView {
     const title = document.createElement('div')
     title.className = 'datanoa-section-title'
     title.style.marginBottom = '0'
-    title.textContent = `Foreign Keys (${draft.foreignKeys.filter((fk) => fk.status !== 'deleted').length})`
+    title.textContent = t('studio.inspector.fkHeadingCount', {
+      count: draft.foreignKeys.filter((fk) => fk.status !== 'deleted').length,
+    })
     head.appendChild(title)
     section.appendChild(head)
 
@@ -2211,24 +2376,27 @@ export class SchemaInspectorView {
 
     const table = document.createElement('table')
     table.className = 'datanoa-matrix-table datanoa-struct-grid datanoa-struct-fks-table'
-    table.innerHTML = `
-      <thead>
-        <tr>
-          <th style="min-width: 150px;">Constraint Name</th>
-          <th style="min-width: 140px;">Local Column</th>
-          <th style="min-width: 150px;">Target Table</th>
-          <th style="min-width: 130px;">Target Column</th>
-          <th style="min-width: 130px;">On Delete</th>
-          <th style="width: 96px; text-align: right;">Action</th>
-        </tr>
-      </thead>
-    `
+    table.appendChild(
+      createTableHeadSection([
+        { label: t('studio.inspector.colConstraintName'), minWidth: '150px' },
+        { label: t('studio.inspector.colLocalCol'), minWidth: '140px' },
+        { label: t('studio.inspector.colTargetTable'), minWidth: '150px' },
+        { label: t('studio.inspector.colTargetCol'), minWidth: '130px' },
+        { label: t('studio.inspector.colOnDelete'), minWidth: '130px' },
+        { label: t('studio.inspector.colAction'), width: '96px', textAlign: 'right' },
+      ])
+    )
 
     const tbody = document.createElement('tbody')
     if (draft.foreignKeys.length === 0) {
-      const emptyTr = document.createElement('tr')
-      emptyTr.innerHTML = `<td colspan="6" style="color: var(--muted); padding: 10px;">No foreign keys defined. Click <strong>+ Foreign Key</strong> in the toolbar to add a relationship.</td>`
-      tbody.appendChild(emptyTr)
+      tbody.appendChild(
+        createEmptyHintRow(
+          6,
+          t('studio.inspector.emptyFkPrefix'),
+          t('studio.inspector.actionAddFk'),
+          t('studio.inspector.emptyFkSuffix')
+        )
+      )
     } else {
       const activeCols = draft.columns.filter((c) => c.status !== 'deleted')
 
@@ -2243,7 +2411,7 @@ export class SchemaInspectorView {
           nameInput.type = 'text'
           nameInput.className = 'datanoa-struct-cell-input datanoa-fk-name-input'
           nameInput.value = fk.constraintName || ''
-          nameInput.placeholder = 'fk_name'
+          nameInput.placeholder = 'fk_name' // i18n-ignore: SQL identifier placeholder
           nameInput.addEventListener('input', () => {
             fk.constraintName = nameInput.value
             this.refreshStageControls()
@@ -2258,7 +2426,7 @@ export class SchemaInspectorView {
           for (const c of activeCols) {
             const opt = document.createElement('option')
             opt.value = c.name
-            opt.textContent = c.name.trim() || '(unnamed)'
+            opt.textContent = c.name.trim() || t('studio.inspector.unnamedPlaceholder')
             opt.dataset.colId = c.id
             if (boundFkColId ? c.id === boundFkColId : c.name === fk.column) {
               opt.selected = true
@@ -2294,7 +2462,7 @@ export class SchemaInspectorView {
           const { wrap: refTableWrap } = this.createComboCellInput({
             value: fk.foreignTable,
             items: this.referenceTables,
-            placeholder: 'Referenced table...',
+            placeholder: t('studio.inspector.refTablePlaceholder'),
             className: 'datanoa-struct-cell-input datanoa-fk-target-table-input',
             onChange: (nextVal) => {
               fk.foreignTable = nextVal
@@ -2309,7 +2477,7 @@ export class SchemaInspectorView {
           refColInput.type = 'text'
           refColInput.className = 'datanoa-struct-cell-input datanoa-fk-target-col-input'
           refColInput.value = fk.foreignColumn
-          refColInput.placeholder = 'id'
+          refColInput.placeholder = 'id' // i18n-ignore: SQL column placeholder
           refColInput.addEventListener('input', () => {
             fk.foreignColumn = refColInput.value
             this.refreshStageControls()
@@ -2340,7 +2508,7 @@ export class SchemaInspectorView {
           const removeBtn = document.createElement('button')
           removeBtn.type = 'button'
           removeBtn.className = 'datanoa-btn datanoa-btn-sm'
-          removeBtn.textContent = 'Remove'
+          removeBtn.textContent = t('studio.inspector.removeAction')
           removeBtn.addEventListener('click', () => {
             const pos = draft.foreignKeys.indexOf(fk)
             if (pos !== -1) draft.foreignKeys.splice(pos, 1)
@@ -2350,20 +2518,40 @@ export class SchemaInspectorView {
           actionTd.appendChild(removeBtn)
           tr.appendChild(actionTd)
         } else {
-          tr.innerHTML = `
-            <td class="datanoa-struct-td-pad"><code>${escapeHtml(fk.constraintName || '-')}</code></td>
-            <td class="datanoa-struct-td-pad"><strong data-struct-fk-col="${escapeHtml(fk.id)}">${escapeHtml(fk.column)}</strong></td>
-            <td class="datanoa-struct-td-pad"><span class="datanoa-badge datanoa-badge-fk">${escapeHtml(fk.foreignTable)}</span></td>
-            <td class="datanoa-struct-td-pad"><code>${escapeHtml(fk.foreignColumn)}</code></td>
-            <td class="datanoa-struct-td-pad"><code>${escapeHtml(fk.onDelete || 'NO ACTION')}</code></td>
-          `
+          tr.appendChild(
+            createTableDataCell(createInlineNode('code', fk.constraintName || '-'), {
+              className: 'datanoa-struct-td-pad',
+            })
+          )
+          const fkColStrong = createInlineNode('strong', fk.column)
+          fkColStrong.dataset.structFkCol = fk.id
+          tr.appendChild(createTableDataCell(fkColStrong, { className: 'datanoa-struct-td-pad' }))
+          tr.appendChild(
+            createTableDataCell(
+              createInlineNode('span', fk.foreignTable, 'datanoa-badge datanoa-badge-fk'),
+              { className: 'datanoa-struct-td-pad' }
+            )
+          )
+          tr.appendChild(
+            createTableDataCell(createInlineNode('code', fk.foreignColumn), {
+              className: 'datanoa-struct-td-pad',
+            })
+          )
+          tr.appendChild(
+            createTableDataCell(createInlineNode('code', fk.onDelete || 'NO ACTION'), {
+              className: 'datanoa-struct-td-pad',
+            })
+          )
           const actionTd = document.createElement('td')
           actionTd.className = 'datanoa-struct-td-pad'
           actionTd.style.textAlign = 'right'
           const btn = document.createElement('button')
           btn.type = 'button'
           btn.className = 'datanoa-btn datanoa-btn-sm datanoa-fk-drop-btn'
-          btn.textContent = fk.status === 'deleted' ? 'Undo' : 'Drop'
+          btn.textContent =
+            fk.status === 'deleted'
+              ? t('studio.inspector.undoAction')
+              : t('studio.inspector.dropAction')
           btn.addEventListener('click', () => {
             fk.status = fk.status === 'deleted' ? 'existing' : 'deleted'
             this.render()
@@ -2392,7 +2580,9 @@ export class SchemaInspectorView {
     const title = document.createElement('div')
     title.className = 'datanoa-section-title'
     title.style.marginBottom = '0'
-    title.textContent = `Indexes & Keys (${draft.indexes.filter((idx) => idx.status !== 'deleted').length})`
+    title.textContent = t('studio.inspector.idxKeysHeadingCount', {
+      count: draft.indexes.filter((idx) => idx.status !== 'deleted').length,
+    })
     head.appendChild(title)
     section.appendChild(head)
 
@@ -2402,22 +2592,25 @@ export class SchemaInspectorView {
 
     const table = document.createElement('table')
     table.className = 'datanoa-matrix-table datanoa-struct-grid datanoa-struct-indexes-table'
-    table.innerHTML = `
-      <thead>
-        <tr>
-          <th style="min-width: 180px;">Index Name</th>
-          <th style="min-width: 240px;">Indexed Columns</th>
-          <th style="width: 130px;">Kind</th>
-          <th style="width: 96px; text-align: right;">Action</th>
-        </tr>
-      </thead>
-    `
+    table.appendChild(
+      createTableHeadSection([
+        { label: t('studio.inspector.colIndexName'), minWidth: '180px' },
+        { label: t('studio.inspector.colIndexedColumns'), minWidth: '240px' },
+        { label: t('studio.inspector.colKind'), width: '130px' },
+        { label: t('studio.inspector.colAction'), width: '96px', textAlign: 'right' },
+      ])
+    )
 
     const tbody = document.createElement('tbody')
     if (draft.indexes.length === 0) {
-      const emptyTr = document.createElement('tr')
-      emptyTr.innerHTML = `<td colspan="4" style="color: var(--muted); padding: 10px;">No secondary indexes defined. Click <strong>+ Index / Key</strong> in the toolbar to create a regular or UNIQUE index.</td>`
-      tbody.appendChild(emptyTr)
+      tbody.appendChild(
+        createEmptyHintRow(
+          4,
+          t('studio.inspector.emptyIdxPrefix'),
+          t('studio.inspector.actionAddIdx'),
+          t('studio.inspector.emptyIdxSuffix')
+        )
+      )
     } else {
       const activeCols = draft.columns.filter((c) => c.status !== 'deleted')
 
@@ -2432,7 +2625,7 @@ export class SchemaInspectorView {
           nameInput.type = 'text'
           nameInput.className = 'datanoa-struct-cell-input datanoa-idx-name-input'
           nameInput.value = idx.name
-          nameInput.placeholder = 'idx_table_col'
+          nameInput.placeholder = 'idx_table_col' // i18n-ignore: SQL identifier placeholder
           nameInput.addEventListener('input', () => {
             idx.name = nameInput.value
             this.refreshStageControls()
@@ -2460,7 +2653,7 @@ export class SchemaInspectorView {
             const isSelected = idxRefs.some((r) => r.colId === col.id)
             pill.className = `datanoa-col-pill${isSelected ? ' active' : ''}`
             pill.dataset.colId = col.id
-            pill.textContent = col.name.trim() || '(unnamed)'
+            pill.textContent = col.name.trim() || t('studio.inspector.unnamedPlaceholder')
             pill.addEventListener('click', () => {
               const pos = idxRefs.findIndex((r) => r.colId === col.id)
               if (pos !== -1) {
@@ -2482,11 +2675,11 @@ export class SchemaInspectorView {
           kindSelect.className = 'datanoa-struct-cell-select datanoa-idx-unique-select'
           const optIdx = document.createElement('option')
           optIdx.value = 'index'
-          optIdx.textContent = 'INDEX'
+          optIdx.textContent = 'INDEX' // i18n-ignore: SQL index keyword
           optIdx.selected = !idx.unique
           const optUniq = document.createElement('option')
           optUniq.value = 'unique'
-          optUniq.textContent = 'UNIQUE KEY'
+          optUniq.textContent = 'UNIQUE KEY' // i18n-ignore: SQL index keyword
           optUniq.selected = idx.unique
           kindSelect.appendChild(optIdx)
           kindSelect.appendChild(optUniq)
@@ -2503,7 +2696,7 @@ export class SchemaInspectorView {
           const removeBtn = document.createElement('button')
           removeBtn.type = 'button'
           removeBtn.className = 'datanoa-btn datanoa-btn-sm'
-          removeBtn.textContent = 'Remove'
+          removeBtn.textContent = t('studio.inspector.removeAction')
           removeBtn.addEventListener('click', () => {
             const pos = draft.indexes.indexOf(idx)
             if (pos !== -1) draft.indexes.splice(pos, 1)
@@ -2513,16 +2706,22 @@ export class SchemaInspectorView {
           actionTd.appendChild(removeBtn)
           tr.appendChild(actionTd)
         } else {
-          const kindHtml = idx.isPrimary
-            ? '<span class="datanoa-badge datanoa-badge-pk">PRIMARY</span>'
+          tr.appendChild(
+            createTableDataCell(createInlineNode('code', idx.name), {
+              className: 'datanoa-struct-td-pad',
+            })
+          )
+          const idxColsStrong = createInlineNode('strong', (idx.columns || []).join(', '))
+          idxColsStrong.dataset.structIdxCols = idx.id
+          tr.appendChild(
+            createTableDataCell(idxColsStrong, { className: 'datanoa-struct-td-pad' })
+          )
+          const kindBadge = idx.isPrimary
+            ? createInlineNode('span', 'PRIMARY', 'datanoa-badge datanoa-badge-pk') // i18n-ignore: SQL index keyword
             : idx.unique
-              ? '<span class="datanoa-badge datanoa-badge-unique">UNIQUE</span>'
-              : '<span class="datanoa-badge">INDEX</span>'
-          tr.innerHTML = `
-            <td class="datanoa-struct-td-pad"><code>${escapeHtml(idx.name)}</code></td>
-            <td class="datanoa-struct-td-pad"><strong data-struct-idx-cols="${escapeHtml(idx.id)}">${(idx.columns || []).map((c) => escapeHtml(c)).join(', ')}</strong></td>
-            <td class="datanoa-struct-td-pad">${kindHtml}</td>
-          `
+              ? createInlineNode('span', 'UNIQUE', 'datanoa-badge datanoa-badge-unique') // i18n-ignore: SQL index keyword
+              : createInlineNode('span', 'INDEX', 'datanoa-badge') // i18n-ignore: SQL index keyword
+          tr.appendChild(createTableDataCell(kindBadge, { className: 'datanoa-struct-td-pad' }))
           const actionTd = document.createElement('td')
           actionTd.className = 'datanoa-struct-td-pad'
           actionTd.style.textAlign = 'right'
@@ -2537,11 +2736,14 @@ export class SchemaInspectorView {
               (/^sqlite_autoindex_/i.test(idx.name) && !isUniqueAutoIndex)
           )
           if (isPkLocked) {
-            btn.textContent = 'Locked'
+            btn.textContent = t('studio.inspector.lockedBadge')
             btn.disabled = true
-            btn.title = 'Primary/auto index is managed via column PK checkboxes'
+            btn.title = t('studio.inspector.lockedPrimaryTitle')
           } else {
-            btn.textContent = idx.status === 'deleted' ? 'Undo' : 'Drop'
+            btn.textContent =
+              idx.status === 'deleted'
+                ? t('studio.inspector.undoAction')
+                : t('studio.inspector.dropAction')
             btn.addEventListener('click', () => {
               idx.status = idx.status === 'deleted' ? 'existing' : 'deleted'
               this.render()
@@ -2563,14 +2765,14 @@ export class SchemaInspectorView {
 
   private readOnlyKindLabel(kind: SchemaObjectKind): string {
     const labels: Record<SchemaObjectKind, string> = {
-      table: 'TABLE',
-      view: 'VIEW',
-      materialized_view: 'MAT VIEW',
-      function: 'FUNCTION',
-      procedure: 'PROCEDURE',
-      trigger: 'TRIGGER',
-      sequence: 'SEQUENCE',
-      type: 'TYPE',
+      table: 'TABLE', // i18n-ignore: compact uppercase SQL object kind badge
+      view: 'VIEW', // i18n-ignore: compact uppercase SQL object kind badge
+      materialized_view: 'MAT VIEW', // i18n-ignore: compact uppercase SQL object kind badge
+      function: 'FUNCTION', // i18n-ignore: compact uppercase SQL object kind badge
+      procedure: 'PROCEDURE', // i18n-ignore: compact uppercase SQL object kind badge
+      trigger: 'TRIGGER', // i18n-ignore: compact uppercase SQL object kind badge
+      sequence: 'SEQUENCE', // i18n-ignore: compact uppercase SQL object kind badge
+      type: 'TYPE', // i18n-ignore: compact uppercase SQL object kind badge
     }
     return labels[kind] || kind.toUpperCase()
   }
@@ -2620,9 +2822,9 @@ export class SchemaInspectorView {
     const copyBtn = document.createElement('button')
     copyBtn.type = 'button'
     copyBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-copy-ddl-btn'
-    copyBtn.textContent = 'Copy DDL'
+    copyBtn.textContent = t('studio.inspector.copyDdl')
     copyBtn.addEventListener?.('click', () => {
-      void this.handleCopyButtonClick(copyBtn, ddlText, 'Copy DDL', 1400)
+      void this.handleCopyButtonClick(copyBtn, ddlText, t('studio.inspector.copyDdl'), 1400)
     })
     headerRight.appendChild(copyBtn)
 
@@ -2630,7 +2832,7 @@ export class SchemaInspectorView {
       const openBtn = document.createElement('button')
       openBtn.type = 'button'
       openBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-open-ddl-console-btn'
-      openBtn.textContent = 'Open in SQL Console'
+      openBtn.textContent = t('studio.inspector.openInSqlConsole')
       openBtn.addEventListener?.('click', () => {
         this.onOpenDdlInConsole?.(ddlText)
       })
@@ -2655,7 +2857,7 @@ export class SchemaInspectorView {
     const ddlHeader = document.createElement('div')
     ddlHeader.className = 'datanoa-ddl-header'
     const ddlTitle = document.createElement('span')
-    ddlTitle.textContent = 'DDL Definition'
+    ddlTitle.textContent = t('studio.inspector.ddlDefinition')
     ddlHeader.appendChild(ddlTitle)
 
     const ddlPre = document.createElement('pre')
@@ -2671,7 +2873,13 @@ export class SchemaInspectorView {
     this.container.appendChild(scrollBody)
   }
 
+  public applyLocale(): void {
+    this.render({ preserveConfirmModal: true })
+  }
+
   public destroy(): void {
+    this.migrationSeq += 1
+    this.clearCopyResetTimers()
     this.clearWheelListeners()
     this.stopMigrationTimer()
     this.isMigrating = false

@@ -9,6 +9,15 @@ import {
   buildGithubIssueUrl,
 } from './panel-core.js'
 import { $ } from './panel-utils.js'
+import { t } from '../shared-i18n.js'
+
+function normalizeSearchFold(str) {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[\u0110\u0111]/g, 'd')
+    .toLowerCase()
+}
 
 export function createPanelFeedbackAndPaletteController(ctx) {
   const {
@@ -18,6 +27,8 @@ export function createPanelFeedbackAndPaletteController(ctx) {
     closeDataColsPopover,
     closePanelComboPopover,
     resetConnectionForm,
+    setFormDriver,
+    getNewConnectionDriver,
     setFormOpen,
     openFullStudio,
     switchTab,
@@ -27,6 +38,7 @@ export function createPanelFeedbackAndPaletteController(ctx) {
     copyText,
     showBanner,
     onThemeToggled,
+    openLanguagePicker,
   } = ctx
 
   let feedbackKind = 'bug'
@@ -68,19 +80,22 @@ export function createPanelFeedbackAndPaletteController(ctx) {
     if (!grid) return
     const payload = getPanelFeedbackPayload()
     const eng = payload.driver ? ENGINE_BY_ID[payload.driver] : null
-    const engineText = eng ? `${eng.label} (${eng.id})` : 'None'
+    const engineText = eng ? `${eng.label} (${eng.id})` : t('common.none')
     const safeErr = sanitizeFeedbackError(payload.lastError)
     const items = [
-      ['Plugin', `Datanoa v${DATANOA_VERSION}`],
-      ['Orca API', payload.orcaApi],
-      ['Surface', 'Side Panel'],
-      ['Active Engine', engineText],
-      ['Active Tab', payload.tab],
-      ['Read-Only', payload.readOnly ? 'Yes' : 'No'],
-      ['Platform', payload.platform],
+      [t('panel.feedback.diagPlugin'), `Datanoa v${DATANOA_VERSION}`],
+      [t('panel.feedback.diagApi'), payload.orcaApi],
+      [t('panel.feedback.diagSurface'), t('panel.feedback.diagSurfaceVal')],
+      [t('panel.feedback.diagEngine'), engineText],
+      [t('panel.feedback.diagTab'), payload.tab],
+      [t('panel.feedback.diagReadOnly'), payload.readOnly ? t('common.yes') : t('common.no')],
+      [t('panel.feedback.diagPlatform'), payload.platform],
     ]
     if (feedbackKind === 'bug' && safeErr) {
-      items.push(['Last Error', safeErr.length > 44 ? `${safeErr.slice(0, 41)}...` : safeErr])
+      items.push([
+        t('panel.feedback.diagLastError'),
+        safeErr.length > 44 ? `${safeErr.slice(0, 41)}...` : safeErr,
+      ])
     }
     grid.textContent = ''
     for (const [k, v] of items) {
@@ -105,14 +120,14 @@ export function createPanelFeedbackAndPaletteController(ctx) {
     if ($('feedbackDescLabel')) {
       $('feedbackDescLabel').textContent =
         feedbackKind === 'feature'
-          ? 'Problem / Proposed Feature or UI Improvement'
-          : 'Steps to Reproduce / Expected Behavior'
+          ? t('panel.feedback.descFeatureLabel')
+          : t('panel.feedback.descBugLabel')
     }
     if ($('feedbackTitleInput')) {
       $('feedbackTitleInput').placeholder =
         feedbackKind === 'feature'
-          ? 'e.g. Add export preset for PostgreSQL COPY...'
-          : 'Short summary of the bug or issue...'
+          ? t('panel.feedback.titleFeaturePlaceholder')
+          : t('panel.feedback.titleBugPlaceholder')
     }
     renderFeedbackDiagnostics()
   }
@@ -148,88 +163,88 @@ export function createPanelFeedbackAndPaletteController(ctx) {
   function getPanelPaletteCommands() {
     return [
       {
-        label: 'Report Bug / Request Feature...',
+        label: t('panel.palette.cmd.reportBug'),
         kbd: 'GitHub',
-        keywords: 'feedback bug issue report feature request github support',
+        keywords: `${t('panel.palette.cmd.reportBugKeywords')} feedback bug issue report feature request github support`, // i18n-ignore: Bilingual English fallback aliases for cross-locale Command Palette matching
         run: () => openFeedbackModal('bug'),
       },
       {
-        label: 'Request a Feature / UI Improvement...',
+        label: t('panel.palette.cmd.requestFeature'),
         kbd: 'GitHub',
-        keywords: 'feature request enhancement suggestion feedback github',
+        keywords: `${t('panel.palette.cmd.requestFeatureKeywords')} feature request enhancement suggestion feedback github`, // i18n-ignore: Bilingual English fallback aliases for cross-locale Command Palette matching
         run: () => openFeedbackModal('feature'),
       },
       {
-        label: 'New Database Connection...',
-        kbd: '+ Connect',
-        keywords:
-          'connect new database server sqlite postgres mysql mariadb cockroach clickhouse redis libsql',
+        label: t('panel.palette.cmd.newConnection'),
+        kbd: `+ ${t('panel.header.connect')}`,
+        keywords: `${t('panel.palette.cmd.newConnectionKeywords')} connect new database server sqlite postgres mysql mariadb cockroach clickhouse redis libsql`, // i18n-ignore: Bilingual English fallback aliases for cross-locale Command Palette matching
         run: () => {
           resetConnectionForm()
+          setFormDriver?.(getNewConnectionDriver?.() || 'sqlite', true)
           setFormOpen(true)
         },
       },
       {
-        label: 'Open Full-Screen Studio Tab',
-        kbd: 'Studio',
-        keywords: 'studio fullscreen editor tab open',
+        label: t('panel.palette.cmd.openStudio'),
+        kbd: t('panel.header.studio'),
+        keywords: `${t('panel.palette.cmd.openStudioKeywords')} studio fullscreen editor tab open`, // i18n-ignore: Bilingual English fallback aliases for cross-locale Command Palette matching
         run: () => void openFullStudio(),
       },
       {
-        label: 'Switch to Explorer Tab',
-        kbd: 'Tab 1',
-        keywords: 'explorer tree schema tables connections',
+        label: t('panel.palette.cmd.tabExplorer'),
+        kbd: t('panel.tabs.explorer'),
+        keywords: `${t('panel.palette.cmd.tabExplorerKeywords')} explorer tree schema tables connections`, // i18n-ignore: Bilingual English fallback aliases for cross-locale Command Palette matching
         run: () => switchTab('explorer'),
       },
       {
-        label: 'Switch to Data Grid Tab',
-        kbd: 'Tab 2',
-        keywords: 'data grid browse rows table',
+        label: t('panel.palette.cmd.tabData'),
+        kbd: t('panel.tabs.data'),
+        keywords: `${t('panel.palette.cmd.tabDataKeywords')} data grid browse rows table`, // i18n-ignore: Bilingual English fallback aliases for cross-locale Command Palette matching
         run: () => switchTab('data'),
       },
       {
-        label: 'Switch to SQL Console Tab',
-        kbd: 'Tab 3',
-        keywords: 'sql query console editor execute',
+        label: t('panel.palette.cmd.tabSql'),
+        kbd: t('panel.tabs.sql'),
+        keywords: `${t('panel.palette.cmd.tabSqlKeywords')} sql query console editor execute`, // i18n-ignore: Bilingual English fallback aliases for cross-locale Command Palette matching
         run: () => switchTab('sql'),
       },
       {
-        label: 'Switch to Schema Designer Tab',
-        kbd: 'Tab 4',
-        keywords: 'schema structure columns indexes foreign keys ddl',
+        label: t('panel.palette.cmd.tabSchema'),
+        kbd: t('panel.tabs.schema'),
+        keywords: `${t('panel.palette.cmd.tabSchemaKeywords')} schema structure columns indexes foreign keys ddl`, // i18n-ignore: Bilingual English fallback aliases for cross-locale Command Palette matching
         run: () => switchTab('structure'),
       },
       {
-        label: 'Format SQL Query',
+        label: t('panel.palette.cmd.formatSql'),
         kbd: 'Shift+Alt+F',
-        keywords: 'format prettify sql query indent',
+        keywords: `${t('panel.palette.cmd.formatSqlKeywords')} format prettify sql query indent`, // i18n-ignore: Bilingual English fallback aliases for cross-locale Command Palette matching
         run: () => {
           switchTab('sql')
           formatSqlInEditor()
         },
       },
       {
-        label: 'Create New Table...',
-        kbd: '+ Table',
-        keywords: 'create new table ddl schema',
+        label: t('panel.palette.cmd.createTable'),
+        kbd: '+ Table', // i18n-ignore: Keyboard/action keycap badge
+        keywords: `${t('panel.palette.cmd.createTableKeywords')} create new table ddl schema`, // i18n-ignore: Bilingual English fallback aliases for cross-locale Command Palette matching
         run: () => openCreateTableModal(),
       },
       {
-        label: 'Refresh Connections & Schema',
-        kbd: 'Refresh',
-        keywords: 'refresh reload connections schema',
+        label: t('panel.palette.cmd.refreshAll'),
+        kbd: t('common.refresh'),
+        keywords: `${t('panel.palette.cmd.refreshAllKeywords')} refresh reload connections schema`, // i18n-ignore: Bilingual English fallback aliases for cross-locale Command Palette matching
         run: () => void refreshConnections(),
       },
       {
-        label: 'Keyboard Shortcuts (?)',
+        label: t('panel.palette.cmd.shortcuts'),
         kbd: 'Ctrl+/',
-        keywords: 'keyboard shortcuts help cheatsheet',
+        keywords: `${t('panel.palette.cmd.shortcutsKeywords')} keyboard shortcuts help cheatsheet`, // i18n-ignore: Bilingual English fallback aliases for cross-locale Command Palette matching
         run: () => openShortcutsModal(),
       },
       {
-        label: 'Toggle Light / Dark Theme',
-        kbd: 'Theme',
-        keywords: 'toggle theme light dark appearance mode color scheme',
+        label: t('panel.palette.cmd.toggleTheme'),
+        kbd: 'Theme', // i18n-ignore: Command badge token
+        keywords: `${t('panel.palette.cmd.toggleThemeKeywords')} toggle theme light dark appearance mode color scheme`, // i18n-ignore: Bilingual English fallback aliases for cross-locale Command Palette matching
         run: () => {
           const isLight = !document.documentElement.classList.contains('light')
           document.documentElement.classList.toggle('light', isLight)
@@ -242,16 +257,30 @@ export function createPanelFeedbackAndPaletteController(ctx) {
           }
         },
       },
+      {
+        label: t('common.language.switchCommand'),
+        kbd: '',
+        keywords: `${t('common.language.switchKeywords')} switch ui language locale translate i18n`, // i18n-ignore: Bilingual English fallback aliases for cross-locale Command Palette matching
+        run: () => {
+          if (typeof openLanguagePicker === 'function') {
+            openLanguagePicker()
+          }
+        },
+      },
     ]
   }
 
   function renderCmdPaletteList() {
     const listEl = $('cmdPaletteList')
     if (!listEl) return
-    const q = String($('cmdPaletteInput')?.value || '').trim().toLowerCase()
+    const q = normalizeSearchFold(String($('cmdPaletteInput')?.value || '').trim())
     const all = getPanelPaletteCommands()
     filteredPaletteCommands = q
-      ? all.filter((c) => c.label.toLowerCase().includes(q) || c.keywords.includes(q))
+      ? all.filter(
+          (c) =>
+            normalizeSearchFold(c.label).includes(q) ||
+            normalizeSearchFold(c.keywords).includes(q)
+        )
       : all
     if (cmdPaletteActiveIdx >= filteredPaletteCommands.length) {
       cmdPaletteActiveIdx = Math.max(0, filteredPaletteCommands.length - 1)
@@ -262,7 +291,7 @@ export function createPanelFeedbackAndPaletteController(ctx) {
       empty.style.padding = '10px 8px'
       empty.style.fontSize = '11.5px'
       empty.style.color = 'var(--t3)'
-      empty.textContent = 'No matching commands'
+      empty.textContent = t('panel.palette.noMatches')
       listEl.appendChild(empty)
       return
     }
@@ -315,7 +344,7 @@ export function createPanelFeedbackAndPaletteController(ctx) {
     })
     $('feedbackCopyBtn')?.addEventListener('click', (e) => {
       const md = buildPanelFeedbackMarkdown(getPanelFeedbackPayload())
-      void copyText(md, 'Diagnostic report copied to clipboard', e.currentTarget)
+      void copyText(md, t('panel.feedback.copiedMsg'), e.currentTarget)
     })
     $('feedbackOpenGithubBtn')?.addEventListener('click', async (e) => {
       const payload = getPanelFeedbackPayload()
@@ -331,7 +360,7 @@ export function createPanelFeedbackAndPaletteController(ctx) {
           const res = await window.orca.shell.openExternal(url)
           if (res && res.opened) {
             closeFeedbackModal()
-            showBanner('Opened GitHub Issue composer in browser', 'success')
+            showBanner(t('panel.feedback.openedMsg'), 'success')
             return
           }
           if (res && res.reason === 'cancelled') {
@@ -344,13 +373,13 @@ export function createPanelFeedbackAndPaletteController(ctx) {
             : null
         if (win) {
           closeFeedbackModal()
-          showBanner('Opened GitHub Issue composer in browser', 'success')
+          showBanner(t('panel.feedback.openedMsg'), 'success')
           return
         }
       } catch {}
       await copyText(
         markdownBody,
-        'Report copied — paste at github.com/Thanhh2615/datanoa/issues',
+        t('panel.feedback.copiedFallbackMsg'),
         btn
       )
     })
@@ -394,6 +423,16 @@ export function createPanelFeedbackAndPaletteController(ctx) {
     })
   }
 
+  function refreshLocale() {
+    if ($('feedbackModal') && !$('feedbackModal').hidden) {
+      setFeedbackKind(feedbackKind)
+      renderFeedbackDiagnostics()
+    }
+    if ($('cmdPaletteModal') && !$('cmdPaletteModal').hidden) {
+      renderCmdPaletteList()
+    }
+  }
+
   return {
     openFeedbackModal,
     closeFeedbackModal,
@@ -402,5 +441,6 @@ export function createPanelFeedbackAndPaletteController(ctx) {
     openCmdPaletteModal,
     closeCmdPaletteModal,
     bindEvents,
+    refreshLocale,
   }
 }

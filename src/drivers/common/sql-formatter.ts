@@ -25,6 +25,15 @@ export interface FormatDataExportOptions {
   tableName?: string
   dialect?: DatabaseDriverType
   primaryKeys?: string[]
+  /**
+   * When true (file downloads only), neutralize leading spreadsheet formula triggers (`=`, `+`, `-`, `@`)
+   * in CSV/TSV cells. Clipboard exports MUST keep this false so TSV/CSV roundtrips stay lossless.
+   */
+  sanitizeSpreadsheetFormulas?: boolean
+}
+
+function neutralizeSpreadsheetFormula(text: string): string {
+  return /^[\t\r\n ]*[=+\-@]/.test(text) ? `'${text}` : text
 }
 
 function formatTabularCellText(value: unknown, nullText: string): string {
@@ -52,7 +61,13 @@ function escapeDelimitedField(text: string, delimiter: ',' | '\t'): string {
 }
 
 function escapeMarkdownCell(text: string): string {
-  return text.replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\r\n|\r|\n/g, '<br>')
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/\\/g, '\\\\')
+    .replace(/\|/g, '\\|')
+    .replace(/\r\n|\r|\n/g, '<br>')
 }
 
 function assignSafeJsonProp(target: Record<string, unknown>, key: string, value: unknown): void {
@@ -165,6 +180,7 @@ export function formatDataExport(options: FormatDataExportOptions): string {
     tableName = 'table_name',
     dialect = 'postgres',
     primaryKeys,
+    sanitizeSpreadsheetFormulas = false,
   } = options
 
   switch (format) {
@@ -182,10 +198,15 @@ export function formatDataExport(options: FormatDataExportOptions): string {
     case 'tsv': {
       if (columns.length === 0) return ''
       const delimiter = format === 'csv' ? ',' : '\t'
-      const header = columns.map((c) => escapeDelimitedField(c, delimiter)).join(delimiter)
+      const prepareCell = (raw: string) =>
+        escapeDelimitedField(
+          sanitizeSpreadsheetFormulas ? neutralizeSpreadsheetFormula(raw) : raw,
+          delimiter
+        )
+      const header = columns.map((c) => prepareCell(c)).join(delimiter)
       const body = rows.map((row) =>
         columns
-          .map((c) => escapeDelimitedField(formatTabularCellText(row[c], ''), delimiter))
+          .map((c) => prepareCell(formatTabularCellText(row[c], '')))
           .join(delimiter)
       )
       return [header, ...body].join('\n')
@@ -257,7 +278,8 @@ export function formatSqlInList(
 export function formatCellMatrixExport(
   headers: string[],
   matrix: unknown[][],
-  format: 'tsv' | 'tsv-headers' | 'csv' | 'json'
+  format: 'tsv' | 'tsv-headers' | 'csv' | 'json',
+  options?: { sanitizeSpreadsheetFormulas?: boolean }
 ): string {
   if (format === 'json') {
     const records = matrix.map((row) => {
@@ -273,12 +295,15 @@ export function formatCellMatrixExport(
   }
 
   const delimiter: ',' | '\t' = format === 'csv' ? ',' : '\t'
+  const sanitizeFormulas = Boolean(options?.sanitizeSpreadsheetFormulas)
+  const prepareField = (raw: string): string =>
+    escapeDelimitedField(sanitizeFormulas ? neutralizeSpreadsheetFormula(raw) : raw, delimiter)
   const lines: string[] = []
   if ((format === 'tsv-headers' || format === 'csv') && headers.length > 0) {
-    lines.push(headers.map((h) => escapeDelimitedField(h, delimiter)).join(delimiter))
+    lines.push(headers.map((h) => prepareField(h)).join(delimiter))
   }
   const isSingleCellPlainTsv =
-    format === 'tsv' && matrix.length === 1 && matrix[0]?.length === 1
+    format === 'tsv' && matrix.length === 1 && matrix[0]?.length === 1 && !sanitizeFormulas
   for (const row of matrix) {
     lines.push(
       row
@@ -287,7 +312,7 @@ export function formatCellMatrixExport(
           if (isSingleCellPlainTsv) {
             return text
           }
-          return escapeDelimitedField(text, delimiter)
+          return prepareField(text)
         })
         .join(delimiter)
     )

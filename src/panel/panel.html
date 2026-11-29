@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Datanoa Studio</title>
+  <title data-i18n="panel.app.title">Datanoa Studio</title>
   <style>
     /* @panel-css-tokens — Critical Adaptive Dark/Light tokens & sticky rules (full stylesheet in ./panel.css) */
     :root {
@@ -63,101 +63,108 @@
     <header class="header">
       <div class="brand">
         <div class="brand-mark">
-          <img class="brand-logo" src="data:image/png;base64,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" alt="Datanoa" />
+          <img class="brand-logo" src="data:image/png;base64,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" alt="Datanoa" />
         </div>
-        <span class="brand-title">Datanoa Studio</span>
+        <span class="brand-title" data-i18n="panel.app.title">Datanoa Studio</span>
       </div>
 
       <div class="header-actions">
-        <button id="newServerBtn" class="btn btn-connect btn-sm" type="button" title="Add or Toggle Connection Form">
+        <button id="newServerBtn" class="btn btn-connect btn-sm" type="button" title="Add or Toggle Connection Form" data-i18n-title="panel.header.connectTitle">
           <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <line x1="12" y1="5" x2="12" y2="19"></line>
             <line x1="5" y1="12" x2="19" y2="12"></line>
           </svg>
-          <span>Connect</span>
+          <span data-i18n="panel.header.connect">Connect</span>
         </button>
-        <button id="refreshBtn" class="btn btn-ghost btn-icon btn-sm" type="button" aria-label="Refresh Connections &amp; Schema" title="Refresh Connections &amp; Schema">
+        <button id="refreshBtn" class="btn btn-ghost btn-icon btn-sm" type="button" aria-label="Refresh Connections &amp; Schema" title="Refresh Connections &amp; Schema" data-i18n-aria-label="panel.header.refreshAria" data-i18n-title="panel.header.refreshTitle">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <polyline points="23 4 23 10 17 10"></polyline>
             <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
           </svg>
         </button>
-        <button id="shortcutsBtn" class="btn btn-ghost btn-icon btn-sm" type="button" aria-label="Keyboard Shortcuts" title="Keyboard Shortcuts (Ctrl+/)">?</button>
-        <button id="feedbackBtn" class="btn btn-ghost btn-icon btn-sm" type="button" aria-label="Report a Bug or Request a Feature on GitHub" title="Report a Bug or Request a Feature on GitHub">
+        <button id="languageBtn" class="btn btn-ghost btn-icon btn-sm" type="button" aria-label="Switch UI Language" title="Switch UI Language" aria-haspopup="menu" aria-expanded="false" data-i18n-aria-label="common.language.title" data-i18n-title="common.language.title">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="10"></circle>
+            <line x1="2" y1="12" x2="22" y2="12"></line>
+            <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
+          </svg>
+        </button>
+        <button id="shortcutsBtn" class="btn btn-ghost btn-icon btn-sm" type="button" aria-label="Keyboard Shortcuts" title="Keyboard Shortcuts (Ctrl+/)" data-i18n-aria-label="panel.header.shortcutsAria" data-i18n-title="panel.header.shortcutsTitle" data-i18n-ignore="Universal question-mark shortcut glyph">?</button>
+        <button id="feedbackBtn" class="btn btn-ghost btn-icon btn-sm" type="button" aria-label="Report a Bug or Request a Feature on GitHub" title="Report a Bug or Request a Feature on GitHub" data-i18n-aria-label="panel.header.feedbackAria" data-i18n-title="panel.header.feedbackTitle">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
             <line x1="12" y1="7" x2="12" y2="11"></line>
             <line x1="12" y1="14" x2="12.01" y2="14"></line>
           </svg>
         </button>
-        <button id="openStudioBtn" class="btn btn-primary btn-sm" type="button" title="Open Full-Screen Studio Tab">
+        <button id="openStudioBtn" class="btn btn-primary btn-sm" type="button" title="Open Full-Screen Studio Tab" data-i18n-title="panel.header.openStudioTitle">
           <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
             <polyline points="15 3 21 3 21 9"></polyline>
             <line x1="10" y1="14" x2="21" y2="3"></line>
           </svg>
-          <span id="openStudioLabel">Studio</span>
+          <span id="openStudioLabel" data-i18n="panel.header.studio">Studio</span>
         </button>
       </div>
     </header>
 
     <!-- Segmented Navigation -->
-    <nav class="nav-tabs" aria-label="Studio Mode">
+    <nav class="nav-tabs" aria-label="Studio Mode" data-i18n-aria-label="panel.tabs.modeAria">
       <button class="nav-tab active" data-tab="explorer" type="button">
-        <span>Explorer</span>
+        <span data-i18n="panel.tabs.explorer">Explorer</span>
         <span id="connCountBadge" class="nav-count">0</span>
       </button>
-      <button class="nav-tab" data-tab="data" type="button"><span>Data</span></button>
-      <button class="nav-tab" data-tab="sql" type="button"><span>SQL</span></button>
-      <button class="nav-tab" data-tab="structure" type="button"><span>Schema</span></button>
+      <button class="nav-tab" data-tab="data" type="button"><span data-i18n="panel.tabs.data">Data</span></button>
+      <button class="nav-tab" data-tab="sql" type="button"><span data-i18n="panel.tabs.sql">SQL</span></button>
+      <button class="nav-tab" data-tab="structure" type="button"><span data-i18n="panel.tabs.schema">Schema</span></button>
     </nav>
 
     <!-- Active Connection Switcher -->
     <section id="activeConnCard" class="conn-bar" hidden>
       <div class="conn-select-row">
         <span id="activeConnLogo" class="conn-logo-slot" aria-hidden="true"></span>
-        <span id="envTagDot" class="env-dot" title="Environment tag" hidden></span>
-        <select id="connSelect" class="select" aria-label="Active Connection"></select>
-        <span id="roBadge" class="badge badge-ro" title="Read-Only connection" hidden>RO</span>
-        <span id="activeDriverBadge" class="badge badge-neutral">SQLITE</span>
+        <span id="envTagDot" class="env-dot" title="Environment tag" data-i18n-title="panel.conn.envTagTitle" hidden></span>
+        <select id="connSelect" class="select" aria-label="Active Connection" data-i18n-aria-label="panel.conn.activeAria"></select>
+        <span id="roBadge" class="badge badge-ro" title="Read-Only connection" data-i18n-title="panel.conn.roTitle" data-i18n-ignore="Abbreviated read-only indicator" hidden>RO</span>
+        <span id="activeDriverBadge" class="badge badge-neutral" data-i18n-ignore="Runtime database engine badge" hidden>SQLITE</span>
       </div>
       <div id="connMetaRow" class="conn-meta">
         <span id="connSubLabel" class="conn-sub" hidden></span>
         <div id="activeSchemaBar" class="schema-switcher-bar schema-switcher-inline" hidden>
-          <label class="schema-picker-label" for="panelSchemaSelect" title="Active Schema">
+          <label class="schema-picker-label" for="panelSchemaSelect" title="Active Schema" data-i18n-title="panel.conn.schemaTitle">
             <svg class="schema-picker-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
               <polyline points="2 17 12 22 22 17"></polyline>
               <polyline points="2 12 12 17 22 12"></polyline>
             </svg>
-            <span class="sr-only">Schema</span>
+            <span class="sr-only" data-i18n="panel.conn.schemaSr">Schema</span>
           </label>
-          <select id="panelSchemaSelect" class="select" aria-label="Active Schema"></select>
+          <select id="panelSchemaSelect" class="select" aria-label="Active Schema" data-i18n-aria-label="panel.conn.schemaTitle"></select>
           <span id="activeSchemaCount" class="badge badge-neutral schema-count-badge" hidden></span>
         </div>
         <div class="conn-quick-actions">
-          <button id="editActiveBtn" class="btn btn-ghost btn-sm" type="button">Edit</button>
-          <button id="dupActiveBtn" class="btn btn-ghost btn-sm" type="button">Duplicate</button>
-          <button id="testActiveBtn" class="btn btn-ghost btn-sm" type="button">Test</button>
-          <button id="deleteActiveBtn" class="btn btn-danger btn-sm" type="button">Delete</button>
+          <button id="editActiveBtn" class="btn btn-ghost btn-sm" type="button" data-i18n="common.edit">Edit</button>
+          <button id="dupActiveBtn" class="btn btn-ghost btn-sm" type="button" data-i18n="panel.conn.duplicate">Duplicate</button>
+          <button id="testActiveBtn" class="btn btn-ghost btn-sm" type="button" data-i18n="panel.conn.test">Test</button>
+          <button id="deleteActiveBtn" class="btn btn-danger btn-sm" type="button" data-i18n="common.delete">Delete</button>
         </div>
       </div>
     </section>
 
     <!-- Schema Tab Active Table Picker (pinned directly beneath Active Connection Bar) -->
     <section id="structureTableBar" class="struct-table-bar" hidden>
-      <label class="struct-table-picker-label" for="structureTableSelect">Table</label>
-      <select id="structureTableSelect" class="select" aria-label="Schema Table"></select>
+      <label class="struct-table-picker-label" for="structureTableSelect" data-i18n="panel.conn.structTableLabel">Table</label>
+      <select id="structureTableSelect" class="select" aria-label="Schema Table" data-i18n-aria-label="panel.conn.structTableAria"></select>
     </section>
 
     <!-- Global Notice Banner (pinned above scrollable viewport) -->
     <div id="globalBanner" class="banner" role="status" hidden>
       <span id="globalBannerText" class="banner-text"></span>
       <div id="globalBannerActions" class="banner-actions" hidden>
-        <button id="globalBannerRetryBtn" class="btn btn-sm" type="button" hidden>Retry</button>
-        <button id="globalBannerEditBtn" class="btn btn-sm" type="button" hidden>Edit</button>
+        <button id="globalBannerRetryBtn" class="btn btn-sm" type="button" data-i18n="common.retry" hidden>Retry</button>
+        <button id="globalBannerEditBtn" class="btn btn-sm" type="button" data-i18n="common.edit" hidden>Edit</button>
       </div>
-      <button id="globalBannerClose" class="btn btn-ghost btn-icon btn-sm banner-close-btn" type="button" aria-label="Dismiss">&times;</button>
+      <button id="globalBannerClose" class="btn btn-ghost btn-icon btn-sm banner-close-btn" type="button" aria-label="Dismiss" data-i18n-aria-label="common.dismiss">&times;</button>
     </div>
 
     <!-- Viewport -->
@@ -165,47 +172,47 @@
       <!-- Connection Drawer (Create / Edit / URI Import / Env & SQLite Detect) -->
       <section id="connFormBox" class="drawer-section" hidden>
         <div class="panel-head">
-          <h2 id="connFormTitle" class="panel-title">New Database Connection</h2>
+          <h2 id="connFormTitle" class="panel-title" data-i18n="panel.form.titleNew">New Database Connection</h2>
           <div class="panel-head-actions">
-            <button id="clearFormBtn" class="btn btn-sm" type="button" title="Clear all form fields to start over">Clear</button>
-            <button id="closeFormBtn" class="btn btn-cancel btn-sm" type="button">Cancel</button>
+            <button id="clearFormBtn" class="btn btn-sm" type="button" title="Clear all form fields to start over" data-i18n="common.clear" data-i18n-title="panel.form.clearTitle">Clear</button>
+            <button id="closeFormBtn" class="btn btn-cancel btn-sm" type="button" data-i18n="common.cancel">Cancel</button>
           </div>
         </div>
 
         <div id="formNotice" class="banner form-notice-sticky" role="status" hidden>
           <span id="formNoticeText" class="banner-text"></span>
-          <button id="formNoticeClose" class="btn btn-ghost btn-icon btn-sm" type="button" aria-label="Dismiss">&times;</button>
+          <button id="formNoticeClose" class="btn btn-ghost btn-icon btn-sm" type="button" aria-label="Dismiss" data-i18n-aria-label="common.dismiss">&times;</button>
         </div>
-        <div id="formTlsRemedyBox" class="tls-remedy-box" role="region" aria-label="TLS Remediation" hidden></div>
+        <div id="formTlsRemedyBox" class="tls-remedy-box" role="region" aria-label="TLS Remediation" data-i18n-aria-label="panel.form.tlsRemedyAria" hidden></div>
 
         <!-- Quick Import: Paste URI + Local Workspace & Docker Auto-Discovery -->
         <div class="conn-quick-card">
           <div class="field">
-            <span class="field-label">Quick Connect (Paste URI)</span>
+            <span class="field-label" data-i18n="panel.form.quickConnectLabel">Quick Connect (Paste URI)</span>
             <div class="input-group">
-              <input id="uriInput" class="input" type="text" aria-label="Paste Connection URI" placeholder="postgres://, mysql://, mssql://, mongodb://, redis://, libsql://, clickhouse://, sqlite://..." />
-              <button id="parseUriBtn" class="btn" type="button">Parse URI</button>
+              <input id="uriInput" class="input" type="text" aria-label="Paste Connection URI" data-i18n-aria-label="panel.form.uriAria" data-i18n-ignore="URI scheme syntax examples" placeholder="postgres://, mysql://, mssql://, mongodb://, redis://, libsql://, clickhouse://, sqlite://..." />
+              <button id="parseUriBtn" class="btn" type="button" data-i18n="panel.form.parseUri">Parse URI</button>
             </div>
           </div>
 
           <div id="discoveredFieldWrap" class="field" style="gap: 4px;">
             <div class="field-label conn-discovery-bar">
-              <span>Auto-Discovery</span>
+              <span data-i18n="panel.form.autoDiscovery">Auto-Discovery</span>
               <div class="input-group input-wrap-wrap" style="gap: 4px;">
-                <button id="quickBrowseDbFileBtn" class="btn btn-sm" type="button" title="Browse and pick a local SQLite database file (.db, .sqlite, .sqlite3)">Browse DB File...</button>
-                <button id="quickScanFolderBtn" class="btn btn-sm" type="button" title="Browse a folder on disk and scan it for .env, Docker Compose, and .db files">Scan Folder...</button>
-                <button id="detectWorkspaceBtn" class="btn btn-sm" type="button" title="Scan current workspace folder(s) for .env &amp; .db files plus local Docker Compose containers">Auto-Detect (.env, Docker, .db)</button>
+                <button id="quickBrowseDbFileBtn" class="btn btn-sm" type="button" title="Browse and pick a local SQLite database file (.db, .sqlite, .sqlite3)" data-i18n="panel.form.browseDbFile" data-i18n-title="panel.form.browseDbFileTitle">Browse DB File...</button>
+                <button id="quickScanFolderBtn" class="btn btn-sm" type="button" title="Browse a folder on disk and scan it for .env, Docker Compose, and .db files" data-i18n="panel.form.scanFolder" data-i18n-title="panel.form.scanFolderTitle">Scan Folder...</button>
+                <button id="detectWorkspaceBtn" class="btn btn-sm" type="button" title="Scan current workspace folder(s) for .env &amp; .db files plus local Docker Compose containers" data-i18n="panel.form.autoDetect" data-i18n-title="panel.form.autoDetectTitle">Auto-Detect (.env, Docker, .db)</button>
               </div>
             </div>
-            <div id="discoveredScopeHint" class="discovery-scope-hint">Scans local workspace folders for .env / .db files &middot; Plus local Docker containers.</div>
+            <div id="discoveredScopeHint" class="discovery-scope-hint" data-i18n="panel.form.discoveryScopeDefault">Scans local workspace folders for .env / .db files &middot; Plus local Docker containers.</div>
             <div id="discoveredBox" class="discovery-box" hidden>
-              <input id="discoveredSearchInput" class="input discovery-search" type="search" aria-label="Search discovered connections" placeholder="Search .env, Docker Compose &amp; .db files..." />
+              <input id="discoveredSearchInput" class="input discovery-search" type="search" aria-label="Search discovered connections" placeholder="Search .env, Docker Compose &amp; .db files..." data-i18n-aria-label="panel.form.discoverySearchAria" data-i18n-placeholder="panel.form.discoverySearchPlaceholder" />
               <div id="discoveredGroupsWrap" class="discovery-groups">
                 <div id="discoveredEnvGroup" class="discovery-group" data-group="env" hidden>
                   <button id="discoveredEnvToggle" class="discovery-group-head" type="button" aria-expanded="true" aria-controls="discoveredEnvBody">
                     <span class="discovery-chevron" aria-hidden="true">&#9656;</span>
-                    <span class="discovery-source-pill is-env">.env</span>
-                    <span class="discovery-group-title">.env Connections</span>
+                    <span class="discovery-source-pill is-env" data-i18n-ignore="Dotfile name .env">.env</span>
+                    <span class="discovery-group-title" data-i18n="panel.form.discoveryEnvTitle">.env Connections</span>
                     <span id="discoveredEnvCount" class="discovery-group-count"></span>
                   </button>
                   <div id="discoveredEnvBody" class="discovery-group-body">
@@ -215,8 +222,8 @@
                 <div id="discoveredDockerGroup" class="discovery-group" data-group="docker" hidden>
                   <button id="discoveredDockerToggle" class="discovery-group-head" type="button" aria-expanded="true" aria-controls="discoveredDockerBody">
                     <span class="discovery-chevron" aria-hidden="true">&#9656;</span>
-                    <span class="discovery-source-pill is-docker">Docker</span>
-                    <span class="discovery-group-title">Docker Compose</span>
+                    <span class="discovery-source-pill is-docker" data-i18n-ignore="Product name Docker">Docker</span>
+                    <span class="discovery-group-title" data-i18n="panel.form.discoveryDockerTitle">Docker Compose</span>
                     <span id="discoveredDockerCount" class="discovery-group-count"></span>
                   </button>
                   <div id="discoveredDockerBody" class="discovery-group-body">
@@ -226,8 +233,8 @@
                 <div id="discoveredFileGroup" class="discovery-group" data-group="sqlite" hidden>
                   <button id="discoveredFileToggle" class="discovery-group-head" type="button" aria-expanded="true" aria-controls="discoveredFileBody">
                     <span class="discovery-chevron" aria-hidden="true">&#9656;</span>
-                    <span class="discovery-source-pill is-sqlite">SQLite</span>
-                    <span class="discovery-group-title">SQLite Files (.db)</span>
+                    <span class="discovery-source-pill is-sqlite" data-i18n-ignore="Engine name SQLite">SQLite</span>
+                    <span class="discovery-group-title" data-i18n="panel.form.discoverySqliteTitle">SQLite Files (.db)</span>
                     <span id="discoveredCount" class="discovery-group-count"></span>
                   </button>
                   <div id="discoveredFileBody" class="discovery-group-body">
@@ -241,51 +248,59 @@
 
         <!-- Engine SVG Selector Grid (Built-in vs Local Custom Drivers BYOD) -->
         <div class="field">
-          <div id="engineGrid" class="engine-groups" role="group" aria-label="Database Driver"></div>
+          <div id="engineGrid" class="engine-groups" role="group" aria-label="Database Driver" data-i18n-aria-label="panel.form.driverGroupAria"></div>
+        </div>
+
+        <div id="panelEngineCapNote" class="conn-cap-note" role="note" data-tone="info" hidden>
+          <div class="conn-cap-head">
+            <span class="conn-cap-dot" aria-hidden="true"></span>
+            <span id="panelEngineCapTitle" class="conn-cap-title"></span>
+          </div>
+          <div id="panelEngineCapDetail" class="conn-cap-detail"></div>
         </div>
 
         <!-- Inline BYOD Local Driver Setup (DuckDB / Snowflake / BigQuery / Cassandra / Elasticsearch / Neo4j / Custom) -->
         <div id="panelByodSetupBox" class="field" style="gap: 6px; padding: 8px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--card);" hidden>
           <div class="field-label" style="display: flex; align-items: center; justify-content: space-between;">
-            <span id="panelByodTitle">Local Driver Setup (BYOD)</span>
-            <span id="panelByodStatusBadge" class="badge badge-neutral">Not Configured</span>
+            <span id="panelByodTitle" data-i18n="panel.form.byodTitleDefault">Local Driver Setup (BYOD)</span>
+            <span id="panelByodStatusBadge" class="badge badge-neutral" data-i18n="panel.form.byodNotConfigured">Not Configured</span>
           </div>
           <div id="panelByodGuide" style="font-size: 11px; color: var(--t2); line-height: 1.4;"></div>
           <div class="input-group">
-            <input id="panelByodFolderInput" class="input" type="text" aria-label="Local driver folder path" placeholder="C:\Users\...\.datanoa\drivers\duckdb" />
-            <button id="panelByodBrowseBtn" class="btn btn-sm" type="button">Browse Folder...</button>
+            <input id="panelByodFolderInput" class="input" type="text" aria-label="Local driver folder path" data-i18n-aria-label="panel.form.byodFolderAria" data-i18n-ignore="Filesystem folder path example" placeholder="C:\Users\...\.datanoa\drivers\duckdb" />
+            <button id="panelByodBrowseBtn" class="btn btn-sm" type="button" data-i18n="panel.form.browseFolder">Browse Folder...</button>
           </div>
           <div class="input-group">
-            <input id="panelByodCmdInput" class="input" type="text" readonly aria-label="Driver setup command" title="Auto-updated terminal setup command" />
-            <button id="panelByodCopyCmdBtn" class="btn btn-sm" type="button">Copy Cmd</button>
+            <input id="panelByodCmdInput" class="input" type="text" readonly aria-label="Driver setup command" title="Auto-updated terminal setup command" data-i18n-aria-label="panel.form.byodCmdAria" data-i18n-title="panel.form.byodCmdTitle" />
+            <button id="panelByodCopyCmdBtn" class="btn btn-sm" type="button" data-i18n="panel.form.byodCopyCmd">Copy Cmd</button>
           </div>
           <div class="input-group input-wrap-wrap" style="gap: 4px;">
-            <button id="panelByodAutoSetupBtn" class="btn btn-primary btn-sm" type="button">Create Folder &amp; Copy Cmd</button>
-            <button id="panelByodCopyStarterBtn" class="btn btn-sm" type="button">Copy Starter index.mjs</button>
-            <button id="panelByodInspectBtn" class="btn btn-sm" type="button">Inspect SHA-256</button>
-            <button id="panelByodTrustBtn" class="btn btn-sm" type="button" disabled>Trust &amp; Verify</button>
+            <button id="panelByodAutoSetupBtn" class="btn btn-primary btn-sm" type="button" data-i18n="panel.form.byodAutoSetupCmd">Create Folder &amp; Copy Cmd</button>
+            <button id="panelByodCopyStarterBtn" class="btn btn-sm" type="button" data-i18n="panel.form.byodCopyStarter">Copy Starter index.mjs</button>
+            <button id="panelByodInspectBtn" class="btn btn-sm" type="button" data-i18n="panel.form.byodInspectSha">Inspect SHA-256</button>
+            <button id="panelByodTrustBtn" class="btn btn-sm" type="button" data-i18n="panel.form.byodTrustVerify" disabled>Trust &amp; Verify</button>
           </div>
         </div>
 
         <!-- Primary Focal Card: Connection Details -->
         <div id="connDetailsCard" class="conn-details-card">
           <div class="conn-details-head">
-            <span class="conn-details-title">Connection Details</span>
+            <span class="conn-details-title" data-i18n="panel.form.detailsTitle">Connection Details</span>
             <span id="connDetailsSourcePill" class="conn-source-pill" hidden></span>
           </div>
 
           <label class="field">
-            <span class="field-label">Connection Name</span>
-            <input id="formName" class="input" type="text" placeholder="e.g. Production Analytics" />
+            <span class="field-label" data-i18n="panel.form.connNameLabel">Connection Name</span>
+            <input id="formName" class="input" type="text" placeholder="e.g. Production Analytics" data-i18n-placeholder="panel.form.connNamePlaceholder" />
           </label>
 
           <!-- SQLite / DuckDB File Fields -->
           <div id="sqliteFields" class="field" style="gap: 8px;">
             <div class="field">
-              <span class="field-label">Database File or Folder Path</span>
+              <span class="field-label" data-i18n="panel.form.filePathLabel">Database File or Folder Path</span>
               <div class="input-group">
-                <input id="formFilePath" class="input" type="text" aria-label="Database File or Folder Path" placeholder="D:\project\data.db or folder path" />
-                <button id="browseSqliteFileBtn" class="btn btn-sm" type="button">Browse File...</button>
+                <input id="formFilePath" class="input" type="text" aria-label="Database File or Folder Path" data-i18n-aria-label="panel.form.filePathLabel" data-i18n-placeholder="panel.form.filePathPlaceholder" placeholder="D:\project\data.db or folder path" />
+                <button id="browseSqliteFileBtn" class="btn btn-sm" type="button" data-i18n="panel.form.browseFile">Browse File...</button>
               </div>
             </div>
           </div>
@@ -293,17 +308,17 @@
           <!-- LibSQL Fields -->
           <div id="libsqlFields" class="field" style="gap: 8px;" hidden>
             <label class="field">
-              <span class="field-label">LibSQL / Turso URL</span>
-              <input id="formLibsqlUrl" class="input" type="text" placeholder="libsql://your-db.turso.io or https://..." />
+              <span class="field-label" data-i18n="panel.form.libsqlUrlLabel">LibSQL / Turso URL</span>
+              <input id="formLibsqlUrl" class="input" type="text" placeholder="libsql://your-db.turso.io or https://..." data-i18n-placeholder="panel.form.libsqlUrlPlaceholder" />
             </label>
             <div class="field-row">
               <label class="field">
-                <span class="field-label">Auth Token</span>
-                <input id="formAuthToken" class="input" type="password" placeholder="Optional Bearer token" />
+                <span class="field-label" data-i18n="panel.form.authTokenLabel">Auth Token</span>
+                <input id="formAuthToken" class="input" type="password" placeholder="Optional Bearer token" data-i18n-placeholder="panel.form.authTokenPlaceholder" />
               </label>
               <label class="field">
-                <span class="field-label">Database Label</span>
-                <input id="formLibsqlDb" class="input" type="text" placeholder="default" />
+                <span class="field-label" data-i18n="panel.form.dbLabel">Database Label</span>
+                <input id="formLibsqlDb" class="input" type="text" data-i18n-ignore="Default database identifier" placeholder="default" />
               </label>
             </div>
           </div>
@@ -312,84 +327,84 @@
           <div id="serverFields" class="field" style="gap: 8px;" hidden>
             <div class="field-row">
               <label class="field">
-                <span class="field-label">Host</span>
+                <span class="field-label" data-i18n="panel.form.hostLabel">Host</span>
                 <input id="formHost" class="input" type="text" value="localhost" />
               </label>
               <label class="field">
-                <span class="field-label">Port</span>
+                <span class="field-label" data-i18n="panel.form.portLabel">Port</span>
                 <input id="formPort" class="input" type="text" value="5432" />
               </label>
             </div>
 
             <div id="clickhouseUrlRow" class="field" hidden>
               <label class="field">
-                <span class="field-label">HTTP(S) Endpoint URL (Optional)</span>
-                <input id="formClickhouseUrl" class="input" type="text" placeholder="http://localhost:8123" />
+                <span class="field-label" data-i18n="panel.form.endpointUrlLabel">HTTP(S) Endpoint URL (Optional)</span>
+                <input id="formClickhouseUrl" class="input" type="text" data-i18n-ignore="Example local URL placeholder" placeholder="http://localhost:8123" />
               </label>
             </div>
 
             <div id="pgOptionsRow" class="field" hidden>
               <label class="field">
-                <span class="field-label">Connection Options (Optional)</span>
-                <input id="formOptions" class="input" type="text" placeholder="e.g. --cluster=... or endpoint=..." />
+                <span class="field-label" data-i18n="panel.form.optionsLabel">Connection Options (Optional)</span>
+                <input id="formOptions" class="input" type="text" placeholder="e.g. --cluster=... or endpoint=..." data-i18n-placeholder="panel.form.optionsPlaceholder" />
               </label>
             </div>
 
             <div id="sqlDbRow" class="field">
               <label class="field">
-                <span class="field-label">Database Name</span>
-                <input id="formDatabase" class="input" type="text" placeholder="postgres" />
+                <span class="field-label" data-i18n="panel.form.dbNameLabel">Database Name</span>
+                <input id="formDatabase" class="input" type="text" data-i18n-ignore="Default database identifier" placeholder="postgres" />
               </label>
             </div>
 
             <div id="redisDbRow" class="field" hidden>
               <label class="field">
-                <span class="field-label">Redis DB Index (0–15)</span>
-                <select id="formRedisDb" class="select" aria-label="Redis Database Index"></select>
+                <span class="field-label" data-i18n="panel.form.redisDbLabel">Redis DB Index (0–15)</span>
+                <select id="formRedisDb" class="select" aria-label="Redis Database Index" data-i18n-aria-label="panel.form.redisDbAria"></select>
               </label>
             </div>
 
             <div class="field-row">
               <label class="field">
-                <span class="field-label">User</span>
-                <input id="formUser" class="input" type="text" value="postgres" placeholder="Optional" />
+                <span class="field-label" data-i18n="panel.form.userLabel">User</span>
+                <input id="formUser" class="input" type="text" value="postgres" placeholder="Optional" data-i18n-placeholder="common.optional" />
               </label>
               <label class="field">
-                <span class="field-label">Password</span>
-                <input id="formPassword" class="input" type="password" placeholder="Optional" />
+                <span class="field-label" data-i18n="panel.form.passwordLabel">Password</span>
+                <input id="formPassword" class="input" type="password" placeholder="Optional" data-i18n-placeholder="common.optional" />
               </label>
             </div>
 
             <div class="conn-inline-checks">
               <label id="sslRow" class="checkbox-row">
                 <input id="formSsl" type="checkbox" />
-                <span>Enable SSL / TLS</span>
+                <span data-i18n="panel.form.enableSsl">Enable SSL / TLS</span>
               </label>
               <label id="sslVerifyRow" class="checkbox-row" hidden>
                 <input id="formSslVerify" type="checkbox" checked />
-                <span>Verify TLS certificate</span>
+                <span data-i18n="panel.form.verifyTls">Verify TLS certificate</span>
               </label>
             </div>
 
             <div id="tlsServernameRow" class="field" hidden>
               <label class="field">
-                <span class="field-label">TLS Server Name (SNI, Optional)</span>
-                <input id="formTlsServername" class="input" type="text" placeholder="Optional certificate hostname for SNI" />
+                <span class="field-label" data-i18n="panel.form.tlsSniLabel">TLS Server Name (SNI, Optional)</span>
+                <input id="formTlsServername" class="input" type="text" placeholder="Optional certificate hostname for SNI" data-i18n-placeholder="panel.form.tlsSniPlaceholder" />
               </label>
             </div>
 
             <div id="sslCaPathRow" class="field" hidden>
-              <span class="field-label">Custom CA Certificate Path (Optional)</span>
+              <span class="field-label" data-i18n="panel.form.sslCaPathLabel">Custom CA Certificate Path (Optional)</span>
               <div class="input-group">
-                <input id="formSslCaPath" class="input" type="text" aria-label="Custom CA Certificate Path" placeholder="Path to .pem / .crt CA bundle" />
-                <button id="browseSslCaBtn" class="btn btn-sm" type="button">Browse...</button>
+                <input id="formSslCaPath" class="input" type="text" aria-label="Custom CA Certificate Path" data-i18n-aria-label="panel.form.sslCaPathAria" placeholder="Path to .pem / .crt CA bundle" data-i18n-placeholder="panel.form.sslCaPathPlaceholder" />
+                <button id="browseSslCaBtn" class="btn btn-sm" type="button" data-i18n="panel.form.browseDots">Browse...</button>
               </div>
             </div>
 
             <div id="sshStatusRow" class="field" style="gap: 6px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px;" hidden>
               <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
-                <span id="sshStatusText" class="field-label" style="margin: 0;">SSH Tunnel configured</span>
-                <button id="disableSshBtn" class="btn btn-sm" type="button">Disable SSH</button>
+                <span id="sshStatusText" class="field-label" style="margin: 0;" data-i18n="panel.form.sshConfigured">SSH Tunnel configured</span>
+                <button id="disableSshBtn" class="btn btn-sm" type="button" data-i18n="panel.form.disableSsh">Disable SSH</button>
               </div>
             </div>
           </div>
@@ -399,54 +414,54 @@
         <div id="connOrgSafetyGroup" class="conn-collapsible">
           <button id="connOrgSafetyToggle" class="conn-collapsible-head" type="button" aria-expanded="false" aria-controls="connOrgSafetyBody">
             <span class="conn-collapsible-chevron" aria-hidden="true">&#9656;</span>
-            <span class="conn-collapsible-title">Organization &amp; Safety</span>
+            <span class="conn-collapsible-title" data-i18n="panel.form.orgSafetyTitle">Organization &amp; Safety</span>
             <span id="connOrgSafetySummary" class="conn-collapsible-summary" hidden></span>
           </button>
           <div id="connOrgSafetyBody" class="conn-collapsible-body" hidden>
             <div class="field" style="gap: 4px;">
-              <span class="field-label">Folder / Group</span>
-              <input id="formFolder" class="input" type="text" maxlength="64" aria-label="Folder or Group Name" placeholder="Create or enter a folder name (optional)" />
+              <span class="field-label" data-i18n="panel.form.folderLabel">Folder / Group</span>
+              <input id="formFolder" class="input" type="text" maxlength="64" aria-label="Folder or Group Name" data-i18n-aria-label="panel.form.folderAria" placeholder="Create or enter a folder name (optional)" data-i18n-placeholder="panel.form.folderPlaceholder" />
               <div id="formFolderChips" class="input-group input-wrap-wrap" style="gap: 4px;" hidden></div>
             </div>
 
             <label class="field">
-              <span class="field-label">Workspace Scope</span>
-              <select id="formWorkspaceScope" class="select" aria-label="Workspace Scope">
-                <option value="">Global — Available in All Workspaces (No Pin)</option>
+              <span class="field-label" data-i18n="panel.form.workspaceScopeLabel">Workspace Scope</span>
+              <select id="formWorkspaceScope" class="select" aria-label="Workspace Scope" data-i18n-aria-label="panel.form.workspaceScopeAria">
+                <option value="" data-i18n="panel.form.workspaceGlobal">Global — Available in All Workspaces (No Pin)</option>
               </select>
             </label>
 
             <div class="field">
-              <span class="field-label">Environment Tag</span>
-              <div id="envPills" class="env-pills" role="group" aria-label="Environment Color Tag">
-                <button class="env-pill active" data-env="none" type="button">None</button>
-                <button class="env-pill" data-env="dev" type="button"><span class="env-dot env-dev"></span>Dev</button>
-                <button class="env-pill" data-env="staging" type="button"><span class="env-dot env-staging"></span>Staging</button>
-                <button class="env-pill" data-env="prod" type="button"><span class="env-dot env-prod"></span>Prod</button>
+              <span class="field-label" data-i18n="panel.form.envTagLabel">Environment Tag</span>
+              <div id="envPills" class="env-pills" role="group" aria-label="Environment Color Tag" data-i18n-aria-label="panel.form.envTagAria">
+                <button class="env-pill active" data-env="none" type="button"><span data-i18n="common.none">None</span></button>
+                <button class="env-pill" data-env="dev" type="button"><span class="env-dot env-dev"></span><span data-i18n="panel.form.envDev">Dev</span></button>
+                <button class="env-pill" data-env="staging" type="button"><span class="env-dot env-staging"></span><span data-i18n="panel.form.envStaging">Staging</span></button>
+                <button class="env-pill" data-env="prod" type="button"><span class="env-dot env-prod"></span><span data-i18n="panel.form.envProd">Prod</span></button>
               </div>
             </div>
 
             <label class="checkbox-row">
               <input id="formReadOnly" type="checkbox" />
-              <span>Read-Only Mode (block INSERT / UPDATE / DELETE / DDL)</span>
+              <span data-i18n="panel.form.readOnlyMode">Read-Only Mode (block INSERT / UPDATE / DELETE / DDL)</span>
             </label>
 
             <label class="field">
-              <span class="field-label">AI Access Policy</span>
-              <select id="formAiPolicy" class="select" aria-label="AI Access Policy">
-                <option value="">Default (Auto)</option>
-                <option value="allow">Allow</option>
-                <option value="ask">Ask before sending</option>
-                <option value="never">Never</option>
+              <span class="field-label" data-i18n="panel.form.aiPolicyLabel">AI Access Policy</span>
+              <select id="formAiPolicy" class="select" aria-label="AI Access Policy" data-i18n-aria-label="panel.form.aiPolicyAria">
+                <option value="" data-i18n="panel.form.aiPolicyDefault">Default (Auto)</option>
+                <option value="allow" data-i18n="panel.form.aiPolicyAllow">Allow</option>
+                <option value="ask" data-i18n="panel.form.aiPolicyAsk">Ask before sending</option>
+                <option value="never" data-i18n="panel.form.aiPolicyNever">Never</option>
               </select>
-              <span id="formAiPolicyHint" class="field-hint" hidden>Production connections default to fail-closed protection for remote AI unless explicitly overridden.</span>
+              <span id="formAiPolicyHint" class="field-hint" data-i18n="panel.form.aiHintDefault" hidden>Production connections default to fail-closed protection for remote AI unless explicitly overridden.</span>
             </label>
           </div>
         </div>
 
         <div class="conn-form-actions">
-          <button id="testFormBtn" class="btn" type="button">Test</button>
-          <button id="saveFormBtn" class="btn btn-primary" type="button">Save &amp; Connect</button>
+          <button id="testFormBtn" class="btn" type="button" data-i18n="panel.conn.test">Test</button>
+          <button id="saveFormBtn" class="btn btn-primary" type="button" data-i18n="panel.form.saveConnect">Save &amp; Connect</button>
         </div>
       </section>
 
@@ -458,23 +473,23 @@
             <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path>
             <path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"></path>
           </svg>
-          <div class="empty-title">No Connections Yet</div>
-          <div class="empty-desc">Connect SQLite, PostgreSQL, MySQL, MariaDB, CockroachDB, ClickHouse, Redis, Turso/LibSQL, Cloudflare D1 (via Studio), SQL Server, Oracle, MongoDB, or BYOD (DuckDB, Snowflake, BigQuery, Cassandra, Elasticsearch, Neo4j, Custom) — or auto-detect from .env, Docker Compose, and .db files.</div>
+          <div class="empty-title" data-i18n="panel.explorer.emptyTitle">No Connections Yet</div>
+          <div class="empty-desc" data-i18n="panel.explorer.emptyDesc">Connect SQLite, PostgreSQL, MySQL, MariaDB, CockroachDB, ClickHouse, Redis, Turso/LibSQL, Cloudflare D1 (via Studio), SQL Server, Oracle, MongoDB, or BYOD (DuckDB, Snowflake, BigQuery, Cassandra, Elasticsearch, Neo4j, Custom) — or auto-detect from .env, Docker Compose, and .db files.</div>
           <div class="input-group input-wrap-wrap" style="margin-top:4px; justify-content: center;">
-            <button id="emptyAddConnBtn" class="btn btn-primary" type="button">+ Add Connection</button>
+            <button id="emptyAddConnBtn" class="btn btn-primary" type="button" data-i18n="panel.explorer.addConnectionBtn">+ Add Connection</button>
           </div>
         </div>
 
         <div id="schemaFilterWrap" class="explorer-top-row" hidden>
-          <input id="schemaFilter" class="input" type="search" aria-label="Filter connections, tables, views, and columns" placeholder="Filter connections, tables, views &amp; columns..." title="Filter connections, folders, tables, views, and columns" />
+          <input id="schemaFilter" class="input" type="search" aria-label="Filter connections, tables, views, and columns" placeholder="Filter connections, tables, views &amp; columns..." title="Filter connections, folders, tables, views, and columns" data-i18n-aria-label="panel.explorer.filterAria" data-i18n-placeholder="panel.explorer.filterPlaceholder" data-i18n-title="panel.explorer.filterTitle" />
           <div class="input-group" style="gap: 3px; flex-shrink: 0;">
-            <button id="expandAllTreeBtn" class="btn btn-ghost btn-icon btn-sm" type="button" title="Expand all folders and connections" aria-label="Expand All">
+            <button id="expandAllTreeBtn" class="btn btn-ghost btn-icon btn-sm" type="button" title="Expand all folders and connections" aria-label="Expand All" data-i18n-title="panel.explorer.expandAllTitle" data-i18n-aria-label="panel.explorer.expandAllAria">
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <polyline points="7 13 12 18 17 13"></polyline>
                 <polyline points="7 6 12 11 17 6"></polyline>
               </svg>
             </button>
-            <button id="collapseAllTreeBtn" class="btn btn-ghost btn-icon btn-sm" type="button" title="Collapse all folders, connections, and tables" aria-label="Collapse All">
+            <button id="collapseAllTreeBtn" class="btn btn-ghost btn-icon btn-sm" type="button" title="Collapse all folders, connections, and tables" aria-label="Collapse All" data-i18n-title="panel.explorer.collapseAllTitle" data-i18n-aria-label="panel.explorer.collapseAllAria">
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <polyline points="17 11 12 6 7 11"></polyline>
                 <polyline points="17 18 12 13 7 18"></polyline>
@@ -489,107 +504,107 @@
       <section id="tabData" class="tree-box" hidden>
         <div id="dataToolbar" class="toolbar-stack" hidden>
           <div class="toolbar-row">
-            <select id="dataTableSelect" class="select" style="flex: 1 1 110px; height: 24px;" aria-label="Select Table"></select>
-            <button id="reloadDataBtn" class="btn btn-icon btn-sm" type="button" title="Reload Table" aria-label="Reload Table">
+            <select id="dataTableSelect" class="select" style="flex: 1 1 110px; height: 24px;" aria-label="Select Table" data-i18n-aria-label="panel.data.selectTableAria"></select>
+            <button id="reloadDataBtn" class="btn btn-icon btn-sm" type="button" title="Reload Table" aria-label="Reload Table" data-i18n-title="panel.data.reloadTableTitle" data-i18n-aria-label="panel.data.reloadTableTitle">
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <polyline points="23 4 23 10 17 10"></polyline>
                 <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
               </svg>
             </button>
-            <button id="dataColsBtn" class="btn btn-sm" type="button" title="Show, hide, or pin columns">Columns</button>
-            <button id="transposeBtn" class="btn btn-sm" type="button" title="Transpose rows and columns">
+            <button id="dataColsBtn" class="btn btn-sm" type="button" title="Show, hide, or pin columns" data-i18n="panel.data.columnsBtn" data-i18n-title="panel.data.columnsBtnTitle">Columns</button>
+            <button id="transposeBtn" class="btn btn-sm" type="button" title="Transpose rows and columns" data-i18n-title="panel.data.transposeTitle">
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <polyline points="17 1 21 5 17 9"></polyline>
                 <path d="M3 11V9a4 4 0 0 1 4-4h14"></path>
                 <polyline points="7 23 3 19 7 15"></polyline>
                 <path d="M21 13v2a4 4 0 0 1-4 4H3"></path>
               </svg>
-              <span>Transpose</span>
+              <span data-i18n="panel.data.transpose">Transpose</span>
             </button>
-            <button id="editTableStructureBtn" class="btn btn-sm" type="button" title="Edit Table Structure (ALTER TABLE)">
-              <span>Edit Table</span>
+            <button id="editTableStructureBtn" class="btn btn-sm" type="button" title="Edit Table Structure (ALTER TABLE)" data-i18n-title="panel.data.editTableTitle">
+              <span data-i18n="panel.data.editTable">Edit Table</span>
             </button>
-            <button id="importDataBtn" class="btn btn-sm" type="button" title="Import CSV/JSON/TSV into this table in Full Studio">
-              <span>Import</span>
+            <button id="importDataBtn" class="btn btn-sm" type="button" title="Import CSV/JSON/TSV into this table in Full Studio" data-i18n-title="panel.data.importTitle">
+              <span data-i18n="panel.data.importBtn">Import</span>
             </button>
-            <select id="exportFormatSelect" class="select" style="height: 24px; width: auto; flex: 0 0 auto;" aria-label="Export Format (Current Page)" title="Copy Current Page as...">
-              <option value="">Export...</option>
-              <option value="sql-insert">SQL INSERT</option>
-              <option value="sql-update">SQL UPDATE</option>
-              <option value="json">JSON</option>
-              <option value="ndjson">NDJSON</option>
-              <option value="csv">CSV</option>
-              <option value="tsv">TSV</option>
-              <option value="markdown">Markdown</option>
+            <select id="exportFormatSelect" class="select" style="height: 24px; width: auto; flex: 0 0 auto;" aria-label="Export Format (Current Page)" title="Copy Current Page as..." data-i18n-aria-label="panel.data.exportFormatAria" data-i18n-title="panel.data.exportTitle">
+              <option value="" data-i18n="panel.data.exportPlaceholder">Export...</option>
+              <option value="sql-insert" data-i18n-ignore="Export format identifier SQL INSERT">SQL INSERT</option>
+              <option value="sql-update" data-i18n-ignore="Export format identifier SQL UPDATE">SQL UPDATE</option>
+              <option value="json" data-i18n-ignore="Export format identifier JSON">JSON</option>
+              <option value="ndjson" data-i18n-ignore="Export format identifier NDJSON">NDJSON</option>
+              <option value="csv" data-i18n-ignore="Export format identifier CSV">CSV</option>
+              <option value="tsv" data-i18n-ignore="Export format identifier TSV">TSV</option>
+              <option value="markdown" data-i18n-ignore="Export format identifier Markdown">Markdown</option>
             </select>
-            <button id="downloadDataBtn" class="btn btn-sm" type="button" title="Download Current Page as file">Download</button>
+            <button id="downloadDataBtn" class="btn btn-sm" type="button" title="Download Current Page as file" data-i18n="panel.data.downloadBtn" data-i18n-title="panel.data.downloadTitle">Download</button>
           </div>
 
           <!-- Server-side WHERE / ORDER BY bar -->
           <div class="filter-grid">
-            <input id="dataWhereInput" class="input" type="text" placeholder="WHERE clause..." style="font-family: var(--mono);" aria-label="SQL WHERE filter" />
-            <input id="dataOrderInput" class="input" type="text" placeholder="ORDER BY..." style="font-family: var(--mono);" aria-label="SQL ORDER BY sort" />
+            <input id="dataWhereInput" class="input" type="text" placeholder="WHERE clause..." style="font-family: var(--mono);" aria-label="SQL WHERE filter" data-i18n-placeholder="panel.data.wherePlaceholder" data-i18n-aria-label="panel.data.whereAria" />
+            <input id="dataOrderInput" class="input" type="text" placeholder="ORDER BY..." style="font-family: var(--mono);" aria-label="SQL ORDER BY sort" data-i18n-placeholder="panel.data.orderPlaceholder" data-i18n-aria-label="panel.data.orderAria" />
             <div class="input-group">
-              <button id="applyFilterBtn" class="btn btn-sm" type="button">Filter</button>
-              <button id="clearFilterBtn" class="btn btn-ghost btn-icon btn-sm" type="button" title="Clear Filter" aria-label="Clear Filter" hidden>&times;</button>
+              <button id="applyFilterBtn" class="btn btn-sm" type="button" data-i18n="common.filter">Filter</button>
+              <button id="clearFilterBtn" class="btn btn-ghost btn-icon btn-sm" type="button" title="Clear Filter" aria-label="Clear Filter" data-i18n-title="panel.data.clearFilterTitle" data-i18n-aria-label="panel.data.clearFilterTitle" hidden>&times;</button>
             </div>
           </div>
 
           <!-- Compact inline Find & Highlight -->
           <div class="find-bar">
-            <input id="dataFindInput" class="input" type="search" placeholder="Find in page (Ctrl+F)..." aria-label="Find in current page" />
+            <input id="dataFindInput" class="input" type="search" placeholder="Find in page (Ctrl+F)..." aria-label="Find in current page" data-i18n-placeholder="panel.data.findPlaceholder" data-i18n-aria-label="panel.data.findAria" />
             <span id="dataFindCount" class="find-count">0/0</span>
-            <button id="dataFindPrevBtn" class="btn btn-ghost btn-icon btn-sm" type="button" title="Previous Match" aria-label="Previous Match" disabled>&#9650;</button>
-            <button id="dataFindNextBtn" class="btn btn-ghost btn-icon btn-sm" type="button" title="Next Match" aria-label="Next Match" disabled>&#9660;</button>
+            <button id="dataFindPrevBtn" class="btn btn-ghost btn-icon btn-sm" type="button" title="Previous Match" aria-label="Previous Match" data-i18n-title="panel.data.prevMatchTitle" data-i18n-aria-label="panel.data.prevMatchTitle" disabled>&#9650;</button>
+            <button id="dataFindNextBtn" class="btn btn-ghost btn-icon btn-sm" type="button" title="Next Match" aria-label="Next Match" data-i18n-title="panel.data.nextMatchTitle" data-i18n-aria-label="panel.data.nextMatchTitle" disabled>&#9660;</button>
           </div>
 
           <!-- Staged Transactional Toolbar -->
           <div id="dataStageBar" class="toolbar-row">
-            <button id="addRowBtn" class="btn btn-sm" type="button" title="Stage new row">+ Row</button>
-            <button id="delRowBtn" class="btn btn-sm btn-danger" type="button" title="Mark selected row deleted">&minus; Row</button>
-            <button id="cloneRowBtn" class="btn btn-sm" type="button" title="Clone Row" aria-label="Clone Row">Clone</button>
-            <button id="inspectCellBtn" class="btn btn-sm" type="button" disabled title="Inspect or edit selected cell value">Edit Cell</button>
-            <button id="dmlPreviewBtn" class="btn btn-sm" type="button" title="Preview staged DML statements">DML Preview</button>
-            <button id="submitChangesBtn" class="btn btn-primary btn-sm" type="button" disabled>Submit [0]</button>
-            <button id="revertChangesBtn" class="btn btn-ghost btn-sm" type="button" disabled>Revert</button>
+            <button id="addRowBtn" class="btn btn-sm" type="button" title="Stage new row" data-i18n="panel.data.addRowBtn" data-i18n-title="panel.data.addRowTitle">+ Row</button>
+            <button id="delRowBtn" class="btn btn-sm btn-danger" type="button" title="Mark selected row deleted" data-i18n="panel.data.delRowBtn" data-i18n-title="panel.data.delRowTitle">&minus; Row</button>
+            <button id="cloneRowBtn" class="btn btn-sm" type="button" title="Clone Row" aria-label="Clone Row" data-i18n="panel.data.cloneBtn" data-i18n-title="panel.data.cloneTitle" data-i18n-aria-label="panel.data.cloneTitle">Clone</button>
+            <button id="inspectCellBtn" class="btn btn-sm" type="button" disabled title="Inspect or edit selected cell value" data-i18n="panel.data.editCellBtn" data-i18n-title="panel.data.editCellTitle">Edit Cell</button>
+            <button id="dmlPreviewBtn" class="btn btn-sm" type="button" title="Preview staged DML statements" data-i18n="panel.data.dmlPreviewBtn" data-i18n-title="panel.data.dmlPreviewTitle">DML Preview</button>
+            <button id="submitChangesBtn" class="btn btn-primary btn-sm" type="button" data-i18n="panel.data.submitBtnZero" disabled>Submit [0]</button>
+            <button id="revertChangesBtn" class="btn btn-ghost btn-sm" type="button" data-i18n="panel.data.revertBtn" disabled>Revert</button>
           </div>
         </div>
 
         <div id="dataReadOnlyNotice" class="banner warn" hidden>
-          <span id="dataReadOnlyText" class="banner-text">Read-Only mode active — data modifications are disabled.</span>
+          <span id="dataReadOnlyText" class="banner-text" data-i18n="panel.data.roNoticeDefault">Read-Only mode active — data modifications are disabled.</span>
         </div>
 
         <div id="dataRemoteChangeBanner" class="banner warn" hidden>
-          <span id="dataRemoteChangeText" class="banner-text">External change detected for this table.</span>
+          <span id="dataRemoteChangeText" class="banner-text" data-i18n="panel.data.remoteChangeDefault">External change detected for this table.</span>
           <div class="input-group">
-            <button id="dataRemoteReloadBtn" class="btn btn-sm btn-primary" type="button">Reload</button>
-            <button id="dataRemoteDismissBtn" class="btn btn-ghost btn-icon btn-sm" type="button" aria-label="Dismiss">&times;</button>
+            <button id="dataRemoteReloadBtn" class="btn btn-sm btn-primary" type="button" data-i18n="panel.data.reloadBtn">Reload</button>
+            <button id="dataRemoteDismissBtn" class="btn btn-ghost btn-icon btn-sm" type="button" aria-label="Dismiss" data-i18n-aria-label="common.dismiss">&times;</button>
           </div>
         </div>
 
         <div id="dataEmpty" class="empty">
-          <div class="empty-title">No Table Selected</div>
-          <div class="empty-desc">Select a table in Explorer to browse rows, filter with WHERE/ORDER BY, stage batch edits, transpose columns, or export data.</div>
+          <div class="empty-title" data-i18n="panel.data.noTableTitle">No Table Selected</div>
+          <div class="empty-desc" data-i18n="panel.data.noTableDesc">Select a table in Explorer to browse rows, filter with WHERE/ORDER BY, stage batch edits, transpose columns, or export data.</div>
         </div>
 
-        <div id="dataGridWrap" class="grid-wrap" tabindex="0" title="Ctrl + Scroll to pan horizontally" hidden>
+        <div id="dataGridWrap" class="grid-wrap" tabindex="0" title="Ctrl + Scroll to pan horizontally" data-i18n-title="panel.data.panHorizTitle" hidden>
           <table id="dataTable" class="data-table"></table>
         </div>
 
         <div id="dataFooter" class="tab-footer-safe" hidden>
-          <div id="dataSelectionStats" class="sel-stats-strip" title="Click to copy selection stats" hidden></div>
+          <div id="dataSelectionStats" class="sel-stats-strip" title="Click to copy selection stats" data-i18n-title="panel.data.statsClickTitle" hidden></div>
           <div id="dataPager" class="pager" hidden>
-            <span id="dataPagerInfo">0 rows</span>
+            <span id="dataPagerInfo" data-i18n="panel.data.pagerZero">0 rows</span>
             <div class="input-group">
-              <select id="pageSizeSelect" class="select" style="height: 24px; width: auto; flex: 0 0 auto;" aria-label="Rows per page" title="Rows per page">
-                <option value="100" selected>100 / page</option>
-                <option value="500">500 / page</option>
-                <option value="1000">1,000 / page</option>
-                <option value="5000">5,000 / page</option>
-                <option value="10000">10,000 / page</option>
+              <select id="pageSizeSelect" class="select" style="height: 24px; width: auto; flex: 0 0 auto;" aria-label="Rows per page" title="Rows per page" data-i18n-aria-label="panel.data.rowsPerPageLabel" data-i18n-title="panel.data.rowsPerPageLabel">
+                <option value="100" selected data-i18n-ignore="Dynamic option formatted by syncPageSizeOptions">100 / page</option>
+                <option value="500" data-i18n-ignore="Dynamic option formatted by syncPageSizeOptions">500 / page</option>
+                <option value="1000" data-i18n-ignore="Dynamic option formatted by syncPageSizeOptions">1,000 / page</option>
+                <option value="5000" data-i18n-ignore="Dynamic option formatted by syncPageSizeOptions">5,000 / page</option>
+                <option value="10000" data-i18n-ignore="Dynamic option formatted by syncPageSizeOptions">10,000 / page</option>
               </select>
-              <button id="prevPageBtn" class="btn btn-sm" type="button">Prev</button>
-              <button id="nextPageBtn" class="btn btn-sm" type="button">Next</button>
+              <button id="prevPageBtn" class="btn btn-sm" type="button" data-i18n="panel.data.prevBtn">Prev</button>
+              <button id="nextPageBtn" class="btn btn-sm" type="button" data-i18n="panel.data.nextBtn">Next</button>
             </div>
           </div>
         </div>
@@ -597,10 +612,10 @@
         <!-- Inline DML Preview Drawer -->
         <div id="dmlPreviewDrawer" class="inline-drawer" hidden>
           <div class="drawer-head">
-            <span class="drawer-title">Staged DML Preview</span>
+            <span class="drawer-title" data-i18n="panel.dml.title">Staged DML Preview</span>
             <div class="input-group">
-              <button id="copyDmlBtn" class="btn btn-sm" type="button">Copy SQL</button>
-              <button id="closeDmlBtn" class="btn btn-ghost btn-sm" type="button">Close</button>
+              <button id="copyDmlBtn" class="btn btn-sm" type="button" data-i18n="panel.dml.copySql">Copy SQL</button>
+              <button id="closeDmlBtn" class="btn btn-ghost btn-sm" type="button" data-i18n="common.close">Close</button>
             </div>
           </div>
           <pre id="dmlPreviewCode" class="code-block"></pre>
@@ -608,30 +623,30 @@
 
         <!-- Collapsible Cell Value & JSON Prettifier Drawer -->
         <div id="valueInspectorDrawer" class="inline-drawer" hidden>
-          <div id="valueInspectorResizer" class="value-inspector-resizer" role="separator" aria-orientation="horizontal" aria-label="Resize Cell Inspector" tabindex="0" title="Drag up or down to resize · Double-click to reset"></div>
+          <div id="valueInspectorResizer" class="value-inspector-resizer" role="separator" aria-orientation="horizontal" aria-label="Resize Cell Inspector" tabindex="0" title="Drag up or down to resize · Double-click to reset" data-i18n-aria-label="panel.inspector.resizerAria" data-i18n-title="panel.inspector.resizerTitle"></div>
           <div class="drawer-head">
             <div class="input-group" style="min-width: 0; flex: 1;">
-              <span id="valueInspectorTitle" class="drawer-title">Cell Inspector</span>
-              <span id="inspectorNullBadge" class="badge badge-warn" hidden>NULL</span>
-              <span id="inspectorJsonBadge" class="badge badge-ok" hidden>JSON</span>
+              <span id="valueInspectorTitle" class="drawer-title" data-i18n="panel.inspector.title">Cell Inspector</span>
+              <span id="inspectorNullBadge" class="badge badge-warn" data-i18n-ignore="SQL literal badge NULL" hidden>NULL</span>
+              <span id="inspectorJsonBadge" class="badge badge-ok" data-i18n-ignore="Format badge JSON" hidden>JSON</span>
             </div>
             <div class="input-group">
-              <button id="toggleInspectorBodyBtn" class="btn btn-ghost btn-sm" type="button">Collapse</button>
-              <button id="closeInspectorBtn" class="btn btn-ghost btn-sm" type="button" aria-label="Close Cell Inspector">&times;</button>
+              <button id="toggleInspectorBodyBtn" class="btn btn-ghost btn-sm" type="button" data-i18n="panel.inspector.collapse">Collapse</button>
+              <button id="closeInspectorBtn" class="btn btn-ghost btn-sm" type="button" aria-label="Close Cell Inspector" data-i18n-aria-label="panel.inspector.closeAria">&times;</button>
             </div>
           </div>
           <div id="valueInspectorBody" class="field">
-            <textarea id="valueInspectorText" class="textarea" spellcheck="false" aria-label="Cell value editor"></textarea>
+            <textarea id="valueInspectorText" class="textarea" spellcheck="false" aria-label="Cell value editor" data-i18n-aria-label="panel.inspector.textareaAria"></textarea>
             <div class="inspector-meta-row">
-              <span id="inspectorMetaCount">0 chars · 1 line</span>
-              <span>Ctrl+Enter to Apply</span>
+              <span id="inspectorMetaCount" data-i18n="panel.inspector.metaCountDefault">0 chars · 1 line</span>
+              <span data-i18n="panel.inspector.shortcutHint">Ctrl+Enter to Apply</span>
             </div>
             <div class="toolbar-row">
-              <button id="inspectorApplyBtn" class="btn btn-primary btn-sm" type="button">Apply Edit</button>
-              <button id="inspectorNullBtn" class="btn btn-sm" type="button">Set NULL</button>
-              <button id="inspectorFormatJsonBtn" class="btn btn-sm" type="button">Format JSON</button>
-              <button id="inspectorMinifyJsonBtn" class="btn btn-sm" type="button">Minify JSON</button>
-              <button id="inspectorCopyBtn" class="btn btn-sm" type="button">Copy Value</button>
+              <button id="inspectorApplyBtn" class="btn btn-primary btn-sm" type="button" data-i18n="panel.inspector.applyBtn">Apply Edit</button>
+              <button id="inspectorNullBtn" class="btn btn-sm" type="button" data-i18n="panel.inspector.setNullBtn">Set NULL</button>
+              <button id="inspectorFormatJsonBtn" class="btn btn-sm" type="button" data-i18n="panel.inspector.formatJsonBtn">Format JSON</button>
+              <button id="inspectorMinifyJsonBtn" class="btn btn-sm" type="button" data-i18n="panel.inspector.minifyJsonBtn">Minify JSON</button>
+              <button id="inspectorCopyBtn" class="btn btn-sm" type="button" data-i18n="panel.inspector.copyValueBtn">Copy Value</button>
             </div>
           </div>
         </div>
@@ -640,38 +655,40 @@
       <!-- TAB 3: SQL / REDIS CONSOLE -->
       <section id="tabSql" class="tree-box" hidden>
         <div id="sqlProdBanner" class="banner warn" hidden>
-          <span id="sqlProdBannerText" class="banner-text">PROD environment — double-check statements before running.</span>
-          <button id="sqlProdBannerClose" class="btn btn-ghost btn-icon btn-sm banner-close-btn" type="button" aria-label="Dismiss">&times;</button>
+          <span id="sqlProdBannerText" class="banner-text" data-i18n="panel.sql.prodBannerDefault">PROD environment — double-check statements before running.</span>
+          <button id="sqlProdBannerClose" class="btn btn-ghost btn-icon btn-sm banner-close-btn" type="button" aria-label="Dismiss" data-i18n-aria-label="common.dismiss">&times;</button>
         </div>
 
-        <div id="sqlConsoleTabsBar" class="sql-console-tabs-bar" role="tablist" aria-label="SQL Console Tabs"></div>
+        <div id="sqlConsoleTabsBar" class="sql-console-tabs-bar" role="tablist" aria-label="SQL Console Tabs" data-i18n-aria-label="panel.sql.tabsAria"></div>
 
-        <div id="sqlEditorMount" class="sql-cm-mount" aria-label="SQL Console Editor" data-placeholder="SELECT * FROM sqlite_master LIMIT 25;"></div>
+        <div id="sqlEditorMount" class="sql-cm-mount" aria-label="SQL Console Editor" data-i18n-aria-label="panel.sql.editorAria" data-i18n-ignore="Example SQL syntax placeholder" data-placeholder="SELECT * FROM sqlite_master LIMIT 25;"></div>
         <div
           id="sqlEditorResizer"
           class="sql-editor-resizer"
           role="separator"
           aria-orientation="horizontal"
           aria-label="Resize SQL editor height"
+          data-i18n-aria-label="panel.sql.resizerAria"
           aria-valuemin="92"
           aria-valuemax="520"
           aria-valuenow="132"
           tabindex="0"
           title="Drag to resize SQL editor (double-click to reset)"
+          data-i18n-title="panel.sql.resizerTitle"
         ></div>
 
         <div class="toolbar-row" style="justify-content: space-between;">
           <div class="toolbar-row">
-            <button id="runSqlBtn" class="btn btn-primary btn-sm" type="button">Execute (Ctrl+Enter)</button>
-            <button id="runAllSqlBtn" class="btn btn-sm" type="button">Run All</button>
-            <button id="explainSqlBtn" class="btn btn-sm" type="button">Explain</button>
-            <button id="formatSqlBtn" class="btn btn-sm" type="button" title="Format SQL (Shift+Alt+F)">Format</button>
-            <button id="cancelSqlBtn" class="btn btn-danger btn-sm" type="button" hidden>Cancel</button>
-            <button id="toggleHistoryBtn" class="btn btn-ghost btn-sm" type="button">History</button>
-            <button id="sqlAiBtn" class="btn btn-ghost btn-sm datanoa-ai-toolbar-btn tone-neutral" type="button" title="Configure AI SQL Assistant">AI · Off</button>
+            <button id="runSqlBtn" class="btn btn-primary btn-sm" type="button" data-i18n="panel.sql.executeBtn">Execute (Ctrl+Enter)</button>
+            <button id="runAllSqlBtn" class="btn btn-sm" type="button" data-i18n="panel.sql.runAllBtn">Run All</button>
+            <button id="explainSqlBtn" class="btn btn-sm" type="button" data-i18n="panel.sql.explainBtn">Explain</button>
+            <button id="formatSqlBtn" class="btn btn-sm" type="button" title="Format SQL (Shift+Alt+F)" data-i18n="panel.sql.formatBtn" data-i18n-title="panel.sql.formatTitle">Format</button>
+            <button id="cancelSqlBtn" class="btn btn-danger btn-sm" type="button" data-i18n="common.cancel" hidden>Cancel</button>
+            <button id="toggleHistoryBtn" class="btn btn-ghost btn-sm" type="button" data-i18n="panel.sql.historyBtn">History</button>
+            <button id="sqlAiBtn" class="btn btn-ghost btn-sm datanoa-ai-toolbar-btn tone-neutral" type="button" title="Configure AI SQL Assistant" data-i18n-title="panel.sql.aiButton.title" data-i18n-ignore="Dynamic AI status badge rendered by panel-sql.js">AI · Off</button>
           </div>
           <div class="input-group">
-            <span id="sqlVimModePill" class="datanoa-vim-mode-pill" data-vim-mode="normal" hidden>NORMAL</span>
+            <span id="sqlVimModePill" class="datanoa-vim-mode-pill" data-vim-mode="normal" data-i18n-ignore="Dynamic Vim mode indicator" hidden>NORMAL</span>
             <span id="sqlMetaBadge" class="badge badge-neutral" hidden></span>
           </div>
         </div>
@@ -679,57 +696,57 @@
         <!-- Collapsible Query History Drawer -->
         <div id="sqlHistoryDrawer" class="inline-drawer" hidden>
           <div class="drawer-head">
-            <span class="drawer-title">Query History</span>
+            <span class="drawer-title" data-i18n="panel.sql.historyDrawerTitle">Query History</span>
             <div class="input-group">
-              <button id="refreshHistoryBtn" class="btn btn-ghost btn-sm" type="button">Refresh</button>
-              <button id="clearHistoryBtn" class="btn btn-danger btn-sm" type="button">Clear</button>
-              <button id="closeHistoryBtn" class="btn btn-ghost btn-sm" type="button" aria-label="Close Query History">&times;</button>
+              <button id="refreshHistoryBtn" class="btn btn-ghost btn-sm" type="button" data-i18n="common.refresh">Refresh</button>
+              <button id="clearHistoryBtn" class="btn btn-danger btn-sm" type="button" data-i18n="common.clear">Clear</button>
+              <button id="closeHistoryBtn" class="btn btn-ghost btn-sm" type="button" aria-label="Close Query History" data-i18n-aria-label="panel.sql.historyCloseAria">&times;</button>
             </div>
           </div>
-          <input id="historySearchInput" class="input" type="search" aria-label="Search query history" placeholder="Search history by SQL or connection..." style="height: 25px;" />
+          <input id="historySearchInput" class="input" type="search" aria-label="Search query history" placeholder="Search history by SQL or connection..." data-i18n-aria-label="panel.sql.historySearchAria" data-i18n-placeholder="panel.sql.historySearchPlaceholder" style="height: 25px;" />
           <div id="sqlHistoryList" class="chip-list"></div>
         </div>
 
-        <div id="sqlResultSetsBar" class="sql-result-tabs-bar" role="tablist" aria-label="Query Result Sets" hidden></div>
+        <div id="sqlResultSetsBar" class="sql-result-tabs-bar" role="tablist" aria-label="Query Result Sets" data-i18n-aria-label="panel.sql.resultTabsAria" hidden></div>
 
         <div id="sqlSuccessBanner" class="banner success sql-banner-stack" role="status" hidden>
           <div class="sql-banner-body">
             <span id="sqlSuccessText" class="banner-text"></span>
             <span id="sqlSuccessDetail" class="sql-banner-detail" hidden></span>
           </div>
-          <button id="sqlSuccessCloseBtn" class="btn btn-ghost btn-icon btn-sm banner-close-btn" type="button" aria-label="Dismiss">&times;</button>
+          <button id="sqlSuccessCloseBtn" class="btn btn-ghost btn-icon btn-sm banner-close-btn" type="button" aria-label="Dismiss" data-i18n-aria-label="common.dismiss">&times;</button>
         </div>
 
         <div id="sqlErrorBanner" class="banner danger" role="alert" hidden>
           <span id="sqlErrorText" class="banner-text" style="font-family: var(--mono); white-space: pre-wrap; word-break: break-word;"></span>
           <div class="banner-actions">
-            <button id="sqlFixAiBtn" class="btn btn-primary btn-sm" type="button" hidden>Fix with AI</button>
-            <button id="sqlErrorCloseBtn" class="btn btn-ghost btn-icon btn-sm banner-close-btn" type="button" aria-label="Dismiss">&times;</button>
+            <button id="sqlFixAiBtn" class="btn btn-primary btn-sm" type="button" data-i18n="panel.sql.fixWithAi" hidden>Fix with AI</button>
+            <button id="sqlErrorCloseBtn" class="btn btn-ghost btn-icon btn-sm banner-close-btn" type="button" aria-label="Dismiss" data-i18n-aria-label="common.dismiss">&times;</button>
           </div>
         </div>
 
         <div id="sqlAiFixPanel" class="datanoa-ai-fix-panel" hidden></div>
 
-        <div id="sqlResultWrap" class="grid-wrap" tabindex="0" title="Ctrl + Scroll to pan horizontally" hidden>
+        <div id="sqlResultWrap" class="grid-wrap" tabindex="0" title="Ctrl + Scroll to pan horizontally" data-i18n-title="panel.data.panHorizTitle" hidden>
           <table id="sqlResultTable" class="data-table"></table>
         </div>
 
         <div id="sqlExplainAiPanel" class="datanoa-ai-explain-panel" hidden></div>
 
         <div id="sqlResultMeta" class="tab-footer-safe" hidden>
-          <div id="sqlSelectionStats" class="sel-stats-strip" title="Click to copy SQL result selection stats" hidden></div>
+          <div id="sqlSelectionStats" class="sel-stats-strip" title="Click to copy SQL result selection stats" data-i18n-title="panel.sql.statsClickTitle" hidden></div>
           <div class="toolbar-row" style="justify-content: space-between;">
-            <span id="sqlResultScopeLabel" style="font-size: 11px; color: var(--t3);">Query Result</span>
+            <span id="sqlResultScopeLabel" style="font-size: 11px; color: var(--t3);" data-i18n="panel.sql.resultScopeDefault">Query Result</span>
             <div class="input-group">
-              <select id="sqlExportFormatSelect" class="select" style="height: 24px; width: auto; flex: 0 0 auto;" aria-label="SQL Export Format">
-                <option value="csv">CSV</option>
-                <option value="json">JSON</option>
-                <option value="sql-insert">SQL INSERT</option>
-                <option value="markdown">Markdown</option>
-                <option value="tsv">TSV</option>
+              <select id="sqlExportFormatSelect" class="select" style="height: 24px; width: auto; flex: 0 0 auto;" aria-label="SQL Export Format" data-i18n-aria-label="panel.sql.exportFormatAria">
+                <option value="csv" data-i18n-ignore="Export format identifier CSV">CSV</option>
+                <option value="json" data-i18n-ignore="Export format identifier JSON">JSON</option>
+                <option value="sql-insert" data-i18n-ignore="Export format identifier SQL INSERT">SQL INSERT</option>
+                <option value="markdown" data-i18n-ignore="Export format identifier Markdown">Markdown</option>
+                <option value="tsv" data-i18n-ignore="Export format identifier TSV">TSV</option>
               </select>
-              <button id="sqlCopyExportBtn" class="btn btn-sm" type="button">Copy</button>
-              <button id="sqlDownloadExportBtn" class="btn btn-sm" type="button">Download</button>
+              <button id="sqlCopyExportBtn" class="btn btn-sm" type="button" data-i18n="common.copy">Copy</button>
+              <button id="sqlDownloadExportBtn" class="btn btn-sm" type="button" data-i18n="panel.data.downloadBtn">Download</button>
             </div>
           </div>
         </div>
@@ -738,21 +755,21 @@
       <!-- TAB 4: SCHEMA STRUCTURE & DDL -->
       <section id="tabStructure" hidden>
         <div id="structureEmpty" class="empty">
-          <div class="empty-title">No Table Selected</div>
-          <div class="empty-desc">Select a table in Explorer to inspect columns, primary keys, indexes, foreign keys, and live CREATE DDL.</div>
+          <div class="empty-title" data-i18n="panel.data.noTableTitle">No Table Selected</div>
+          <div class="empty-desc" data-i18n="panel.struct.emptyDesc">Select a table in Explorer to inspect columns, primary keys, indexes, foreign keys, and live CREATE DDL.</div>
         </div>
 
         <div id="structureContent" hidden>
           <div id="structureToolbar" class="struct-toolbar-box" hidden>
             <div class="struct-header-row">
-              <input id="structureTableNameInput" class="struct-title-input" type="text" placeholder="Table name..." aria-label="Table Name" />
+              <input id="structureTableNameInput" class="struct-title-input" type="text" placeholder="Table name..." aria-label="Table Name" data-i18n-placeholder="panel.struct.tableNamePlaceholder" data-i18n-aria-label="panel.struct.tableNameAria" />
               <div id="structureStageBar" class="toolbar-row" style="gap: 4px; flex-wrap: wrap;">
-                <button id="btnStructAddCol" class="btn btn-sm" type="button">+ Col</button>
-                <button id="btnStructAddIdx" class="btn btn-sm" type="button">+ Index</button>
-                <button id="btnStructAddFk" class="btn btn-sm" type="button">+ FK</button>
-                <button id="btnStructPreview" class="btn btn-sm" type="button">DDL Preview</button>
-                <button id="btnStructRevert" class="btn btn-ghost btn-sm" type="button" disabled>Revert</button>
-                <button id="btnStructApply" class="btn btn-primary btn-sm" type="button" disabled>Review &amp; Apply [0]</button>
+                <button id="btnStructAddCol" class="btn btn-sm" type="button" data-i18n="panel.struct.addCol">+ Col</button>
+                <button id="btnStructAddIdx" class="btn btn-sm" type="button" data-i18n="panel.struct.addIdx">+ Index</button>
+                <button id="btnStructAddFk" class="btn btn-sm" type="button" data-i18n="panel.struct.addFk">+ FK</button>
+                <button id="btnStructPreview" class="btn btn-sm" type="button" data-i18n="panel.struct.ddlPreview">DDL Preview</button>
+                <button id="btnStructRevert" class="btn btn-ghost btn-sm" type="button" data-i18n="panel.data.revertBtn" disabled>Revert</button>
+                <button id="btnStructApply" class="btn btn-primary btn-sm" type="button" data-i18n="panel.struct.reviewApplyZero" disabled>Review &amp; Apply [0]</button>
               </div>
             </div>
           </div>
@@ -763,12 +780,12 @@
 
           <div id="structPreviewDrawer" class="inline-drawer" hidden>
             <div class="drawer-head">
-              <span class="drawer-title">Staged Schema Migration SQL</span>
+              <span class="drawer-title" data-i18n="panel.struct.drawerTitle">Staged Schema Migration SQL</span>
               <div class="input-group">
-                <button id="copyStructSqlBtn" class="btn btn-sm" type="button">Copy</button>
-                <button id="openStructSqlBtn" class="btn btn-sm" type="button">Open in SQL</button>
-                <button id="applyStructSqlBtn" class="btn btn-primary btn-sm" type="button">Review &amp; Apply</button>
-                <button id="closeStructSqlBtn" class="btn btn-sm" type="button">Close</button>
+                <button id="copyStructSqlBtn" class="btn btn-sm" type="button" data-i18n="common.copy">Copy</button>
+                <button id="openStructSqlBtn" class="btn btn-sm" type="button" data-i18n="panel.struct.openInSql">Open in SQL</button>
+                <button id="applyStructSqlBtn" class="btn btn-primary btn-sm" type="button" data-i18n="panel.struct.reviewApply">Review &amp; Apply</button>
+                <button id="closeStructSqlBtn" class="btn btn-sm" type="button" data-i18n="common.close">Close</button>
               </div>
             </div>
             <pre id="structPreviewCode" class="code-block"></pre>
@@ -776,30 +793,30 @@
 
           <div id="structureKv" class="kv-grid"></div>
 
-          <div class="tree-group-head"><span>Columns</span></div>
+          <div class="tree-group-head"><span data-i18n="panel.struct.columnsSection">Columns</span></div>
           <div id="structureGridWrap" class="grid-wrap" style="min-height: 180px; max-height: 360px;">
             <table id="structureColTable" class="data-table"></table>
           </div>
 
           <div id="structureIdxWrap" hidden>
-            <div class="tree-group-head"><span>Indexes &amp; Keys</span></div>
+            <div class="tree-group-head"><span data-i18n="panel.struct.indexesKeysSection">Indexes &amp; Keys</span></div>
             <div id="structureIdxList" class="struct-card-list"></div>
           </div>
 
           <div id="structureFkWrap" hidden>
-            <div class="tree-group-head"><span>Foreign Keys</span></div>
+            <div class="tree-group-head"><span data-i18n="panel.struct.foreignKeysSection">Foreign Keys</span></div>
             <div id="structureFkList" class="struct-card-list"></div>
           </div>
 
           <div id="structureDdlWrap" class="inline-drawer">
             <div class="drawer-head">
-              <span class="drawer-title">Current CREATE TABLE DDL</span>
+              <span class="drawer-title" data-i18n="panel.struct.currentDdlTitle">Current CREATE TABLE DDL</span>
               <div class="input-group">
-                <button id="copyDdlBtn" class="btn btn-sm" type="button">Copy DDL</button>
-                <button id="openDdlConsoleBtn" class="btn btn-sm" type="button">Open in Console</button>
+                <button id="copyDdlBtn" class="btn btn-sm" type="button" data-i18n="panel.struct.copyDdl">Copy DDL</button>
+                <button id="openDdlConsoleBtn" class="btn btn-sm" type="button" data-i18n="panel.struct.openInConsole">Open in Console</button>
               </div>
             </div>
-            <pre id="structureDdlCode" class="code-block">Loading DDL...</pre>
+            <pre id="structureDdlCode" class="code-block" data-i18n="panel.struct.loadingDdl">Loading DDL...</pre>
           </div>
         </div>
       </section>
@@ -812,11 +829,11 @@
   <!-- Safe Delete Connection Confirmation Dialog -->
   <div id="confirmDeleteModal" class="modal-backdrop" role="alertdialog" aria-modal="true" aria-labelledby="confirmDeleteTitle" hidden>
     <div class="modal-card">
-      <h3 id="confirmDeleteTitle" class="panel-title">Remove Connection?</h3>
+      <h3 id="confirmDeleteTitle" class="panel-title" data-i18n="panel.modals.deleteConnTitle">Remove Connection?</h3>
       <p id="confirmDeleteDesc" class="modal-desc"></p>
       <div class="modal-actions">
-        <button id="cancelDeleteBtn" class="btn btn-sm" type="button">Cancel</button>
-        <button id="confirmDeleteBtn" class="btn btn-sm btn-danger-solid" type="button">Delete Connection</button>
+        <button id="cancelDeleteBtn" class="btn btn-sm" type="button" data-i18n="common.cancel">Cancel</button>
+        <button id="confirmDeleteBtn" class="btn btn-sm btn-danger-solid" type="button" data-i18n="panel.modals.deleteConnConfirm">Delete Connection</button>
       </div>
     </div>
   </div>
@@ -825,7 +842,7 @@
   <div id="confirmMigrationModal" class="modal-backdrop" role="alertdialog" aria-modal="true" aria-labelledby="confirmMigrationTitle" hidden>
     <div class="modal-card" style="max-width: 440px; max-height: 86vh; display: flex; flex-direction: column; gap: 8px;">
       <div class="drawer-head">
-        <h3 id="confirmMigrationTitle" class="panel-title">Confirm Schema Migration</h3>
+        <h3 id="confirmMigrationTitle" class="panel-title" data-i18n="panel.modals.migrationTitle">Confirm Schema Migration</h3>
         <span id="confirmMigrationBadge" class="badge badge-neutral"></span>
       </div>
       <div id="confirmMigrationBody" style="overflow-y: auto; display: flex; flex-direction: column; gap: 8px; max-height: 55vh;">
@@ -835,36 +852,36 @@
         <pre id="confirmMigrationSql" class="code-block"></pre>
       </div>
       <div class="modal-actions">
-        <button id="copyMigrationSqlModalBtn" class="btn btn-sm" type="button">Copy SQL</button>
-        <button id="cancelMigrationBtn" class="btn btn-sm" type="button">Back to Edit</button>
-        <button id="confirmMigrationExecuteBtn" class="btn btn-sm btn-primary" type="button">Confirm &amp; Execute</button>
+        <button id="copyMigrationSqlModalBtn" class="btn btn-sm" type="button" data-i18n="panel.dml.copySql">Copy SQL</button>
+        <button id="cancelMigrationBtn" class="btn btn-sm" type="button" data-i18n="panel.modals.migrationBack">Back to Edit</button>
+        <button id="confirmMigrationExecuteBtn" class="btn btn-sm btn-primary" type="button" data-i18n="panel.modals.migrationExecute">Confirm &amp; Execute</button>
       </div>
     </div>
   </div>
 
   <!-- Columns Visibility & Pin Popover -->
-  <div id="dataColsPopover" class="col-popover" role="dialog" aria-label="Columns" hidden>
+  <div id="dataColsPopover" class="col-popover" role="dialog" aria-label="Columns" data-i18n-aria-label="panel.data.columnsBtn" hidden>
     <div class="drawer-head">
-      <span class="drawer-title">Columns</span>
-      <button id="dataColsResetDisplayBtn" class="btn btn-ghost btn-sm" type="button" title="Reset column layout, wrap, and highlight rules">Reset</button>
-      <button id="dataColsShowAllBtn" class="btn btn-ghost btn-sm" type="button">Show All</button>
+      <span class="drawer-title" data-i18n="panel.data.columnsBtn">Columns</span>
+      <button id="dataColsResetDisplayBtn" class="btn btn-ghost btn-sm" type="button" title="Reset column layout, wrap, and highlight rules" data-i18n="common.reset" data-i18n-title="panel.colsPopover.resetTitle">Reset</button>
+      <button id="dataColsShowAllBtn" class="btn btn-ghost btn-sm" type="button" data-i18n="panel.colsPopover.showAll">Show All</button>
     </div>
-    <input id="dataColsSearchInput" class="input" type="search" aria-label="Filter columns" placeholder="Filter columns..." style="height: 24px;" />
+    <input id="dataColsSearchInput" class="input" type="search" aria-label="Filter columns" placeholder="Filter columns..." data-i18n-aria-label="panel.colsPopover.filterAria" data-i18n-placeholder="panel.colsPopover.filterPlaceholder" style="height: 24px;" />
     <div id="dataColsList" class="col-popover-list"></div>
     <div class="col-popover-section">
       <label class="col-popover-wrap-row">
         <input id="dataColsWrapToggle" type="checkbox" />
-        <span>Wrap multi-line cells</span>
+        <span data-i18n="panel.colsPopover.wrapLabel">Wrap multi-line cells</span>
       </label>
       <label class="col-popover-maxlines-row">
-        <span>Max lines</span>
-        <input id="dataColsWrapMaxLines" class="input" type="number" min="1" max="10" value="4" aria-label="Wrap max lines" />
+        <span data-i18n="panel.colsPopover.maxLinesLabel">Max lines</span>
+        <input id="dataColsWrapMaxLines" class="input" type="number" min="1" max="10" value="4" aria-label="Wrap max lines" data-i18n-aria-label="panel.colsPopover.maxLinesAria" />
       </label>
     </div>
     <div class="col-popover-section">
       <div class="drawer-head">
-        <span class="drawer-title">Highlight Rules</span>
-        <button id="dataColsAddHighlightBtn" class="btn btn-ghost btn-sm" type="button">+ Rule</button>
+        <span class="drawer-title" data-i18n="panel.colsPopover.highlightTitle">Highlight Rules</span>
+        <button id="dataColsAddHighlightBtn" class="btn btn-ghost btn-sm" type="button" data-i18n="panel.colsPopover.addRuleBtn">+ Rule</button>
       </div>
       <div id="dataColsHighlightList" class="col-highlight-list"></div>
     </div>
@@ -873,15 +890,15 @@
   <!-- Bulk Fill Value Modal -->
   <div id="bulkFillModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="bulkFillTitle" hidden>
     <div class="modal-card">
-      <h3 id="bulkFillTitle" class="panel-title">Bulk Fill Selected Cells</h3>
+      <h3 id="bulkFillTitle" class="panel-title" data-i18n="panel.modals.bulkFillTitle">Bulk Fill Selected Cells</h3>
       <p id="bulkFillDesc" class="modal-desc"></p>
       <label class="field">
-        <span class="field-label">Value (type NULL to set null)</span>
-        <input id="bulkFillInput" class="input" type="text" placeholder="Enter value..." />
+        <span class="field-label" data-i18n="panel.modals.bulkFillLabel">Value (type NULL to set null)</span>
+        <input id="bulkFillInput" class="input" type="text" placeholder="Enter value..." data-i18n-placeholder="panel.modals.bulkFillPlaceholder" />
       </label>
       <div class="modal-actions">
-        <button id="bulkFillCancelBtn" class="btn btn-sm" type="button">Cancel</button>
-        <button id="bulkFillApplyBtn" class="btn btn-sm btn-primary" type="button">Apply Fill</button>
+        <button id="bulkFillCancelBtn" class="btn btn-sm" type="button" data-i18n="common.cancel">Cancel</button>
+        <button id="bulkFillApplyBtn" class="btn btn-sm btn-primary" type="button" data-i18n="panel.modals.bulkFillApply">Apply Fill</button>
       </div>
     </div>
   </div>
@@ -890,27 +907,27 @@
   <div id="createTableModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="createTableTitle" hidden>
     <div class="modal-card modal-card-wide">
       <div class="drawer-head">
-        <h3 id="createTableTitle" class="panel-title">Create New Table</h3>
+        <h3 id="createTableTitle" class="panel-title" data-i18n="panel.modals.createTableTitle">Create New Table</h3>
         <span id="createTableDriverBadge" class="badge badge-neutral"></span>
       </div>
       <label class="field">
-        <span class="field-label">Table Name</span>
-        <input id="createTableNameInput" class="input" type="text" placeholder="e.g. audit_logs" />
+        <span class="field-label" data-i18n="panel.modals.tableNameField">Table Name</span>
+        <input id="createTableNameInput" class="input" type="text" placeholder="e.g. audit_logs" data-i18n-placeholder="panel.modals.tableNamePlaceholder" />
       </label>
       <div class="field">
         <div class="field-label">
-          <span>Columns</span>
-          <button id="createTableAddColBtn" class="btn btn-sm" type="button">+ Add Column</button>
+          <span data-i18n="panel.struct.columnsSection">Columns</span>
+          <button id="createTableAddColBtn" class="btn btn-sm" type="button" data-i18n="panel.modals.addColumnBtn">+ Add Column</button>
         </div>
         <div class="grid-wrap" style="max-height: 210px;">
           <table class="data-table" style="min-width: 100%; table-layout: auto;">
             <thead>
               <tr>
-                <th>Name</th>
-                <th>Type</th>
-                <th>PK</th>
-                <th>Null</th>
-                <th>Default</th>
+                <th data-i18n="panel.modals.thName">Name</th>
+                <th data-i18n="panel.struct.thType">Type</th>
+                <th data-i18n-ignore="Abbreviated SQL schema header PK">PK</th>
+                <th data-i18n-ignore="Abbreviated SQL schema header Null">Null</th>
+                <th data-i18n="panel.struct.thDefault">Default</th>
                 <th></th>
               </tr>
             </thead>
@@ -920,12 +937,12 @@
       </div>
       <div id="createTableErrors" class="banner danger" role="alert" hidden></div>
       <div class="field">
-        <span class="field-label">CREATE TABLE DDL Preview</span>
+        <span class="field-label" data-i18n="panel.modals.ddlPreviewField">CREATE TABLE DDL Preview</span>
         <pre id="createTableDdlPreview" class="code-block" style="max-height: 120px;"></pre>
       </div>
       <div class="modal-actions">
-        <button id="createTableCancelBtn" class="btn btn-sm" type="button">Cancel</button>
-        <button id="createTableExecuteBtn" class="btn btn-sm btn-primary" type="button">Create Table</button>
+        <button id="createTableCancelBtn" class="btn btn-sm" type="button" data-i18n="common.cancel">Cancel</button>
+        <button id="createTableExecuteBtn" class="btn btn-sm btn-primary" type="button" data-i18n="panel.modals.createTableBtn">Create Table</button>
       </div>
     </div>
   </div>
@@ -934,22 +951,22 @@
   <div id="dangerTableModal" class="modal-backdrop" role="alertdialog" aria-modal="true" aria-labelledby="dangerTableTitle" hidden>
     <div class="modal-card" style="max-width: 390px;">
       <div class="drawer-head">
-        <h3 id="dangerTableTitle" class="panel-title">Dangerous Table Operation</h3>
+        <h3 id="dangerTableTitle" class="panel-title" data-i18n="panel.modals.dangerTableDefaultTitle">Dangerous Table Operation</h3>
         <span id="dangerTableBadge" class="badge badge-danger"></span>
       </div>
       <div id="dangerTableProdWarn" class="banner danger" hidden>
-        <span class="banner-text">PROD environment detected — this action permanently removes data or schema!</span>
+        <span class="banner-text" data-i18n="panel.modals.dangerTableProdWarn">PROD environment detected — this action permanently removes data or schema!</span>
       </div>
       <p id="dangerTableDesc" class="modal-desc"></p>
       <pre id="dangerTableSqlPreview" class="code-block" style="max-height: 96px;"></pre>
       <label class="field">
-        <span id="dangerTableConfirmLabel" class="field-label">Type table name to confirm</span>
+        <span id="dangerTableConfirmLabel" class="field-label" data-i18n="panel.modals.dangerTableConfirmPlaceholder">Type table name to confirm</span>
         <input id="dangerTableConfirmInput" class="input" type="text" autocomplete="off" />
       </label>
       <div id="dangerTableError" class="banner danger" role="alert" hidden></div>
       <div class="modal-actions">
-        <button id="dangerTableCancelBtn" class="btn btn-sm" type="button">Cancel</button>
-        <button id="dangerTableExecuteBtn" class="btn btn-sm btn-danger-solid" type="button" disabled>Confirm</button>
+        <button id="dangerTableCancelBtn" class="btn btn-sm" type="button" data-i18n="common.cancel">Cancel</button>
+        <button id="dangerTableExecuteBtn" class="btn btn-sm btn-danger-solid" type="button" data-i18n="common.confirm" disabled>Confirm</button>
       </div>
     </div>
   </div>
@@ -958,28 +975,28 @@
   <div id="dangerSqlModal" class="modal-backdrop" role="alertdialog" aria-modal="true" aria-labelledby="dangerSqlTitle" hidden>
     <div class="modal-card modal-card-wide" style="max-width: 440px;">
       <div class="drawer-head">
-        <h3 id="dangerSqlTitle" class="panel-title">Potentially Dangerous SQL</h3>
-        <span id="dangerSqlBadge" class="badge badge-danger">1 warning</span>
+        <h3 id="dangerSqlTitle" class="panel-title" data-i18n="panel.dangerSql.title">Potentially Dangerous SQL</h3>
+        <span id="dangerSqlBadge" class="badge badge-danger" data-i18n="panel.dangerSql.warningInitial">1 warning</span>
       </div>
       <div id="dangerSqlEnvWarn" class="banner danger" role="alert" hidden></div>
       <div id="dangerSqlFindings" class="danger-sql-findings" role="alert"></div>
       <div class="field">
-        <span class="field-label">SQL Statement Preview</span>
+        <span class="field-label" data-i18n="panel.dangerSql.previewLabel">SQL Statement Preview</span>
         <pre id="dangerSqlPreview" class="code-block" style="max-height: 120px;"></pre>
       </div>
       <div id="dangerSqlProdGate" class="danger-sql-gate banner danger">
         <label class="checkbox-row" style="cursor: pointer;">
           <input id="dangerSqlConfirmCheck" type="checkbox" />
-          <span id="dangerSqlConfirmCheckText">I understand this query may permanently modify or delete data</span>
+          <span id="dangerSqlConfirmCheckText" data-i18n="panel.dangerSql.checkGeneric">I understand this query may permanently modify or delete data</span>
         </label>
         <label id="dangerSqlConfirmInputWrap" class="field" style="width: 100%; margin-top: 4px;" hidden>
-          <span class="field-label">Type <strong>CONFIRM</strong> to unlock execution:</span>
-          <input id="dangerSqlConfirmInput" class="input" type="text" placeholder="Type CONFIRM" aria-label="Type CONFIRM to enable execution" autocomplete="off" />
+          <span id="dangerSqlConfirmPrompt" class="field-label" data-i18n-ignore="Rendered via renderDangerSqlConfirmPrompt with CONFIRM token order">Type <strong>CONFIRM</strong> to unlock execution:</span>
+          <input id="dangerSqlConfirmInput" class="input" type="text" placeholder="Type CONFIRM" aria-label="Type CONFIRM to enable execution" data-i18n-placeholder="panel.dangerSql.typeConfirmPlaceholder" data-i18n-aria-label="panel.dangerSql.typeConfirmAria" autocomplete="off" />
         </label>
       </div>
       <div class="modal-actions">
-        <button id="dangerSqlCancelBtn" class="btn btn-sm" type="button">Cancel</button>
-        <button id="dangerSqlExecuteBtn" class="btn btn-sm btn-danger-solid" type="button" disabled>Execute Anyway</button>
+        <button id="dangerSqlCancelBtn" class="btn btn-sm" type="button" data-i18n="common.cancel">Cancel</button>
+        <button id="dangerSqlExecuteBtn" class="btn btn-sm btn-danger-solid" type="button" data-i18n="panel.dangerSql.executeAnyway" disabled>Execute Anyway</button>
       </div>
     </div>
   </div>
@@ -988,38 +1005,38 @@
   <div id="feedbackModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="feedbackModalTitle" hidden>
     <div class="modal-card" style="max-width: 400px;">
       <div class="drawer-head">
-        <h3 id="feedbackModalTitle" class="panel-title">Feedback &amp; Issue Report</h3>
-        <span class="badge badge-neutral">GitHub Issues</span>
+        <h3 id="feedbackModalTitle" class="panel-title" data-i18n="panel.feedback.title">Feedback &amp; Issue Report</h3>
+        <span class="badge badge-neutral" data-i18n="panel.feedback.githubBadge">GitHub Issues</span>
       </div>
-      <div class="feedback-kind-group" role="group" aria-label="Feedback Type">
-        <button id="feedbackKindBugBtn" class="feedback-kind-pill active" data-feedback-kind="bug" type="button">Bug Report</button>
-        <button id="feedbackKindFeatureBtn" class="feedback-kind-pill" data-feedback-kind="feature" type="button">Feature Request</button>
+      <div class="feedback-kind-group" role="group" aria-label="Feedback Type" data-i18n-aria-label="panel.feedback.kindGroupAria">
+        <button id="feedbackKindBugBtn" class="feedback-kind-pill active" data-feedback-kind="bug" type="button" data-i18n="panel.feedback.bugReport">Bug Report</button>
+        <button id="feedbackKindFeatureBtn" class="feedback-kind-pill" data-feedback-kind="feature" type="button" data-i18n="panel.feedback.featureRequest">Feature Request</button>
       </div>
       <label class="field">
-        <span class="field-label">Title</span>
-        <input id="feedbackTitleInput" class="input" type="text" placeholder="Short summary of the bug or feature..." autocomplete="off" />
+        <span class="field-label" data-i18n="panel.feedback.fieldTitle">Title</span>
+        <input id="feedbackTitleInput" class="input" type="text" placeholder="Short summary of the bug or feature..." data-i18n-placeholder="panel.feedback.titleHtmlPlaceholder" autocomplete="off" />
       </label>
       <label class="field">
-        <span id="feedbackDescLabel" class="field-label">Steps to Reproduce / Expected Behavior</span>
-        <textarea id="feedbackDescInput" class="textarea" style="min-height: 84px;" placeholder="Describe what happened or the workflow you would like..."></textarea>
+        <span id="feedbackDescLabel" class="field-label" data-i18n="panel.feedback.descBugLabel">Steps to Reproduce / Expected Behavior</span>
+        <textarea id="feedbackDescInput" class="textarea" style="min-height: 84px;" placeholder="Describe what happened or the workflow you would like..." data-i18n-placeholder="panel.feedback.descPlaceholder"></textarea>
       </label>
       <div class="feedback-diag-box">
-        <span class="field-label">Diagnostic Summary (Privacy-Safe)</span>
+        <span class="field-label" data-i18n="panel.feedback.diagSummary">Diagnostic Summary (Privacy-Safe)</span>
         <div id="feedbackDiagGrid" class="feedback-diag-grid"></div>
-        <span class="feedback-diag-note">Only non-sensitive runtime metadata is included. Never includes hosts, usernames, passwords, tokens, or table data.</span>
+        <span class="feedback-diag-note" data-i18n="panel.feedback.diagNote">Only non-sensitive runtime metadata is included. Never includes hosts, usernames, passwords, tokens, or table data.</span>
       </div>
       <div class="modal-actions">
-        <button id="feedbackCancelBtn" class="btn btn-sm" type="button">Cancel</button>
-        <button id="feedbackCopyBtn" class="btn btn-sm" type="button">Copy Report</button>
-        <button id="feedbackOpenGithubBtn" class="btn btn-sm btn-primary" type="button">Open on GitHub Issues &#8599;</button>
+        <button id="feedbackCancelBtn" class="btn btn-sm" type="button" data-i18n="common.cancel">Cancel</button>
+        <button id="feedbackCopyBtn" class="btn btn-sm" type="button" data-i18n="panel.feedback.copyReport">Copy Report</button>
+        <button id="feedbackOpenGithubBtn" class="btn btn-sm btn-primary" type="button" data-i18n="panel.feedback.openGithub">Open on GitHub Issues &#8599;</button>
       </div>
     </div>
   </div>
 
   <!-- Side Panel Command Palette Modal (Ctrl+K) -->
-  <div id="cmdPaletteModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Command Palette" hidden>
+  <div id="cmdPaletteModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Command Palette" data-i18n-aria-label="panel.palette.dialogAria" hidden>
     <div class="modal-card cmd-palette-card">
-      <input id="cmdPaletteInput" class="input" type="search" aria-label="Type a command" placeholder="Type a command (e.g. Report Bug, Format SQL, Connect)..." autocomplete="off" />
+      <input id="cmdPaletteInput" class="input" type="search" aria-label="Type a command" placeholder="Type a command (e.g. Report Bug, Format SQL, Connect)..." data-i18n-aria-label="panel.palette.inputAria" data-i18n-placeholder="panel.palette.inputPlaceholder" autocomplete="off" />
       <div id="cmdPaletteList" class="cmd-palette-list" role="listbox"></div>
     </div>
   </div>
@@ -1028,24 +1045,24 @@
   <div id="shortcutsModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="shortcutsModalTitle" hidden>
     <div class="modal-card" style="max-width: 370px;">
       <div class="drawer-head">
-        <h3 id="shortcutsModalTitle" class="panel-title">Keyboard Shortcuts</h3>
-        <button id="shortcutsCloseBtn" class="btn btn-ghost btn-sm" type="button">Close</button>
+        <h3 id="shortcutsModalTitle" class="panel-title" data-i18n="panel.shortcuts.title">Keyboard Shortcuts</h3>
+        <button id="shortcutsCloseBtn" class="btn btn-ghost btn-sm" type="button" data-i18n="common.close">Close</button>
       </div>
       <div class="shortcuts-grid">
-        <kbd>Ctrl+K</kbd><span>Open Command Palette</span>
-        <kbd>Ctrl+/</kbd><span>Keyboard Shortcuts</span>
-        <kbd>Ctrl+Enter</kbd><span>Execute SQL at Caret / Apply Cell</span>
-        <kbd>Ctrl+Shift+Enter</kbd><span>Run All SQL Statements</span>
-        <kbd>Shift+Alt+F</kbd><span>Format SQL Query</span>
-        <kbd>Tab / Ctrl+Right</kbd><span>Accept AI Inline Completion or Statement Diff / Next Word</span>
-        <kbd>Ctrl+Alt+Right / Cmd+Alt+Right</kbd><span>Accept Next Line of AI Inline Suggestion</span>
-        <kbd>Alt+\</kbd><span>Trigger AI Statement Edit (Fix &amp; Complete)</span>
-        <kbd>Ctrl+C / Ctrl+V</kbd><span>Copy selected cells / Paste into cells or new rows</span>
-        <kbd>Ctrl+Shift+V</kbd><span>Paste Clipboard as New Staged Row(s)</span>
-        <kbd>Ctrl+F</kbd><span>Find &amp; Highlight in Data Page</span>
-        <kbd>Ctrl+S</kbd><span>Submit Staged Data / Schema Edits</span>
-        <kbd>Ctrl+Scroll</kbd><span>Pan Data Grid Horizontally</span>
-        <kbd>Escape</kbd><span>Close Active Modal / Cancel Inline Edit</span>
+        <kbd>Ctrl+K</kbd><span data-i18n="panel.shortcuts.palette">Open Command Palette</span>
+        <kbd>Ctrl+/</kbd><span data-i18n="panel.shortcuts.shortcuts">Keyboard Shortcuts</span>
+        <kbd>Ctrl+Enter</kbd><span data-i18n="panel.shortcuts.execSql">Execute SQL at Caret / Apply Cell</span>
+        <kbd>Ctrl+Shift+Enter</kbd><span data-i18n="panel.shortcuts.runAll">Run All SQL Statements</span>
+        <kbd>Shift+Alt+F</kbd><span data-i18n="panel.shortcuts.formatSql">Format SQL Query</span>
+        <kbd>Tab / Ctrl+Right</kbd><span data-i18n="panel.shortcuts.acceptInline">Accept AI Inline Completion or Statement Diff / Next Word</span>
+        <kbd>Ctrl+Alt+Right / Cmd+Alt+Right</kbd><span data-i18n="panel.shortcuts.acceptLine">Accept Next Line of AI Inline Suggestion</span>
+        <kbd>Alt+\</kbd><span data-i18n="panel.shortcuts.editAi">Trigger AI Statement Edit (Fix &amp; Complete)</span>
+        <kbd>Ctrl+C / Ctrl+V</kbd><span data-i18n="panel.shortcuts.copyPaste">Copy selected cells / Paste into cells or new rows</span>
+        <kbd>Ctrl+Shift+V</kbd><span data-i18n="panel.shortcuts.pasteNewRows">Paste Clipboard as New Staged Row(s)</span>
+        <kbd>Ctrl+F</kbd><span data-i18n="panel.shortcuts.findData">Find &amp; Highlight in Data Page</span>
+        <kbd>Ctrl+S</kbd><span data-i18n="panel.shortcuts.submitChanges">Submit Staged Data / Schema Edits</span>
+        <kbd>Ctrl+Scroll</kbd><span data-i18n="panel.shortcuts.panGrid">Pan Data Grid Horizontally</span>
+        <kbd>Escape</kbd><span data-i18n="panel.shortcuts.closeEscape">Close Active Modal / Cancel Inline Edit</span>
       </div>
     </div>
   </div>

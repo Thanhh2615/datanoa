@@ -3854,7 +3854,10 @@ function orderSectionsWithExplicitDependencies(
 function extractCyclicPgForeignKeys(
   section: SchemaDdlSection
 ): { cleanedDdl: string; deferredAlters: string[] } {
-  const match = /^\s*CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([^\s(]+)/i.exec(section.ddl)
+  const match =
+    /^\s*CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?((?:"(?:""|[^"])*"|[^\s.(]+)(?:\.(?:"(?:""|[^"])*"|[^\s.(]+))?)/i.exec(
+      section.ddl
+    )
   if (!match || !match[1]) {
     return { cleanedDdl: section.ddl, deferredAlters: [] }
   }

@@ -2,6 +2,7 @@
 // Floating column visibility, ordering, pinning, wrap & conditional highlighting popover
 
 import type { ConditionalHighlightOperator, ConditionalHighlightRule, ConditionalHighlightTone } from '../protocol.js'
+import { t } from '../shared-i18n.js'
 import {
   CONDITIONAL_HIGHLIGHT_OPERATORS,
   HIGHLIGHT_TONES,
@@ -9,10 +10,26 @@ import {
 } from '../shared-table-display.js'
 import type { VirtualDataGrid } from './grid.js'
 
+function getHighlightToneLabel(tone: ConditionalHighlightTone): string {
+  switch (tone) {
+    case 'info':
+      return t('studio.columnsPopover.toneInfo')
+    case 'ok':
+      return t('studio.columnsPopover.toneOk')
+    case 'warn':
+      return t('studio.columnsPopover.toneWarn')
+    case 'danger':
+      return t('studio.columnsPopover.toneDanger')
+    case 'accent':
+      return t('studio.columnsPopover.toneAccent')
+  }
+}
+
 export interface MountedColumnsPopover {
   popoverEl: HTMLDivElement
   outsideCleanup: (() => void) | null
   syncState?: () => void
+  applyLocale?: () => void
 }
 
 export function mountStudioColumnsPopover(
@@ -29,13 +46,13 @@ export function mountStudioColumnsPopover(
   const searchInp = document.createElement('input')
   searchInp.type = 'search'
   searchInp.className = 'datanoa-search-input'
-  searchInp.placeholder = 'Filter columns...'
+  searchInp.placeholder = t('studio.columnsPopover.filterPlaceholder')
   searchInp.style.flex = '1'
 
   const showAllBtn = document.createElement('button')
   showAllBtn.type = 'button'
   showAllBtn.className = 'datanoa-btn datanoa-btn-sm'
-  showAllBtn.textContent = 'Show All'
+  showAllBtn.textContent = t('studio.columnsPopover.showAll')
 
   head.appendChild(searchInp)
   head.appendChild(showAllBtn)
@@ -75,7 +92,7 @@ export function mountStudioColumnsPopover(
       }
       const isPinned = pinnedSet.has(colName)
       view.pinBtn.classList.toggle('active', isPinned)
-      const nextPinText = isPinned ? 'Unpin' : 'Pin'
+      const nextPinText = isPinned ? t('studio.columnsPopover.unpin') : t('studio.columnsPopover.pin')
       if (view.pinBtn.textContent !== nextPinText) {
         view.pinBtn.textContent = nextPinText
       }
@@ -103,7 +120,10 @@ export function mountStudioColumnsPopover(
       const empty = document.createElement('div')
       empty.className = 'datanoa-cell-null'
       empty.style.padding = '8px'
-      empty.textContent = cfg.allColumns.length === 0 ? 'No columns loaded' : 'No matching columns'
+      empty.textContent =
+        cfg.allColumns.length === 0
+          ? t('studio.columnsPopover.empty')
+          : t('studio.columnsPopover.noMatches')
       listEl.appendChild(empty)
       return
     }
@@ -114,7 +134,7 @@ export function mountStudioColumnsPopover(
       row.tabIndex = 0
       row.draggable = true
       row.dataset.colName = colName
-      row.title = 'Drag to reorder or press Alt+ArrowUp / Alt+ArrowDown'
+      row.title = t('studio.columnsPopover.dragTitle')
 
       row.addEventListener('keydown', (e) => {
         if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return
@@ -130,6 +150,12 @@ export function mountStudioColumnsPopover(
       row.addEventListener('dragstart', (e) => {
         draggedColName = colName
         e.dataTransfer?.setData('text/plain', colName)
+      })
+      row.addEventListener('dragend', () => {
+        draggedColName = null
+        listEl
+          .querySelectorAll('.datanoa-cols-row-drop-target')
+          .forEach((node) => node.classList.remove('datanoa-cols-row-drop-target'))
       })
       row.addEventListener('dragover', (e) => {
         if (draggedColName && draggedColName !== colName) {
@@ -185,7 +211,7 @@ export function mountStudioColumnsPopover(
       pinBtn.type = 'button'
       const isPinned = pinnedSet.has(colName)
       pinBtn.className = `datanoa-btn datanoa-btn-sm${isPinned ? ' active' : ''}`
-      pinBtn.textContent = isPinned ? 'Unpin' : 'Pin'
+      pinBtn.textContent = isPinned ? t('studio.columnsPopover.unpin') : t('studio.columnsPopover.pin')
       pinBtn.addEventListener('click', () => {
         dataGrid.togglePinColumn(colName)
         renderList()
@@ -216,13 +242,15 @@ export function mountStudioColumnsPopover(
   wrapCb.dataset.colsWrapToggle = 'true'
   wrapCb.checked = wrapCfg.wrapCells
   const wrapText = document.createElement('span')
-  wrapText.textContent = 'Wrap cells'
+  wrapText.textContent = t('studio.columnsPopover.wrapCells')
   wrapLabel.appendChild(wrapCb)
   wrapLabel.appendChild(wrapText)
 
   const maxLinesLabel = document.createElement('label')
   maxLinesLabel.className = 'datanoa-cols-wrap-lines'
-  maxLinesLabel.textContent = 'Max lines'
+  const maxLinesText = document.createElement('span')
+  maxLinesText.textContent = t('studio.columnsPopover.maxLines')
+  maxLinesLabel.appendChild(maxLinesText)
   const maxLinesInp = document.createElement('input')
   maxLinesInp.type = 'number'
   maxLinesInp.min = '1'
@@ -249,12 +277,12 @@ export function mountStudioColumnsPopover(
   const hlHeader = document.createElement('div')
   hlHeader.className = 'datanoa-cols-hl-head'
   const hlTitle = document.createElement('span')
-  hlTitle.textContent = 'Conditional Highlighting'
+  hlTitle.textContent = t('studio.columnsPopover.conditionalHighlighting')
   const hlAddBtn = document.createElement('button')
   hlAddBtn.type = 'button'
   hlAddBtn.className = 'datanoa-btn datanoa-btn-sm'
   hlAddBtn.dataset.colsHlAdd = 'true'
-  hlAddBtn.textContent = '+ Rule'
+  hlAddBtn.textContent = t('studio.columnsPopover.addRule')
   hlHeader.appendChild(hlTitle)
   hlHeader.appendChild(hlAddBtn)
 
@@ -286,7 +314,7 @@ export function mountStudioColumnsPopover(
       for (const op of CONDITIONAL_HIGHLIGHT_OPERATORS) {
         const opt = document.createElement('option')
         opt.value = op
-        opt.textContent = op
+        opt.textContent = op // i18n-ignore: symbolic filter operator token
         if (op === rule.operator) opt.selected = true
         opSel.appendChild(opt)
       }
@@ -294,16 +322,19 @@ export function mountStudioColumnsPopover(
       const valInp = document.createElement('input')
       valInp.type = 'text'
       valInp.className = 'datanoa-input datanoa-cols-hl-val'
-      valInp.placeholder = 'Value'
+      valInp.placeholder = t('studio.columnsPopover.valuePlaceholder')
       valInp.value = rule.value ?? ''
 
       const targetSel = document.createElement('select')
       targetSel.className = 'datanoa-select datanoa-cols-hl-target'
-      for (const t of ['cell', 'row'] as const) {
+      for (const target of ['cell', 'row'] as const) {
         const opt = document.createElement('option')
-        opt.value = t
-        opt.textContent = t
-        if (t === rule.target) opt.selected = true
+        opt.value = target
+        opt.textContent =
+          target === 'row'
+            ? t('studio.columnsPopover.targetRow')
+            : t('studio.columnsPopover.targetCell')
+        if (target === rule.target) opt.selected = true
         targetSel.appendChild(opt)
       }
 
@@ -312,7 +343,7 @@ export function mountStudioColumnsPopover(
       for (const tone of HIGHLIGHT_TONES) {
         const opt = document.createElement('option')
         opt.value = tone
-        opt.textContent = tone
+        opt.textContent = getHighlightToneLabel(tone)
         if (tone === rule.tone) opt.selected = true
         toneSel.appendChild(opt)
       }
@@ -321,7 +352,7 @@ export function mountStudioColumnsPopover(
       delBtn.type = 'button'
       delBtn.className = 'datanoa-btn datanoa-btn-sm'
       delBtn.textContent = '×'
-      delBtn.title = 'Delete rule'
+      delBtn.title = t('studio.columnsPopover.deleteRuleTitle')
 
       const commitRuleEdit = (): void => {
         const nextRules = (dataGrid.getHighlightRules?.() ?? []).map((r, rIdx): ConditionalHighlightRule => {
@@ -445,6 +476,17 @@ export function mountStudioColumnsPopover(
     }
   }
 
+  const applyLocale = (): void => {
+    searchInp.placeholder = t('studio.columnsPopover.filterPlaceholder')
+    showAllBtn.textContent = t('studio.columnsPopover.showAll')
+    wrapText.textContent = t('studio.columnsPopover.wrapCells')
+    maxLinesText.textContent = t('studio.columnsPopover.maxLines')
+    hlTitle.textContent = t('studio.columnsPopover.conditionalHighlighting')
+    hlAddBtn.textContent = t('studio.columnsPopover.addRule')
+    renderList(true)
+    renderHighlightRules()
+  }
+
   searchInp.focus?.()
-  return { popoverEl: pop, outsideCleanup, syncState }
+  return { popoverEl: pop, outsideCleanup, syncState, applyLocale }
 }

@@ -523,24 +523,49 @@ const KNOWN_DB_ENV_KEYS = new Set([
   'MONGO_URL',
   'MONGODB_URI',
   'MONGO_URI',
+  'DUCKDB_URL',
+  'DUCKDB_PATH',
+  'SNOWFLAKE_URL',
+  'BIGQUERY_URL',
+  'CASSANDRA_URL',
+  'ELASTICSEARCH_URL',
+  'ELASTICSEARCH_NODE',
+  'ELASTIC_URL',
+  'OPENSEARCH_URL',
+  'NEO4J_URL',
+  'NEO4J_URI',
 ])
 
 const EXPLICIT_DB_SCHEMES = new Set([
   'postgres',
   'postgresql',
+  'pg',
   'mysql',
+  'mysql2',
   'mariadb',
   'cockroachdb',
   'cockroach',
   'redis',
   'rediss',
+  'valkey',
+  'valkeys',
   'clickhouse',
   'clickhouses',
+  'clickhouse+http',
+  'clickhouse+https',
   'libsql',
+  'libsql+http',
+  'libsql+https',
+  'libsql+ws',
+  'libsql+wss',
+  'ws',
+  'wss',
   'd1',
   'd1+http',
   'd1+https',
   'sqlite',
+  'sqlite3',
+  'duckdb',
   'file',
   'mssql',
   'sqlserver',
@@ -548,7 +573,44 @@ const EXPLICIT_DB_SCHEMES = new Set([
   'oracledb',
   'mongodb',
   'mongodb+srv',
+  'elasticsearch',
+  'elasticsearch+http',
+  'elasticsearch+https',
+  'es',
+  'es+http',
+  'es+https',
+  'opensearch',
+  'opensearch+http',
+  'opensearch+https',
+  'snowflake',
+  'bigquery',
+  'cassandra',
+  'cassandras',
+  'scylla',
+  'cql',
+  'neo4j',
+  'neo4j+s',
+  'neo4j+ssc',
+  'bolt',
+  'bolt+s',
+  'bolt+ssc',
+  'jdbc',
 ])
+
+function inferPreferredDriverFromEnvKey(envKey: string): string | undefined {
+  if (/(?:elasticsearch|elastic|opensearch)/i.test(envKey)) return 'elasticsearch'
+  if (/clickhouse/i.test(envKey)) return 'clickhouse'
+  if (/(?:turso|libsql)/i.test(envKey)) return 'libsql'
+  if (/(?:^|_)d1(?:_|$)|cloudflare_d1/i.test(envKey)) return 'd1'
+  if (/snowflake/i.test(envKey)) return 'snowflake'
+  if (/bigquery|(?:^|_)bq_/i.test(envKey)) return 'bigquery'
+  if (/neo4j/i.test(envKey)) return 'neo4j'
+  if (/cockroach/i.test(envKey)) return 'cockroachdb'
+  if (/mariadb/i.test(envKey)) return 'mariadb'
+  if (/duckdb/i.test(envKey)) return 'duckdb'
+  if (/(?:cassandra|scylla)/i.test(envKey)) return 'cassandra'
+  return undefined
+}
 
 function stripEnvValueQuotes(raw: string): string {
   const trimmed = raw.trim()
@@ -571,13 +633,20 @@ function shouldInspectEnvEntry(envKey: string, uriValue: string): boolean {
     return false
   }
   const scheme = schemeMatch[1].toLowerCase()
-  if (scheme === 'http' || scheme === 'https') {
-    return /clickhouse/i.test(envKey)
-  }
-  if (!EXPLICIT_DB_SCHEMES.has(scheme)) {
+  const isDbKeyName =
+    KNOWN_DB_ENV_KEYS.has(envKey) ||
+    /(?:_URL|_URI|_DSN|_NODE|_ENDPOINT|_HOST|_CONNECTION_STRING)$/i.test(envKey)
+  if (!isDbKeyName) {
     return false
   }
-  return KNOWN_DB_ENV_KEYS.has(envKey) || /(?:_URL|_URI|_DSN|_CONNECTION_STRING)$/i.test(envKey)
+  if (scheme === 'http' || scheme === 'https') {
+    return (
+      Boolean(inferPreferredDriverFromEnvKey(envKey)) ||
+      envKey === 'DATABASE_URL' ||
+      envKey === 'DB_URL'
+    )
+  }
+  return EXPLICIT_DB_SCHEMES.has(scheme)
 }
 
 /**
@@ -643,7 +712,11 @@ export async function detectWorkspaceEnvConnections(
           continue
         }
 
-        const parsed = parseConnectionUri(uriValue)
+        const preferredDriver = inferPreferredDriverFromEnvKey(envKey)
+        const parsed = parseConnectionUri(
+          uriValue,
+          preferredDriver ? { preferredDriver } : undefined
+        )
         if (!parsed.ok || !parsed.profile?.driver) {
           continue
         }

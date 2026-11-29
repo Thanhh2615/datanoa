@@ -374,8 +374,8 @@ export class MysqlSession implements IDatabaseSession {
   private readonly pool: MysqlPoolLike
   private readonly cancelConnOptions?: ConnectionOptions
   private readonly verifyIpIdentity?: string
-  private readonly verifiedIdentityConns = new WeakSet<MysqlConnectionLike>()
-  private readonly readOnlyAppliedConns = new WeakSet<MysqlConnectionLike>()
+  private readonly verifiedIdentityConns = new WeakSet<object>()
+  private readonly readOnlyAppliedConns = new WeakSet<object>()
   private readonly activeQueries = new Map<string, ActiveMysqlQuery>()
   private readonly tableDetailsCache = new TableDetailsCache()
   private isClosed = false
@@ -400,7 +400,8 @@ export class MysqlSession implements IDatabaseSession {
   }
 
   private verifyConnectionIdentityIfNeeded(conn: MysqlConnectionLike): void {
-    if (!this.verifyIpIdentity || this.verifiedIdentityConns.has(conn)) {
+    const connKey: object = conn.connection ?? conn
+    if (!this.verifyIpIdentity || this.verifiedIdentityConns.has(connKey)) {
       return
     }
     const stream = conn.connection?.stream ?? conn.stream
@@ -430,16 +431,17 @@ export class MysqlSession implements IDatabaseSession {
         this.driverType
       )
     }
-    this.verifiedIdentityConns.add(conn)
+    this.verifiedIdentityConns.add(connKey)
   }
 
   private async acquireConnection(): Promise<MysqlConnectionLike> {
     const conn = await this.pool.getConnection()
     this.verifyConnectionIdentityIfNeeded(conn)
-    if (this.profile.readOnly && !this.readOnlyAppliedConns.has(conn)) {
+    const connKey: object = conn.connection ?? conn
+    if (this.profile.readOnly && !this.readOnlyAppliedConns.has(connKey)) {
       try {
         await conn.query('SET SESSION TRANSACTION READ ONLY')
-        this.readOnlyAppliedConns.add(conn)
+        this.readOnlyAppliedConns.add(connKey)
       } catch (err) {
         this.safeReleaseConn(conn, true)
         throw err
@@ -1954,6 +1956,12 @@ export class MysqlDriver implements IDatabaseDriver {
       stream: tunnelStreamFactory,
     } as PoolOptions
 
+    const verifyTarget =
+      (tlsOverride && typeof tlsOverride === 'object' && typeof tlsOverride.servername === 'string'
+        ? tlsOverride.servername.trim()
+        : '') ||
+      (typeof profile.tlsServername === 'string' ? profile.tlsServername.trim() : '') ||
+      effectiveHost
     const verifyIpIdentity =
       (profile.sslMode === 'verify-full' ||
         (profile.sslMode === 'require' &&
@@ -1965,8 +1973,8 @@ export class MysqlDriver implements IDatabaseDriver {
             tlsOverride !== false &&
             tlsOverride.rejectUnauthorized !== false) ||
             (tlsOverride === undefined && defaultUseSsl)))) &&
-      net.isIP(effectiveHost) !== 0
-        ? effectiveHost
+      net.isIP(verifyTarget) !== 0
+        ? verifyTarget
         : undefined
     const { mysqlPromise } = await loadMysqlVendor()
     const pool = mysqlPromise.createPool(options) as unknown as MysqlPoolLike

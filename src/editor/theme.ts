@@ -2137,7 +2137,6 @@ export const EDITOR_BASE_STYLE = `
     font-size: 11.5px;
     font-weight: 500;
     line-height: 1;
-    text-transform: capitalize;
     cursor: pointer;
     transition: background 140ms ease, border-color 140ms ease;
   }
@@ -2187,7 +2186,6 @@ export const EDITOR_BASE_STYLE = `
     align-items: center;
     gap: 4px;
     line-height: 1;
-    text-transform: capitalize;
     cursor: pointer;
     user-select: none;
     transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
@@ -2453,7 +2451,10 @@ export const EDITOR_BASE_STYLE = `
 
   .datanoa-status-metrics {
     margin-left: auto;
-    flex-shrink: 0;
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
   }
 
@@ -2503,6 +2504,27 @@ export const EDITOR_BASE_STYLE = `
 
   .datanoa-status-actions .datanoa-status-ai-btn.tone-neutral {
     color: var(--muted);
+  }
+
+  .datanoa-status-actions .datanoa-lang-btn {
+    height: 20px;
+    padding: 0 7px;
+    gap: 4px;
+    border-radius: 6px;
+    background: var(--bg);
+    border-color: var(--border);
+    color: var(--muted);
+    font-family: var(--mono-font);
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+  }
+
+  .datanoa-status-actions .datanoa-lang-btn:hover:not(:disabled),
+  .datanoa-status-actions .datanoa-lang-btn[aria-expanded='true'] {
+    background: var(--btn-hover-bg);
+    border-color: var(--btn-hover-border);
+    color: var(--text);
   }
 
   .datanoa-shortcut-hint {

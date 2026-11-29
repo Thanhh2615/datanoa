@@ -1248,6 +1248,8 @@ export function validateHighlightRegex(pattern, flags = '') {
     activeQs: [],
     branchSet: createCharSet(0),
     unionSet: createCharSet(0),
+    branchMinLen: 0,
+    groupMinLen: null,
     lastAtom: null,
   })
 
@@ -1256,6 +1258,7 @@ export function validateHighlightRegex(pattern, flags = '') {
     if (!atom) return
     frame.lastAtom = null
     if (!atom.charSet) return
+    frame.branchMinLen += atom.minCount
     mergeCharSetsInto(frame.branchSet, atom.charSet)
     if (atom.minCount >= 1) {
       frame.activeQs = frame.activeQs.filter((q) => charSetsOverlap(q.charSet, atom.charSet))
@@ -1350,6 +1353,10 @@ export function validateHighlightRegex(pattern, flags = '') {
         return { valid: false, reason: 'unbalanced_parens' }
       }
       commitPendingAtom(frame)
+      frame.groupMinLen =
+        frame.groupMinLen === null
+          ? frame.branchMinLen
+          : Math.min(frame.groupMinLen, frame.branchMinLen)
       mergeCharSetsInto(frame.unionSet, frame.branchSet)
       const closed = stack.pop()
       const parent = stack[stack.length - 1]
@@ -1379,7 +1386,7 @@ export function validateHighlightRegex(pattern, flags = '') {
         return { valid: false, reason: 'nested_quantifier_redos' }
       }
 
-      if (closed.hasQuantifier && !qFound) {
+      if (closed.hasQuantifier) {
         for (const activeQ of parent.activeQs) {
           if (charSetsOverlap(activeQ.charSet, closed.unionSet)) {
             return { valid: false, reason: 'overlapping_quantifier_redos' }
@@ -1389,8 +1396,8 @@ export function validateHighlightRegex(pattern, flags = '') {
 
       parent.lastAtom = {
         charSet: closed.unionSet,
-        minCount: 1,
-        isVariableQuantified: closed.hasQuantifier && !qFound,
+        minCount: (closed.groupMinLen ?? 0) > 0 ? 1 : 0,
+        isVariableQuantified: closed.hasQuantifier,
       }
       prevAtomQuantified = false
       prevAtomWasQuantifier = false
@@ -1400,6 +1407,11 @@ export function validateHighlightRegex(pattern, flags = '') {
 
     if (ch === '|') {
       commitPendingAtom(frame)
+      frame.groupMinLen =
+        frame.groupMinLen === null
+          ? frame.branchMinLen
+          : Math.min(frame.groupMinLen, frame.branchMinLen)
+      frame.branchMinLen = 0
       mergeCharSetsInto(frame.unionSet, frame.branchSet)
       frame.branchSet = createCharSet(0)
       frame.activeQs = []
@@ -1439,7 +1451,7 @@ export function validateHighlightRegex(pattern, flags = '') {
         if (prevAtomQuantified || !justClosedQuantifiable) {
           return { valid: false, reason: 'chained_quantifier' }
         }
-        if (isVariable && frame.lastAtom?.charSet) {
+        if ((isVariable || frame.lastAtom?.isVariableQuantified) && frame.lastAtom?.charSet) {
           for (const activeQ of frame.activeQs) {
             if (charSetsOverlap(activeQ.charSet, frame.lastAtom.charSet)) {
               return { valid: false, reason: 'overlapping_quantifier_redos' }
@@ -1448,7 +1460,7 @@ export function validateHighlightRegex(pattern, flags = '') {
           frame.lastAtom.isVariableQuantified = true
         }
         if (frame.lastAtom) {
-          frame.lastAtom.minCount = minCount
+          frame.lastAtom.minCount = Math.min(minCount, frame.lastAtom.minCount)
         }
         if (repeatable || isVariable) {
           frame.hasQuantifier = true
@@ -1627,7 +1639,13 @@ function evaluateRuleWithCompiledCache(rule, rawValue, regexCache) {
       let compiled = regexCache?.get(cacheKey)
       if (!compiled) {
         compiled = validateHighlightRegex(rule.value, flags)
-        regexCache?.set(cacheKey, compiled)
+        if (regexCache) {
+          if (regexCache.size >= 256) {
+            const oldestKey = regexCache.keys().next().value
+            if (oldestKey !== undefined) regexCache.delete(oldestKey)
+          }
+          regexCache.set(cacheKey, compiled)
+        }
       }
       if (!compiled.valid || !compiled.regex) return false
       const subject =

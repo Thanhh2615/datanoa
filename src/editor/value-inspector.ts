@@ -2,6 +2,7 @@
 // Collapsible Cell Value / JSON Inspector Drawer controller for Datanoa Studio.
 
 import { formatJsonPreservingNumbers } from '../shared-grid-paste.js'
+import { t, tp } from '../shared-i18n.js'
 import { copyTextFallback, setButtonLoading } from './db-icons.js'
 import {
   coerceCellInputValue,
@@ -48,6 +49,10 @@ export class ValueInspectorController {
   private textEl: HTMLTextAreaElement | null = null
   private applyBtn: HTMLButtonElement | null = null
   private nullBtn: HTMLButtonElement | null = null
+  private prettyBtn: HTMLButtonElement | null = null
+  private minifyBtn: HTMLButtonElement | null = null
+  private copyBtn: HTMLButtonElement | null = null
+  private closeBtn: HTMLButtonElement | null = null
   private selectedCell: SelectedCellInfo | null = null
   private openState = false
   private savingCell = false
@@ -229,9 +234,9 @@ export class ValueInspectorController {
     resizer.className = 'datanoa-value-inspector-resizer'
     resizer.setAttribute('role', 'separator')
     resizer.setAttribute('aria-orientation', 'horizontal')
-    resizer.setAttribute('aria-label', 'Resize Value Inspector')
+    resizer.setAttribute('aria-label', t('studio.valueInspector.resizerAria'))
     resizer.tabIndex = 0
-    resizer.title = 'Drag up or down to resize · Double-click to reset'
+    resizer.title = t('studio.valueInspector.resizerTitle')
     this.resizerEl = resizer
     this.addListener(resizer, 'mousedown', (e) => this.startResizeDrag(e))
     this.addListener(resizer, 'dblclick', () => {
@@ -260,10 +265,10 @@ export class ValueInspectorController {
     valTitleWrap.style.gap = '6px'
 
     this.titleEl = document.createElement('span')
-    this.titleEl.textContent = 'Value Inspector'
+    this.titleEl.textContent = t('studio.valueInspector.title')
     this.nullBadgeEl = document.createElement('span')
     this.nullBadgeEl.className = 'datanoa-null-badge'
-    this.nullBadgeEl.textContent = 'NULL'
+    this.nullBadgeEl.textContent = 'NULL' // i18n-ignore: SQL NULL literal badge
     this.nullBadgeEl.style.display = 'none'
     valTitleWrap.appendChild(this.titleEl)
     valTitleWrap.appendChild(this.nullBadgeEl)
@@ -274,7 +279,8 @@ export class ValueInspectorController {
     const valPrettyBtn = document.createElement('button')
     valPrettyBtn.type = 'button'
     valPrettyBtn.className = 'datanoa-btn datanoa-btn-sm'
-    valPrettyBtn.textContent = 'Format JSON'
+    valPrettyBtn.textContent = t('studio.valueInspector.formatJson')
+    this.prettyBtn = valPrettyBtn
     this.addListener(valPrettyBtn, 'click', () => {
       if (!this.textEl) return
       try {
@@ -283,14 +289,15 @@ export class ValueInspectorController {
         this.syncActionButtons()
         this.updateMeta(false)
       } catch {
-        this.host.updateStatus('Value is not valid JSON')
+        this.host.updateStatus(t('studio.valueInspector.notValidJson'))
       }
     })
 
     const valMinifyBtn = document.createElement('button')
     valMinifyBtn.type = 'button'
     valMinifyBtn.className = 'datanoa-btn datanoa-btn-sm'
-    valMinifyBtn.textContent = 'Minify JSON'
+    valMinifyBtn.textContent = t('studio.valueInspector.minifyJson')
+    this.minifyBtn = valMinifyBtn
     this.addListener(valMinifyBtn, 'click', () => {
       if (!this.textEl) return
       try {
@@ -299,14 +306,14 @@ export class ValueInspectorController {
         this.syncActionButtons()
         this.updateMeta(false)
       } catch {
-        this.host.updateStatus('Value is not valid JSON')
+        this.host.updateStatus(t('studio.valueInspector.notValidJson'))
       }
     })
 
     this.nullBtn = document.createElement('button')
     this.nullBtn.type = 'button'
     this.nullBtn.className = 'datanoa-btn datanoa-btn-sm'
-    this.nullBtn.textContent = 'Set NULL'
+    this.nullBtn.textContent = t('studio.valueInspector.setNull')
     this.addListener(this.nullBtn, 'click', () => {
       void this.applyValue(true)
     })
@@ -314,8 +321,8 @@ export class ValueInspectorController {
     this.applyBtn = document.createElement('button')
     this.applyBtn.type = 'button'
     this.applyBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-btn-primary'
-    this.applyBtn.textContent = 'Apply'
-    this.applyBtn.title = 'Apply edit (Ctrl+Enter)'
+    this.applyBtn.textContent = t('common.apply')
+    this.applyBtn.title = t('studio.valueInspector.applyTitle')
     this.addListener(this.applyBtn, 'click', () => {
       void this.applyValue(false)
     })
@@ -323,17 +330,22 @@ export class ValueInspectorController {
     const valCopyBtn = document.createElement('button')
     valCopyBtn.type = 'button'
     valCopyBtn.className = 'datanoa-btn datanoa-btn-sm'
-    valCopyBtn.textContent = 'Copy'
+    valCopyBtn.textContent = t('common.copy')
+    this.copyBtn = valCopyBtn
     this.addListener(valCopyBtn, 'click', () => {
       if (!this.textEl) return
-      copyTextFallback(this.textEl.value, valCopyBtn)
-      this.host.updateStatus('Copied cell value to clipboard')
+      void copyTextFallback(this.textEl.value, valCopyBtn).then((copied) => {
+        if (copied) {
+          this.host.updateStatus(t('studio.valueInspector.copiedToast'))
+        }
+      })
     })
 
     const valCloseBtn = document.createElement('button')
     valCloseBtn.type = 'button'
     valCloseBtn.className = 'datanoa-btn datanoa-btn-sm'
-    valCloseBtn.textContent = 'Close'
+    valCloseBtn.textContent = t('common.close')
+    this.closeBtn = valCloseBtn
     this.addListener(valCloseBtn, 'click', () => {
       this.close()
     })
@@ -467,22 +479,56 @@ export class ValueInspectorController {
     let jsonNote = ''
     let statusClass = 'datanoa-json-status'
     if (isNullValue) {
-      jsonNote = 'NULL value (distinct from empty string "")'
+      jsonNote = t('studio.valueInspector.nullStatus')
     } else if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
       try {
         JSON.parse(trimmed)
-        jsonNote = 'Valid JSON'
+        jsonNote = t('studio.valueInspector.validJson')
         statusClass = 'datanoa-json-status valid'
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : 'Invalid JSON'
-        jsonNote = `Invalid JSON: ${msg}`
+        const msg = err instanceof Error ? err.message : t('studio.valueInspector.invalidJson')
+        jsonNote = t('studio.valueInspector.invalidJsonDetail', { message: msg })
         statusClass = 'datanoa-json-status invalid'
       }
     }
     this.statusEl.className = statusClass
     this.statusEl.textContent = jsonNote
-      ? `${chars} chars · ${lines} line${lines === 1 ? '' : 's'} · ${jsonNote}`
-      : `${chars} chars · ${lines} line${lines === 1 ? '' : 's'}`
+      ? tp('studio.valueInspector.metricsWithJson', lines, { chars, jsonNote })
+      : tp('studio.valueInspector.metrics', lines, { chars })
+  }
+
+  public applyLocale(): void {
+    if (this.resizerEl) {
+      this.resizerEl.setAttribute('aria-label', t('studio.valueInspector.resizerAria'))
+      this.resizerEl.title = t('studio.valueInspector.resizerTitle')
+    }
+    if (this.prettyBtn) this.prettyBtn.textContent = t('studio.valueInspector.formatJson')
+    if (this.minifyBtn) this.minifyBtn.textContent = t('studio.valueInspector.minifyJson')
+    if (this.nullBtn) this.nullBtn.textContent = t('studio.valueInspector.setNull')
+    if (this.applyBtn) {
+      this.applyBtn.textContent = t('common.apply')
+      this.applyBtn.title = t('studio.valueInspector.applyTitle')
+    }
+    if (this.copyBtn) this.copyBtn.textContent = t('common.copy')
+    if (this.closeBtn) this.closeBtn.textContent = t('common.close')
+    if (this.selectedCell) {
+      const info = this.selectedCell
+      const typeLabel = info.columnType ? ` (${info.columnType})` : ''
+      if (this.titleEl) {
+        this.titleEl.textContent = t('studio.valueInspector.headerTitle', {
+          column: info.columnName,
+          typeLabel,
+          rowNum: info.rowIndex + 1,
+        })
+      }
+      const isNullVal = info.value === null || info.value === undefined
+      if (this.textEl && !this.userModified && isNullVal) {
+        this.textEl.placeholder = t('studio.valueInspector.nullPlaceholder')
+      }
+      this.updateMeta(isNullVal && !this.userModified)
+    } else if (this.titleEl) {
+      this.titleEl.textContent = t('studio.valueInspector.title')
+    }
   }
 
   private render(info: SelectedCellInfo): void {
@@ -490,7 +536,11 @@ export class ValueInspectorController {
     this.rootEl.style.display = 'flex'
     this.applyHeight(this.heightPx, false)
     const typeLabel = info.columnType ? ` (${info.columnType})` : ''
-    this.titleEl.textContent = `Value Inspector · ${info.columnName}${typeLabel} · Row ${info.rowIndex + 1}`
+    this.titleEl.textContent = t('studio.valueInspector.headerTitle', {
+      column: info.columnName,
+      typeLabel,
+      rowNum: info.rowIndex + 1,
+    })
 
     const isNullVal = info.value === null || info.value === undefined
     let formattedText = ''
@@ -523,7 +573,7 @@ export class ValueInspectorController {
     this.textEl.value = formattedText
     this.initialDisplayText = formattedText
     this.userModified = false
-    this.textEl.placeholder = isNullVal ? 'NULL (type to set text value)' : ''
+    this.textEl.placeholder = isNullVal ? t('studio.valueInspector.nullPlaceholder') : ''
     this.textEl.readOnly = !info.isEditable
     this.syncActionButtons()
     this.updateMeta(isNullVal)
@@ -539,13 +589,24 @@ export class ValueInspectorController {
 
     const nextValue: unknown = setNull
       ? null
-      : coerceCellInputValue(this.textEl.value, info.value, info.columnType)
+      : coerceCellInputValue(
+          this.textEl.value,
+          info.value,
+          info.columnType,
+          info.isNullable !== false
+        )
+    if (nextValue === null && info.isNullable === false) {
+      this.host.updateStatus(t('studio.grid.colNotNull', { column: info.columnName }))
+      return
+    }
 
     if (grid.isBatchMode() || grid.getStagedCount() > 0 || info.isInserted) {
-      grid.stageCellEdit(info.rowIndex, info.colIndex, nextValue)
+      if (!grid.stageCellEdit(info.rowIndex, info.colIndex, nextValue)) {
+        return
+      }
       if (setNull) {
         this.textEl.value = ''
-        this.textEl.placeholder = 'NULL (type to set text value)'
+        this.textEl.placeholder = t('studio.valueInspector.nullPlaceholder')
       }
       this.selectedCell = { ...info, value: nextValue }
       this.initialDisplayText = setNull ? '' : this.textEl.value
@@ -553,7 +614,9 @@ export class ValueInspectorController {
       this.syncActionButtons()
       this.updateMeta(setNull)
       this.host.updateStatus(
-        setNull ? `Staged NULL for ${info.columnName}` : `Staged edit for ${info.columnName}`
+        setNull
+          ? t('studio.valueInspector.stagedNull', { column: info.columnName })
+          : t('studio.valueInspector.stagedEdit', { column: info.columnName })
       )
       return
     }
@@ -568,7 +631,21 @@ export class ValueInspectorController {
     const rowRecord = !Array.isArray(row) && typeof row === 'object' ? (row as Record<string, unknown>) : null
     model.primaryKey.forEach((pk) => {
       const pkIdx = model.headers.indexOf(pk)
-      primaryKeys[pk] = Array.isArray(row) ? row[pkIdx] : rowRecord ? rowRecord[pk] : undefined
+      const val = Array.isArray(row)
+        ? row[pkIdx]
+        : rowRecord && Object.prototype.hasOwnProperty.call(rowRecord, pk)
+          ? rowRecord[pk]
+          : undefined
+      if (pk === '__proto__') {
+        Object.defineProperty(primaryKeys, pk, {
+          value: val,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        })
+      } else {
+        primaryKeys[pk] = val
+      }
     })
 
     const mySaveSeq = ++this.saveSeq
@@ -577,7 +654,7 @@ export class ValueInspectorController {
     const triggerBtn = setNull ? this.nullBtn : this.applyBtn
     if (this.applyBtn) this.applyBtn.disabled = true
     if (this.nullBtn) this.nullBtn.disabled = true
-    setButtonLoading(triggerBtn, true, 'Saving...')
+    setButtonLoading(triggerBtn, true, t('studio.valueInspector.saving'))
 
     try {
       const res = await this.host.updateCell({
@@ -590,7 +667,7 @@ export class ValueInspectorController {
       if (res.ok && mySaveSeq === this.saveSeq && this.selectedCell === info && this.textEl) {
         if (setNull) {
           this.textEl.value = ''
-          this.textEl.placeholder = 'NULL (type to set text value)'
+          this.textEl.placeholder = t('studio.valueInspector.nullPlaceholder')
         }
         this.selectedCell = { ...info, value: nextValue }
         this.initialDisplayText = submittedText
@@ -610,7 +687,7 @@ export class ValueInspectorController {
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err)
-      this.host.updateStatus(`Failed to update ${info.columnName}: ${msg}`)
+      this.host.updateStatus(t('studio.valueInspector.updateFailed', { column: info.columnName, message: msg }))
     } finally {
       this.savingCell = false
       setButtonLoading(triggerBtn, false)

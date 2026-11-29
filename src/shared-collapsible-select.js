@@ -1,7 +1,13 @@
 // src/shared-collapsible-select.js
 // Shared searchable, collapsible-folder custom dropdown controller for Studio and Side Panel.
 
+import { t } from './shared-i18n.js'
+
 const VALID_BADGE_TONES = new Set(['neutral', 'dev', 'staging', 'prod', 'info', 'warn'])
+
+function resolveAdapterTitle(titleOrFn) {
+  return typeof titleOrFn === 'function' ? titleOrFn() : titleOrFn
+}
 
 function parseOptionBadges(raw) {
   if (typeof raw !== 'string') return []
@@ -51,9 +57,10 @@ function parseOptionElements(optionList) {
 function extractSelectModel(selectEl) {
   const topItems = []
   const groups = []
+  const defaultFolder = t('shared.select.defaultFolder')
   for (const child of Array.from(selectEl.children || [])) {
     if (child.tagName === 'OPTGROUP') {
-      const folderName = (child.getAttribute('label') || 'Folder').trim() || 'Folder'
+      const folderName = (child.getAttribute('label') || defaultFolder).trim() || defaultFolder
       const hasFolderKey = typeof child.dataset?.folderKey === 'string'
       const folderKey = hasFolderKey ? child.dataset.folderKey.trim() : folderName
       const folderOrderKey =
@@ -247,8 +254,12 @@ export function createCollapsibleSelectController(adapter) {
     const badgeCls = c.badge || 'cs-badge'
     const dragHandleCls = c.dragHandle || 'custom-select-drag-handle'
     const dragSpacerCls = c.dragSpacer || 'custom-select-drag-spacer'
-    const tooltipPrefix = currentOptions.tooltipPrefix || selectEl.getAttribute?.('aria-label') || 'Select'
-    const searchPlaceholder = currentOptions.searchPlaceholder || 'Search...'
+    const tooltipPrefix =
+      currentOptions.tooltipPrefix ||
+      selectEl.getAttribute?.('aria-label') ||
+      t('shared.select.defaultPrefix')
+    const searchPlaceholder =
+      currentOptions.searchPlaceholder || t('shared.select.searchPlaceholder')
     const collapsedFolders = currentOptions.collapsedFolders || new Set()
     const defaultCollapseNonActive = Boolean(currentOptions.defaultCollapseNonActiveFolders)
     const onFolderToggle = typeof currentOptions.onFolderToggle === 'function' ? currentOptions.onFolderToggle : null
@@ -301,8 +312,13 @@ export function createCollapsibleSelectController(adapter) {
       const selectedOpt = getSelectedOption()
       const rawText = (selectedOpt?.textContent || '').trim()
       const displayText = (selectedOpt?.dataset?.displayName || '').trim() || rawText
-      labelSpan.textContent = displayText || 'Select...'
-      const fullDetail = (selectedOpt?.dataset?.fullTitle || rawText || displayText || 'None').trim()
+      labelSpan.textContent = displayText || t('shared.select.selectPlaceholder')
+      const fullDetail = (
+        selectedOpt?.dataset?.fullTitle ||
+        rawText ||
+        displayText ||
+        t('common.none')
+      ).trim()
       const activePrefix = currentOptions.tooltipPrefix || tooltipPrefix
       const fullTip = `${activePrefix}: ${fullDetail}`
       triggerBtn.title = fullTip
@@ -384,12 +400,13 @@ export function createCollapsibleSelectController(adapter) {
       const headerRow = document.createElement('div')
       headerRow.className = c.head
 
-      const activePlaceholder = currentOptions.searchPlaceholder || searchPlaceholder
+      const activePlaceholder =
+        currentOptions.searchPlaceholder || t('shared.select.searchPlaceholder')
       const activeSearchAriaLabel =
         currentOptions.searchAriaLabel ||
         selectEl.dataset?.searchAriaLabel ||
         activePlaceholder ||
-        'Search options'
+        t('shared.select.searchAria')
 
       const searchInp = document.createElement('input')
       searchInp.type = 'search'
@@ -409,12 +426,14 @@ export function createCollapsibleSelectController(adapter) {
         cb?.(collapsedFolders)
       }
       const syncGroupButtons = () => {
+        const expandTitle = resolveAdapterTitle(adapter.expandTitle)
+        const collapseTitle = resolveAdapterTitle(adapter.collapseTitle)
         if (model.groups.length > 0 && !expandBtn) {
           expandBtn = document.createElement('button')
           expandBtn.type = 'button'
           expandBtn.className = c.actionBtn
-          expandBtn.title = adapter.expandTitle
-          if (adapter.setActionAriaLabel) expandBtn.setAttribute('aria-label', adapter.expandTitle)
+          expandBtn.title = expandTitle
+          if (adapter.setActionAriaLabel) expandBtn.setAttribute('aria-label', expandTitle)
           adapter.renderExpandIcon(expandBtn)
           expandBtn.addEventListener('click', (e) => {
             e.stopPropagation()
@@ -426,8 +445,8 @@ export function createCollapsibleSelectController(adapter) {
           collapseBtn = document.createElement('button')
           collapseBtn.type = 'button'
           collapseBtn.className = c.actionBtn
-          collapseBtn.title = adapter.collapseTitle
-          if (adapter.setActionAriaLabel) collapseBtn.setAttribute('aria-label', adapter.collapseTitle)
+          collapseBtn.title = collapseTitle
+          if (adapter.setActionAriaLabel) collapseBtn.setAttribute('aria-label', collapseTitle)
           adapter.renderCollapseIcon(collapseBtn)
           collapseBtn.addEventListener('click', (e) => {
             e.stopPropagation()
@@ -436,6 +455,13 @@ export function createCollapsibleSelectController(adapter) {
             renderList()
           })
           headerRow.append(expandBtn, collapseBtn)
+        } else if (model.groups.length > 0 && expandBtn) {
+          expandBtn.title = expandTitle
+          if (adapter.setActionAriaLabel) expandBtn.setAttribute('aria-label', expandTitle)
+          if (collapseBtn) {
+            collapseBtn.title = collapseTitle
+            if (adapter.setActionAriaLabel) collapseBtn.setAttribute('aria-label', collapseTitle)
+          }
         } else if (model.groups.length === 0 && expandBtn) {
           expandBtn.remove()
           collapseBtn?.remove()
@@ -531,7 +557,7 @@ export function createCollapsibleSelectController(adapter) {
           const grip = document.createElement('span')
           grip.className = dragHandleCls
           grip.setAttribute('aria-hidden', 'true')
-          grip.title = 'Drag to reorder within folder'
+          grip.title = t('shared.select.dragReorderItem')
           grip.appendChild(createDragGripSvg())
           btn.appendChild(grip)
         } else if (dragCtx.showSpacer) {
@@ -763,7 +789,9 @@ export function createCollapsibleSelectController(adapter) {
           const grpHead = document.createElement('button')
           grpHead.type = 'button'
           grpHead.className = `${c.folderHead}${isCollapsed ? ' is-collapsed' : ''}`
-          grpHead.title = `${isCollapsed ? 'Expand' : 'Collapse'} folder "${grp.folderName}" (${matchingItems.length})`
+          grpHead.title = isCollapsed
+            ? t('shared.select.expandFolder', { name: grp.folderName, count: matchingItems.length })
+            : t('shared.select.collapseFolder', { name: grp.folderName, count: matchingItems.length })
           if (grpHead.dataset) {
             grpHead.dataset.folderKey = grp.folderKey
             grpHead.dataset.folderOrderKey = grp.folderOrderKey
@@ -779,7 +807,7 @@ export function createCollapsibleSelectController(adapter) {
             const grip = document.createElement('span')
             grip.className = dragHandleCls
             grip.setAttribute('aria-hidden', 'true')
-            grip.title = 'Drag to reorder folder'
+            grip.title = t('shared.select.dragReorderFolder')
             grip.appendChild(createDragGripSvg())
             grpHead.appendChild(grip)
           } else if (canReorderFolders) {
@@ -945,7 +973,9 @@ export function createCollapsibleSelectController(adapter) {
         if (matchCount === 0) {
           const emptyEl = document.createElement('div')
           emptyEl.className = c.empty
-          emptyEl.textContent = q ? `No matches for "${searchQuery}"` : 'No options available'
+          emptyEl.textContent = q
+            ? t('shared.select.noMatches', { query: searchQuery })
+            : t('shared.select.noOptions')
           listBox.appendChild(emptyEl)
         }
       }

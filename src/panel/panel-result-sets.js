@@ -2,6 +2,8 @@
 // Pure helpers for Side Panel SQL multi-result-set state initialization,
 // banner summaries, combined EXPLAIN payloads, and error result formatting.
 
+import { formatNumber, t, tp } from '../shared-i18n.js'
+
 /**
  * Collapses whitespace and truncates SQL for compact status/banner previews.
  */
@@ -92,53 +94,82 @@ export function buildInitialPanelResultStates(
       : Number.isFinite(Number(fallbackMs))
         ? Number(fallbackMs)
         : 0
-    const truncSuffix = rs.truncated ? ' · (truncated)' : ''
+    const truncSuffix = rs.truncated ? t('panel.results.truncSuffix') : ''
     const rowCount = rs.rowCount ?? (rs.rows ? rs.rows.length : 0)
     const affected = rs.affectedRows ?? 0
     const isExplain = mode === 'explain'
 
     let banner
     if (rs.isError) {
-      const errTitle = isExplain ? 'EXPLAIN Error' : 'SQL Execution Error'
+      const errTitle = isExplain
+        ? t('panel.results.explainErrorTitle')
+        : t('panel.results.sqlErrorTitle')
       banner = {
         kind: 'error',
-        text: `${errTitle}: ${rs.errorMessage || 'Query failed'}`,
+        text: `${errTitle}: ${rs.errorMessage || t('panel.results.queryFailed')}`,
         detail: compactSqlPreview(stmtSql),
-        badgeText: isExplain ? 'EXPLAIN Failed' : 'Query Failed',
+        badgeText: isExplain
+          ? t('panel.results.explainFailed')
+          : t('panel.results.queryFailedBadge'),
         badgeClass: 'badge badge-danger',
-        scopeLabel: sets.length > 1 ? `Result ${idx + 1} · Error` : 'Error',
+        scopeLabel:
+          sets.length > 1
+            ? t('panel.results.scopeResultError', { index: formatNumber(idx + 1) })
+            : t('panel.results.scopeError'),
         dismissed: false,
       }
     } else if (isExplain) {
-      const badge = `${rowCount} ${rowCount === 1 ? 'step' : 'steps'} · ${execMs.toFixed(1)} ms${truncSuffix}`
+      const badge = tp('panel.results.explainBadge', rowCount, {
+        count: formatNumber(rowCount),
+        ms: execMs.toFixed(1),
+        trunc: truncSuffix,
+      })
       banner = {
         kind: 'success',
-        text: `EXPLAIN OK · ${badge}`,
+        text: t('panel.results.explainOk', { badge }),
         detail: compactSqlPreview(stmtSql),
         badgeText: badge,
         badgeClass: 'badge badge-ok',
         scopeLabel:
           sets.length > 1
-            ? `Result ${idx + 1} · Plan (${rowCount} step${rowCount === 1 ? '' : 's'})`
-            : `Execution Plan (${rowCount} step${rowCount === 1 ? '' : 's'})`,
+            ? tp('panel.results.explainScopeMulti', rowCount, {
+                index: formatNumber(idx + 1),
+                count: formatNumber(rowCount),
+              })
+            : tp('panel.results.explainScopeSingle', rowCount, {
+                count: formatNumber(rowCount),
+              }),
         dismissed: false,
       }
     } else {
       const summary = rs.isSelect
-        ? `${rowCount} rows · ${execMs.toFixed(1)} ms${truncSuffix}`
-        : `${affected} affected · ${execMs.toFixed(1)} ms`
+        ? t('panel.results.rowsSummary', {
+            count: formatNumber(rowCount),
+            ms: execMs.toFixed(1),
+            trunc: truncSuffix,
+          })
+        : t('panel.results.affectedSummary', {
+            count: formatNumber(affected),
+            ms: execMs.toFixed(1),
+          })
+      const renderedRowsCount = rs.rows?.length || 0
       banner = {
         kind: 'success',
         text: rs.isSelect
-          ? `Query executed successfully · ${summary}`
-          : `Statement executed successfully · ${summary}`,
+          ? t('panel.results.queryOk', { summary })
+          : t('panel.results.stmtOk', { summary }),
         detail: compactSqlPreview(stmtSql),
         badgeText: summary,
         badgeClass: 'badge badge-ok',
         scopeLabel:
           sets.length > 1
-            ? `Result ${idx + 1} (${rs.rows?.length || 0} row${(rs.rows?.length || 0) === 1 ? '' : 's'})`
-            : `Query Result (${rs.rows?.length || 0} row${(rs.rows?.length || 0) === 1 ? '' : 's'})`,
+            ? tp('panel.results.scopeMultiRows', renderedRowsCount, {
+                index: formatNumber(idx + 1),
+                count: formatNumber(renderedRowsCount),
+              })
+            : tp('panel.results.scopeSingleRows', renderedRowsCount, {
+                count: formatNumber(renderedRowsCount),
+              }),
         dismissed: false,
       }
     }

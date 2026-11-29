@@ -29,6 +29,7 @@ export interface StudioBindParamsModalContext extends StudioModalMountContext {
     boundSql: string,
     nextValues: Record<string, BindParamInput>
   ) => void
+  onRememberPreference?: (rememberInRam: boolean) => void
   onCancel?: () => void
 }
 
@@ -54,8 +55,9 @@ export function openStudioBindParamsModal(ctx: StudioBindParamsModalContext): vo
       return ctx.mountModal(modalEl, canClose)
     },
     closeModal: ctx.closeModal,
-    onConfirm: (boundSql, nextValues) => {
+    onConfirm: (boundSql, nextValues, meta) => {
       didSubmit = true
+      ctx.onRememberPreference?.(meta?.rememberInRam !== false)
       ctx.onConfirm(boundSql, nextValues)
     },
     onCancel: ctx.onCancel,

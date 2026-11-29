@@ -177,6 +177,37 @@
         "maximum": 8192
       },
       {
+        "key": "uiLanguage",
+        "title": "UI Language",
+        "description": "Display language for Datanoa Studio and Docked Side Panel. SQL keywords, DDL, and raw database errors stay standard.",
+        "type": "string",
+        "enum": [
+          "auto",
+          "en",
+          "vi",
+          "ja",
+          "zh",
+          "ko",
+          "es",
+          "fr",
+          "de",
+          "pt"
+        ],
+        "enumLabels": [
+          "Auto (follow Orca UI)",
+          "English",
+          "Tiếng Việt (Vietnamese)",
+          "日本語 (Japanese)",
+          "中文 (Chinese)",
+          "한국어 (Korean)",
+          "Español (Spanish)",
+          "Français (French)",
+          "Deutsch (German)",
+          "Português (Portuguese)"
+        ],
+        "default": "auto"
+      },
+      {
         "key": "aiExplainLanguage",
         "title": "EXPLAIN & Fix Response Language",
         "description": "Language used by AI for EXPLAIN execution plan analysis and Fix with AI explanations. SQL and DDL stay in standard SQL.",
@@ -194,7 +225,7 @@
           "pt"
         ],
         "enumLabels": [
-          "Auto (follow Orca UI)",
+          "Auto (follow Datanoa UI)",
           "Tiếng Việt (Vietnamese)",
           "English",
           "日本語 (Japanese)",

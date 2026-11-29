@@ -450,7 +450,8 @@ async function readKnownHostFileSafe(filePath: string): Promise<Buffer | null> {
   }
   const openFlags =
     fs.constants.O_RDONLY |
-    (typeof fs.constants.O_NONBLOCK === 'number' ? fs.constants.O_NONBLOCK : 0)
+    (typeof fs.constants.O_NONBLOCK === 'number' ? fs.constants.O_NONBLOCK : 0) |
+    (typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0)
   let handle: fs.promises.FileHandle | undefined
   try {
     handle = await fs.promises.open(filePath, openFlags)
@@ -688,6 +689,20 @@ export interface UpdateKnownHostsOptions {
 export async function updateKnownHostsAtomically(
   options: UpdateKnownHostsOptions
 ): Promise<string> {
+  if (
+    typeof options.host !== 'string' ||
+    options.host.trim().length === 0 ||
+    /[\s\u0000-\u001f\u007f]/.test(options.host)
+  ) {
+    throw new Error('Invalid SSH host for known_hosts update: must not contain whitespace or control characters.')
+  }
+  if (
+    typeof options.keyType !== 'string' ||
+    options.keyType.trim().length === 0 ||
+    /[\s\u0000-\u001f\u007f]/.test(options.keyType)
+  ) {
+    throw new Error('Invalid SSH key type for known_hosts update: must not contain whitespace or control characters.')
+  }
   const targetPath = options.filePath?.trim() || getPrimaryKnownHostsPath()
   return await knownHostsWriteQueue.run(async () => {
     const existingBuf = await assertSafeKnownHostsTarget(targetPath)

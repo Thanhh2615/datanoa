@@ -3,6 +3,7 @@
 
 import type { DriverInspectResult, DriverRegistryItem, DriverVerifyResult } from '../protocol.js'
 import { getCanonicalByodStarterCode } from '../drivers/common/byod-templates.js'
+import { t } from '../shared-i18n.js'
 import {
   copyTextFallback,
   createByodDriverLogoSvg,
@@ -72,27 +73,31 @@ export interface StudioDriverManagerModalContext {
   ) => Promise<T>
 }
 
-const KIND_LABEL: Readonly<Record<string, string>> = {
-  native: 'Native',
-  'pure-ts-http': 'Pure-TS HTTP',
-  'pure-ts-tcp': 'Pure-TS TCP',
-  bundled: 'Bundled',
-}
-
 function packagingLabel(item: DriverRegistryItem): string {
-  return KIND_LABEL[item.packaging] || item.packaging
+  switch (item.packaging) {
+    case 'native':
+      return t('studio.drivers.transportNative')
+    case 'pure-ts-http':
+      return t('studio.drivers.transportPureHttp')
+    case 'pure-ts-tcp':
+      return t('studio.drivers.transportPureTcp')
+    case 'bundled':
+      return t('studio.drivers.transportBundled')
+    default:
+      return item.packaging
+  }
 }
 
 function statusPill(item: DriverRegistryItem): { text: string; cls: string } {
   switch (item.status) {
     case 'builtin':
-      return { text: 'Built-in', cls: 'is-builtin' }
+      return { text: t('studio.drivers.activeBadge'), cls: 'is-builtin' }
     case 'local-verified':
-      return { text: 'Verified', cls: 'is-verified' }
+      return { text: t('studio.drivers.verifiedBadge'), cls: 'is-verified' }
     case 'local-error':
-      return { text: 'Error', cls: 'is-error' }
+      return { text: t('studio.drivers.errorBadge'), cls: 'is-error' }
     default:
-      return { text: 'Not Configured', cls: 'is-unconfigured' }
+      return { text: t('studio.drivers.notConfigured'), cls: 'is-unconfigured' }
   }
 }
 
@@ -118,11 +123,11 @@ export function openStudioDriverManagerModal(ctx: StudioDriverManagerModalContex
   const head = document.createElement('div')
   head.className = 'datanoa-modal-head'
   const title = document.createElement('span')
-  title.textContent = 'Database Drivers — Built-in & Local BYOD'
+  title.textContent = t('studio.drivers.modalTitle')
   const closeBtn = document.createElement('button')
   closeBtn.type = 'button'
   closeBtn.className = 'datanoa-btn datanoa-btn-sm'
-  closeBtn.textContent = 'Close'
+  closeBtn.textContent = t('common.close')
   head.appendChild(title)
   head.appendChild(closeBtn)
 
@@ -136,11 +141,13 @@ export function openStudioDriverManagerModal(ctx: StudioDriverManagerModalContex
 
   const loading = document.createElement('div')
   loading.className = 'datanoa-driver-mgr-meta'
-  loading.textContent = 'Loading drivers...'
+  loading.textContent = t('studio.drivers.loading')
   loading.style.display = 'none'
   body.appendChild(loading)
 
+  let noticeSeq = 0
   const showNotice = (kind: 'error' | 'success' | 'neutral' | 'warn', text: string): void => {
+    noticeSeq += 1
     notice.className = `datanoa-modal-box is-pinned${kind === 'neutral' ? '' : ` ${kind}`}`
     notice.setAttribute('role', kind === 'error' || kind === 'warn' ? 'alert' : 'status')
     notice.textContent = text
@@ -149,33 +156,32 @@ export function openStudioDriverManagerModal(ctx: StudioDriverManagerModalContex
 
   const builtinLabel = document.createElement('div')
   builtinLabel.className = 'datanoa-conn-section-label'
-  builtinLabel.textContent = 'Built-in Engines'
+  builtinLabel.textContent = t('studio.drivers.builtInHeading')
   const builtinList = document.createElement('div')
   builtinList.className = 'datanoa-driver-mgr-builtin-list'
 
   const byodLabel = document.createElement('div')
   byodLabel.className = 'datanoa-conn-section-label'
-  byodLabel.textContent = 'Local Custom Drivers (BYOD)'
+  byodLabel.textContent = t('studio.drivers.byodHeading')
 
   const byodGuide = document.createElement('details')
   byodGuide.className = 'datanoa-driver-mgr-guide'
   const byodGuideSummary = document.createElement('summary')
   byodGuideSummary.className = 'datanoa-driver-mgr-guide-summary'
-  byodGuideSummary.textContent = 'How to install & load a local BYOD driver (DuckDB, Snowflake, BigQuery, Cassandra, Elasticsearch, Neo4j)'
+  byodGuideSummary.textContent = t('studio.drivers.howToSummary')
   const byodGuideBody = document.createElement('div')
   byodGuideBody.className = 'datanoa-driver-mgr-guide-body'
 
   const guideIntro = document.createElement('p')
   guideIntro.className = 'datanoa-driver-mgr-meta'
-  guideIntro.textContent =
-    'Configure a local driver folder for DuckDB (@duckdb/node-api), Snowflake (snowflake-sdk), BigQuery (@google-cloud/bigquery), Cassandra (cassandra-driver), Elasticsearch (@elastic/elasticsearch), Neo4j (neo4j-driver), or a custom adapter, verify its SHA-256 digest below, then select it in New Database Connection.'
+  guideIntro.textContent = t('studio.drivers.howToDesc')
 
   const guideSteps = document.createElement('ol')
   guideSteps.className = 'datanoa-driver-mgr-guide-steps'
   const stepTexts = [
-    'Create a folder and install the official driver: mkdir datanoa-duckdb && cd datanoa-duckdb && npm init -y && npm pkg set type=module main=index.mjs && npm install --ignore-scripts @duckdb/node-api',
-    'Save index.mjs exporting default { type: "duckdb", createSession, testConnection } (the starter template below includes the IDatabaseSession method contract).',
-    'Paste the folder or index.mjs absolute path into the BYOD slot below, click Inspect SHA-256 to review its digest without executing code, then click Trust & Verify.',
+    t('studio.drivers.howToStep1'),
+    t('studio.drivers.howToStep2'),
+    t('studio.drivers.howToStep3'),
   ]
   for (const text of stepTexts) {
     const li = document.createElement('li')
@@ -186,12 +192,12 @@ export function openStudioDriverManagerModal(ctx: StudioDriverManagerModalContex
   const guideActions = document.createElement('div')
   guideActions.className = 'datanoa-driver-mgr-actions'
   const starterDefs: ReadonlyArray<{ label: string; pkg: string; code: string }> = [
-    { label: 'Copy DuckDB Starter', pkg: '@duckdb/node-api', code: getByodStarterTemplate('duckdb') },
-    { label: 'Copy Snowflake Starter', pkg: 'snowflake-sdk', code: getByodStarterTemplate('snowflake') },
-    { label: 'Copy BigQuery Starter', pkg: '@google-cloud/bigquery', code: getByodStarterTemplate('bigquery') },
-    { label: 'Copy Cassandra Starter', pkg: 'cassandra-driver', code: getByodStarterTemplate('cassandra') },
-    { label: 'Copy Elasticsearch Starter', pkg: '@elastic/elasticsearch', code: getByodStarterTemplate('elasticsearch') },
-    { label: 'Copy Neo4j Starter', pkg: 'neo4j-driver', code: getByodStarterTemplate('neo4j') },
+    { label: t('studio.drivers.copyStarter', { name: 'DuckDB' }), pkg: '@duckdb/node-api', code: getByodStarterTemplate('duckdb') },
+    { label: t('studio.drivers.copyStarter', { name: 'Snowflake' }), pkg: 'snowflake-sdk', code: getByodStarterTemplate('snowflake') },
+    { label: t('studio.drivers.copyStarter', { name: 'BigQuery' }), pkg: '@google-cloud/bigquery', code: getByodStarterTemplate('bigquery') },
+    { label: t('studio.drivers.copyStarter', { name: 'Cassandra' }), pkg: 'cassandra-driver', code: getByodStarterTemplate('cassandra') },
+    { label: t('studio.drivers.copyStarter', { name: 'Elasticsearch' }), pkg: '@elastic/elasticsearch', code: getByodStarterTemplate('elasticsearch') },
+    { label: t('studio.drivers.copyStarter', { name: 'Neo4j' }), pkg: 'neo4j-driver', code: getByodStarterTemplate('neo4j') },
   ]
   for (const def of starterDefs) {
     const btn = document.createElement('button')
@@ -199,11 +205,12 @@ export function openStudioDriverManagerModal(ctx: StudioDriverManagerModalContex
     btn.className = 'datanoa-btn datanoa-btn-sm'
     btn.textContent = def.label
     btn.addEventListener('click', () => {
-      copyTextFallback(def.code, btn)
-      showNotice(
-        'success',
-        `Copied ${def.pkg} BYOD starter adapter (index.mjs) to clipboard. Install "${def.pkg}" in that folder, then click Inspect SHA-256 and Trust & Verify.`
-      )
+      const seq = noticeSeq
+      void copyTextFallback(def.code, btn).then((copied) => {
+        if (copied && noticeSeq === seq) {
+          showNotice('success', t('studio.drivers.copiedStarter', { pkg: def.pkg }))
+        }
+      })
     })
     guideActions.appendChild(btn)
   }
@@ -253,7 +260,7 @@ export function openStudioDriverManagerModal(ctx: StudioDriverManagerModalContex
       name.textContent = item.name
       const meta = document.createElement('div')
       meta.className = 'datanoa-driver-mgr-meta'
-      meta.textContent = `Transport: ${item.transport}`
+      meta.textContent = t('studio.drivers.transportLabel', { transport: item.transport })
       const badges = document.createElement('div')
       badges.className = 'datanoa-driver-mgr-badges'
       const packaging = document.createElement('span')
@@ -263,7 +270,7 @@ export function openStudioDriverManagerModal(ctx: StudioDriverManagerModalContex
       if (item.packaging === 'pure-ts-http') {
         const zero = document.createElement('span')
         zero.className = 'datanoa-badge datanoa-badge-pk'
-        zero.textContent = 'Zero-vendor HTTP'
+        zero.textContent = t('studio.drivers.transportZeroVendor')
         badges.appendChild(zero)
       }
       main.appendChild(name)
@@ -311,7 +318,7 @@ export function openStudioDriverManagerModal(ctx: StudioDriverManagerModalContex
       const input = document.createElement('input')
       input.type = 'text'
       input.className = 'datanoa-conn-input is-mono'
-      input.placeholder = '/path/to/driver/index.mjs or driver folder'
+      input.placeholder = t('studio.drivers.pathPlaceholder')
       const savedDraft = draftPaths.get(item.id)
       input.value =
         savedDraft !== undefined
@@ -319,20 +326,20 @@ export function openStudioDriverManagerModal(ctx: StudioDriverManagerModalContex
           : pendingInspect
             ? pendingInspect.rawPath
             : item.localPath || ''
-      input.setAttribute('aria-label', `Local driver path for ${item.name}`)
+      input.setAttribute('aria-label', t('studio.drivers.pathAria', { name: item.name }))
       row.appendChild(input)
 
       if (item.sha256) {
         const hash = document.createElement('div')
         hash.className = 'datanoa-driver-mgr-hash'
-        hash.textContent = `Trusted SHA-256: ${shortHash(item.sha256)}`
+        hash.textContent = t('studio.drivers.trustedSha', { sha: shortHash(item.sha256) })
         hash.title = item.sha256
         row.appendChild(hash)
       }
       if (item.resolvedEntry) {
         const entry = document.createElement('div')
         entry.className = 'datanoa-driver-mgr-meta'
-        entry.textContent = `Entry: ${item.resolvedEntry}`
+        entry.textContent = t('studio.drivers.entryPrefix', { entry: item.resolvedEntry })
         entry.title = item.resolvedEntry
         row.appendChild(entry)
       }
@@ -340,9 +347,11 @@ export function openStudioDriverManagerModal(ctx: StudioDriverManagerModalContex
       if (pendingInspect) {
         inspectBoxEl = document.createElement('div')
         inspectBoxEl.className = 'datanoa-modal-box'
-        inspectBoxEl.textContent =
-          `Pending fingerprint (not executed yet): ${shortHash(pendingInspect.result.sha256)} ` +
-          `(${pendingInspect.result.resolvedEntry}). ${pendingInspect.result.scopeNote}`
+        inspectBoxEl.textContent = t('studio.drivers.pendingFingerprint', {
+          sha: shortHash(pendingInspect.result.sha256),
+          entry: pendingInspect.result.resolvedEntry,
+          scopeNote: pendingInspect.result.scopeNote,
+        })
         inspectBoxEl.title = pendingInspect.result.sha256
         row.appendChild(inspectBoxEl)
       }
@@ -351,8 +360,8 @@ export function openStudioDriverManagerModal(ctx: StudioDriverManagerModalContex
         retrustBox.className = 'datanoa-modal-box warn'
         retrustBox.setAttribute('role', 'alert')
         retrustBox.textContent =
-          `Modified driver detected (not loaded). New SHA-256: ${shortHash(pendingRetrustSha)}. ` +
-          'Confirm Trust New SHA-256 only if you expect this change.'
+          t('studio.drivers.modifiedNotice', { sha: shortHash(pendingRetrustSha) }) +
+          t('studio.drivers.modifiedWarn')
         retrustBox.title = pendingRetrustSha
         row.appendChild(retrustBox)
       }
@@ -369,7 +378,7 @@ export function openStudioDriverManagerModal(ctx: StudioDriverManagerModalContex
       const inspectBtn = document.createElement('button')
       inspectBtn.type = 'button'
       inspectBtn.className = 'datanoa-btn datanoa-btn-sm'
-      inspectBtn.textContent = 'Inspect SHA-256'
+      inspectBtn.textContent = t('studio.drivers.inspectBtn')
       inspectBtn.addEventListener('click', () => {
         void inspect(item.id, input.value, inspectBtn)
       })
@@ -380,7 +389,7 @@ export function openStudioDriverManagerModal(ctx: StudioDriverManagerModalContex
         const btn = document.createElement('button')
         btn.type = 'button'
         btn.className = 'datanoa-btn datanoa-btn-sm datanoa-btn-primary'
-        btn.textContent = 'Trust & Verify'
+        btn.textContent = t('studio.drivers.trustVerifyBtn')
         btn.addEventListener('click', () => {
           void configure(item.id, pendingInspect.rawPath, pendingInspect.result.sha256, btn)
         })
@@ -402,7 +411,7 @@ export function openStudioDriverManagerModal(ctx: StudioDriverManagerModalContex
         const verifyBtn = document.createElement('button')
         verifyBtn.type = 'button'
         verifyBtn.className = 'datanoa-btn datanoa-btn-sm'
-        verifyBtn.textContent = 'Re-Verify SHA-256'
+        verifyBtn.textContent = t('studio.drivers.reVerifyBtn')
         verifyBtn.addEventListener('click', () => {
           void verify(item.id, verifyBtn)
         })
@@ -412,7 +421,7 @@ export function openStudioDriverManagerModal(ctx: StudioDriverManagerModalContex
           const retrustBtn = document.createElement('button')
           retrustBtn.type = 'button'
           retrustBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-btn-primary'
-          retrustBtn.textContent = 'Trust New SHA-256'
+          retrustBtn.textContent = t('studio.drivers.trustNewBtn')
           retrustBtn.addEventListener('click', () => {
             void verify(item.id, retrustBtn, pendingRetrustSha)
           })
@@ -422,7 +431,7 @@ export function openStudioDriverManagerModal(ctx: StudioDriverManagerModalContex
         const removeBtn = document.createElement('button')
         removeBtn.type = 'button'
         removeBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-btn-danger'
-        removeBtn.textContent = 'Remove'
+        removeBtn.textContent = t('studio.drivers.removeBtn')
         removeBtn.addEventListener('click', () => {
           void remove(item.id, removeBtn)
         })
@@ -444,7 +453,7 @@ export function openStudioDriverManagerModal(ctx: StudioDriverManagerModalContex
       render()
     } catch (err: unknown) {
       if (seq === loadSeq && isOpen()) {
-        showNotice('error', `Failed to load drivers: ${err instanceof Error ? err.message : String(err)}`)
+        showNotice('error', t('studio.drivers.loadFailed', { message: err instanceof Error ? err.message : String(err) }))
       }
     } finally {
       if (seq === loadSeq && isOpen()) {
@@ -463,11 +472,11 @@ export function openStudioDriverManagerModal(ctx: StudioDriverManagerModalContex
   ): Promise<void> => {
     if (isBusy) return
     if (!localPath.trim()) {
-      showNotice('error', 'Enter a local driver path first.')
+      showNotice('error', t('studio.drivers.enterPathFirst'))
       return
     }
     setBusy(true, true)
-    setButtonLoading(btn, true, 'Inspecting...')
+    setButtonLoading(btn, true, t('studio.drivers.inspecting'))
     try {
       const res = await ctx.requestPlugin<DriverInspectResult>('drivers.inspectLocal', {
         driverId,
@@ -475,18 +484,18 @@ export function openStudioDriverManagerModal(ctx: StudioDriverManagerModalContex
       })
       if (!isOpen()) return
       if (!res?.sha256) {
-        throw new Error('Invalid driver inspection response from worker.')
+        throw new Error(t('studio.drivers.invalidInspectResp'))
       }
       pendingInspects.set(driverId, { rawPath: localPath, result: res })
       showNotice(
         'neutral',
-        `Inspected "${driverId}" without executing code (SHA-256 ${shortHash(res.sha256)}). Review and click Trust & Verify to load.`
+        t('studio.drivers.inspectedMsg', { driverId, sha: shortHash(res.sha256) })
       )
       render()
     } catch (err: unknown) {
       if (!isOpen()) return
       pendingInspects.delete(driverId)
-      showNotice('error', `Inspection failed: ${err instanceof Error ? err.message : String(err)}`)
+      showNotice('error', t('studio.drivers.inspectFailed', { message: err instanceof Error ? err.message : String(err) }))
     } finally {
       if (isOpen()) {
         setButtonLoading(btn, false)
@@ -503,11 +512,11 @@ export function openStudioDriverManagerModal(ctx: StudioDriverManagerModalContex
   ): Promise<void> => {
     if (isBusy) return
     if (!localPath.trim()) {
-      showNotice('error', 'Enter a local driver path first.')
+      showNotice('error', t('studio.drivers.enterPathFirst'))
       return
     }
     setBusy(true, true)
-    setButtonLoading(btn, true, 'Verifying...')
+    setButtonLoading(btn, true, t('studio.drivers.verifying'))
     try {
       const res = await ctx.requestPlugin<{ ok: boolean; item: DriverRegistryItem }>(
         'drivers.configureLocal',
@@ -515,16 +524,16 @@ export function openStudioDriverManagerModal(ctx: StudioDriverManagerModalContex
       )
       if (!isOpen()) return
       if (!res?.item) {
-        throw new Error('Invalid driver registry response from worker.')
+        throw new Error(t('studio.drivers.invalidRegistryResp'))
       }
       pendingInspects.delete(driverId)
       pendingRetrusts.delete(driverId)
       items = items.map((item) => (item.id === res.item.id ? res.item : item))
-      showNotice('success', `Local driver "${driverId}" trusted, verified, and saved.`)
+      showNotice('success', t('studio.drivers.trustedMsg', { driverId }))
       render()
     } catch (err: unknown) {
       if (!isOpen()) return
-      showNotice('error', `Verification failed: ${err instanceof Error ? err.message : String(err)}`)
+      showNotice('error', t('studio.drivers.verificationFailed', { message: err instanceof Error ? err.message : String(err) }))
     } finally {
       if (isOpen()) {
         setButtonLoading(btn, false)
@@ -540,7 +549,7 @@ export function openStudioDriverManagerModal(ctx: StudioDriverManagerModalContex
   ): Promise<void> => {
     if (isBusy) return
     setBusy(true, true)
-    setButtonLoading(btn, true, 'Verifying...')
+    setButtonLoading(btn, true, t('studio.drivers.verifying'))
     try {
       const res = await ctx.requestPlugin<DriverVerifyResult>('drivers.verify', {
         driverId,
@@ -548,7 +557,7 @@ export function openStudioDriverManagerModal(ctx: StudioDriverManagerModalContex
       })
       if (!isOpen()) return
       if (!res?.item) {
-        throw new Error('Invalid driver verification response from worker.')
+        throw new Error(t('studio.drivers.invalidVerifyResp'))
       }
       if (res.requiresTrust && res.pendingSha256) {
         pendingRetrusts.set(driverId, res.pendingSha256)
@@ -563,7 +572,7 @@ export function openStudioDriverManagerModal(ctx: StudioDriverManagerModalContex
       render()
     } catch (err: unknown) {
       if (!isOpen()) return
-      showNotice('error', `Verification failed: ${err instanceof Error ? err.message : String(err)}`)
+      showNotice('error', t('studio.drivers.verificationFailed', { message: err instanceof Error ? err.message : String(err) }))
     } finally {
       if (isOpen()) {
         setButtonLoading(btn, false)
@@ -575,7 +584,7 @@ export function openStudioDriverManagerModal(ctx: StudioDriverManagerModalContex
   const remove = async (driverId: string, btn: HTMLButtonElement): Promise<void> => {
     if (isBusy) return
     setBusy(true, true)
-    setButtonLoading(btn, true, 'Removing...')
+    setButtonLoading(btn, true, t('studio.drivers.removing'))
     try {
       await ctx.requestPlugin<{ ok: boolean }>('drivers.removeLocal', { driverId })
       if (!isOpen()) return
@@ -594,11 +603,11 @@ export function openStudioDriverManagerModal(ctx: StudioDriverManagerModalContex
             }
           : item
       )
-      showNotice('success', `Local driver "${driverId}" removed.`)
+      showNotice('success', t('studio.drivers.removedMsg', { driverId }))
       render()
     } catch (err: unknown) {
       if (!isOpen()) return
-      showNotice('error', `Remove failed: ${err instanceof Error ? err.message : String(err)}`)
+      showNotice('error', t('studio.drivers.removeFailed', { message: err instanceof Error ? err.message : String(err) }))
     } finally {
       if (isOpen()) {
         setButtonLoading(btn, false)

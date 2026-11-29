@@ -51,6 +51,7 @@ import { findStatementAtOffset } from './panel-core.js'
 import { resolveSqlExecutionSpan, resolveSqlReplacementSpan } from '../shared-sql-core.js'
 import { computePanelSqlCompletions } from './panel-sql-tabs.js'
 import { bindCtrlWheelHorizontalScroll } from '../shared-wheel-scroll.js'
+import { getCodeMirrorPhrases } from '../shared-i18n.js'
 
 export function extractPanelCaretStatementSql(state, activeDriver) {
   const sel = state?.selection?.main
@@ -618,7 +619,12 @@ export function createPanelCodeMirrorEditor(options) {
   const themeCompartment = new Compartment()
   const placeholderCompartment = new Compartment()
   const keymapCompartment = new Compartment()
+  const phrasesCompartment = new Compartment()
   let currentKeymapSettings = normalizeShortcutSettings(options?.keymapSettings)
+  let currentPhrases =
+    options?.phrases && typeof options.phrases === 'object'
+      ? options.phrases
+      : getCodeMirrorPhrases()
 
   function syncEmptyAttr(view) {
     if (!parent) return
@@ -672,6 +678,7 @@ export function createPanelCodeMirrorEditor(options) {
       completionCompartment.of(buildCompletionExtension()),
       themeCompartment.of(buildEditorTheme(currentTypography, currentIsLight)),
       placeholderCompartment.of(currentPlaceholder ? placeholder(currentPlaceholder) : []),
+      phrasesCompartment.of(currentPhrases ? EditorState.phrases.of(currentPhrases) : []),
       createCmSqlLintExtension({ getDialect: () => currentDialect }),
       ...(options?.aiInline
         ? [createCmInlineAiExtension({ ...options.aiInline, getDialect: () => currentDialect })]
@@ -780,6 +787,20 @@ export function createPanelCodeMirrorEditor(options) {
           currentPlaceholder ? placeholder(currentPlaceholder) : []
         ),
       })
+    },
+    setPhrases(nextPhrases) {
+      currentPhrases =
+        nextPhrases && typeof nextPhrases === 'object'
+          ? nextPhrases
+          : getCodeMirrorPhrases()
+      view.dispatch({
+        effects: phrasesCompartment.reconfigure(
+          currentPhrases ? EditorState.phrases.of(currentPhrases) : []
+        ),
+      })
+    },
+    refreshLocale() {
+      this.setPhrases(getCodeMirrorPhrases())
     },
     applyKeymapSettings(nextSettings) {
       currentKeymapSettings = normalizeShortcutSettings(nextSettings)

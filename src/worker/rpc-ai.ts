@@ -2072,12 +2072,42 @@ export function registerAiHandlers({
         'Query appears to contain sensitive credentials/secrets and was not sent to AI.'
       )
     }
+    const isLoopbackExplain = isLoopbackBaseUrl(explainCfg.provider.baseUrl)
+    if (!isLoopbackExplain) {
+      let planProbeText = ''
+      try {
+        const parts: string[] = []
+        if (boundedPlanRows.length > 0) {
+          parts.push(
+            JSON.stringify(boundedPlanRows, (_k, v: unknown) =>
+              typeof v === 'bigint' ? v.toString() : v
+            ) ?? ''
+          )
+        }
+        if (input.explainPlan !== undefined) {
+          parts.push(
+            JSON.stringify(input.explainPlan, (_k, v: unknown) =>
+              typeof v === 'bigint' ? v.toString() : v
+            ) ?? ''
+          )
+        }
+        planProbeText = parts.join('\n').slice(0, 128_000)
+      } catch {
+        planProbeText = ''
+      }
+      if (planProbeText && hasSensitiveContent(planProbeText, '', '', dialect)) {
+        throw createHostError(
+          'invalid_params',
+          'Explain plan appears to contain sensitive credentials/secrets and was not sent to remote AI.'
+        )
+      }
+    }
 
     const { connId, expectConnectionId: requiresConnectionPolicy } =
       resolveConnectionAiPolicyExpectation(input)
     const explainPolicy = await checkConnectionAiPolicy(
       connId,
-      isLoopbackBaseUrl(explainCfg.provider.baseUrl),
+      isLoopbackExplain,
       'explain',
       true,
       readOptionalBoolean(input, 'confirmed'),
@@ -2107,6 +2137,9 @@ export function registerAiHandlers({
             : extractReferencedTables(boundedSql, dialect)
       await enrichTableDetailsForRefs(connId, dialect, refs, activeSchema || undefined)
 
+      const resolvedLanguageCode = input.language ?? cfg.explainLanguage
+      const effectiveUiLocale =
+        cfg.uiLanguage && cfg.uiLanguage !== 'auto' ? cfg.uiLanguage : input.uiLocale
       const { system, user, resolvedLanguage } = buildExplainAnalysisPrompt({
         dialect,
         sql: boundedSql,
@@ -2115,8 +2148,8 @@ export function registerAiHandlers({
         explainPlan: input.explainPlan,
         snapshot: connId ? schemaCache.getSnapshot(connId) : null,
         activeSchema: activeSchema || undefined,
-        language: input.language ?? cfg.explainLanguage,
-        uiLocale: input.uiLocale,
+        language: resolvedLanguageCode,
+        uiLocale: effectiveUiLocale,
       })
 
       const signals = [controller.signal, AbortSignal.timeout(AI_EXPLAIN_TIMEOUT_MS)]
@@ -2238,13 +2271,16 @@ export function registerAiHandlers({
 
       const statementCount = countFixQueryStatements(boundedSql, dialect)
       const safeErrorMessage = scrubCredentialsInText(boundedErrorMessage)
+      const resolvedLanguageCode = input.language ?? cfg.explainLanguage
+      const effectiveUiLocale =
+        cfg.uiLanguage && cfg.uiLanguage !== 'auto' ? cfg.uiLanguage : input.uiLocale
       const { system, user, resolvedLanguage } = buildFixQueryPrompt({
         dialect,
         sql: boundedSql,
         errorMessage: safeErrorMessage,
         schemaBlock,
-        language: input.language ?? cfg.explainLanguage,
-        uiLocale: input.uiLocale,
+        language: resolvedLanguageCode,
+        uiLocale: effectiveUiLocale,
         statementCount,
       })
 

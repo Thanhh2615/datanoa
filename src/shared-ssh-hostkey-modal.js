@@ -2,6 +2,8 @@
 // Top-layer SSH host-key verification & trust modal shared across Fullscreen Studio and Docked Side Panel.
 // Pure Browser/Studio ESM: zero Node built-ins, zero .ts imports.
 
+import { t } from './shared-i18n.js'
+
 const STYLE_ELEMENT_ID = 'datanoa-ssh-trust-modal-styles'
 const FOCUSABLE_SELECTOR =
   'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
@@ -233,16 +235,25 @@ function formatHopLabel(challenge) {
   const idx = hasIndex ? Math.max(0, Math.floor(challenge.hopIndex)) : 0
   const count = hasCount ? Math.max(1, Math.floor(challenge.hopCount)) : idx + 1
   if (count <= 1 && !hasIndex) return ''
-  const role = count > 1 ? (idx < count - 1 ? ' (Jump Host)' : ' (Bastion)') : ''
-  return `Hop ${idx + 1} of ${count}${role}`
+  const role =
+    count > 1
+      ? idx < count - 1
+        ? t('shared.sshTrust.roleJumpHost')
+        : t('shared.sshTrust.roleBastion')
+      : ''
+  return role
+    ? t('shared.sshTrust.hopWithRole', { index: idx + 1, count, role })
+    : t('shared.sshTrust.hopLabel', { index: idx + 1, count })
 }
 
 function formatKnownHostsLocation(pathStr, line) {
   const cleanPath = typeof pathStr === 'string' ? pathStr.trim() : ''
   const hasLine = typeof line === 'number' && Number.isFinite(line) && line >= 1
   if (!cleanPath && !hasLine) return ''
-  if (cleanPath && hasLine) return `${cleanPath} (line ${Math.floor(line)})`
-  return cleanPath || `line ${Math.floor(line)}`
+  if (cleanPath && hasLine) {
+    return t('shared.sshTrust.knownHostsLocation', { path: cleanPath, line: Math.floor(line) })
+  }
+  return cleanPath || t('shared.sshTrust.knownHostsLine', { line: Math.floor(line) })
 }
 
 function isReadOnlySystemKnownHosts(challenge) {
@@ -428,17 +439,21 @@ export function openSharedSshHostKeyModal(options) {
     const titleWrap = el('div', 'datanoa-ssh-trust-title-wrap')
     const titleText =
       reason === 'mismatch'
-        ? 'SSH Host Key Mismatch'
+        ? t('shared.sshTrust.titleMismatch')
         : reason === 'revoked'
-          ? 'SSH Host Key Revoked'
-          : 'Verify SSH Host Key'
+          ? t('shared.sshTrust.titleRevoked')
+          : t('shared.sshTrust.titleUnknown')
     const titleEl = el('h3', 'datanoa-ssh-trust-title', titleText)
     titleEl.id = `${uid}-title`
     modal.setAttribute('aria-labelledby', titleEl.id)
     titleWrap.appendChild(titleEl)
 
     const reasonBadgeText =
-      reason === 'mismatch' ? 'MITM Warning' : reason === 'revoked' ? 'Revoked' : 'Unknown Host'
+      reason === 'mismatch'
+        ? t('shared.sshTrust.badgeMitm')
+        : reason === 'revoked'
+          ? t('shared.sshTrust.badgeRevoked')
+          : t('shared.sshTrust.badgeUnknown')
     const reasonBadgeTone = reason === 'unknown' ? 'tone-warn' : 'tone-danger'
     titleWrap.appendChild(el('span', `datanoa-ssh-trust-badge ${reasonBadgeTone}`, reasonBadgeText))
 
@@ -456,33 +471,25 @@ export function openSharedSshHostKeyModal(options) {
     alertBox.setAttribute('role', 'alert')
     if (reason === 'mismatch') {
       alertBox.appendChild(
-        el(
-          'strong',
-          'datanoa-ssh-trust-alert-title',
-          'WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!'
-        )
+        el('strong', 'datanoa-ssh-trust-alert-title', t('shared.sshTrust.alertMismatchTitle'))
       )
       alertBox.appendChild(
-        document.createTextNode(
-          'The SSH host key presented by this server does not match the trusted key in known_hosts. Someone could be intercepting this connection (Man-in-the-Middle attack), or the server host key was rotated.'
-        )
+        document.createTextNode(t('shared.sshTrust.alertMismatchBody'))
       )
     } else if (reason === 'revoked') {
       alertBox.appendChild(
-        el('strong', 'datanoa-ssh-trust-alert-title', 'Connection Blocked: Host Key Revoked')
+        el('strong', 'datanoa-ssh-trust-alert-title', t('shared.sshTrust.alertRevokedTitle'))
       )
       alertBox.appendChild(
-        document.createTextNode(
-          'This SSH host key is explicitly marked @revoked in known_hosts and cannot be trusted.'
-        )
+        document.createTextNode(t('shared.sshTrust.alertRevokedBody'))
       )
     } else {
       alertBox.appendChild(
-        el('strong', 'datanoa-ssh-trust-alert-title', 'Unrecognized SSH Host Key')
+        el('strong', 'datanoa-ssh-trust-alert-title', t('shared.sshTrust.alertUnknownTitle'))
       )
       alertBox.appendChild(
         document.createTextNode(
-          `The authenticity of host '${challenge.host}:${challenge.port}' cannot be established automatically. Verify the SHA-256 fingerprint before trusting.`
+          t('shared.sshTrust.alertUnknownBody', { host: challenge.host, port: challenge.port })
         )
       )
     }
@@ -491,15 +498,15 @@ export function openSharedSshHostKeyModal(options) {
     // Metadata grid
     const grid = el('div', 'datanoa-ssh-trust-details')
     const endpoint = `${challenge.host}:${challenge.port}`
-    addDetailRow(grid, 'Host', endpoint, 'is-mono')
+    addDetailRow(grid, t('shared.sshTrust.fieldHost'), endpoint, 'is-mono')
     if (hopLabel) {
-      addDetailRow(grid, 'SSH Hop', hopLabel)
+      addDetailRow(grid, t('shared.sshTrust.fieldHop'), hopLabel)
     }
-    addDetailRow(grid, 'Key Type', challenge.keyType, 'is-mono')
+    addDetailRow(grid, t('shared.sshTrust.fieldKeyType'), challenge.keyType, 'is-mono')
 
     const khLoc = formatKnownHostsLocation(challenge.knownHostsPath, challenge.line)
     if (khLoc) {
-      addDetailRow(grid, 'known_hosts', khLoc, 'is-mono')
+      addDetailRow(grid, t('shared.sshTrust.fieldKnownHosts'), khLoc, 'is-mono')
     }
 
     if (reason === 'mismatch') {
@@ -507,11 +514,21 @@ export function openSharedSshHostKeyModal(options) {
         .filter(Boolean)
         .join(' · ')
       if (oldLabel) {
-        addDetailRow(grid, 'Previous Fingerprint', oldLabel, 'is-mono is-old')
+        addDetailRow(grid, t('shared.sshTrust.fieldPrevFingerprint'), oldLabel, 'is-mono is-old')
       }
-      addDetailRow(grid, 'New Fingerprint', challenge.fingerprintSha256, 'is-mono is-new')
+      addDetailRow(
+        grid,
+        t('shared.sshTrust.fieldNewFingerprint'),
+        challenge.fingerprintSha256,
+        'is-mono is-new'
+      )
     } else {
-      addDetailRow(grid, 'SHA-256 Fingerprint', challenge.fingerprintSha256, 'is-mono')
+      addDetailRow(
+        grid,
+        t('shared.sshTrust.fieldFingerprint'),
+        challenge.fingerprintSha256,
+        'is-mono'
+      )
     }
     body.appendChild(grid)
 
@@ -522,12 +539,10 @@ export function openSharedSshHostKeyModal(options) {
         const readOnlyNote = el('div', 'datanoa-ssh-trust-alert is-read-only')
         readOnlyNote.setAttribute('role', 'note')
         readOnlyNote.appendChild(
-          el('strong', 'datanoa-ssh-trust-alert-title', 'Read-only system known_hosts')
+          el('strong', 'datanoa-ssh-trust-alert-title', t('shared.sshTrust.readOnlyTitle'))
         )
         readOnlyNote.appendChild(
-          document.createTextNode(
-            'The mismatched host key resides in the read-only system known_hosts file and cannot be replaced here. It must be updated by a system administrator.'
-          )
+          document.createTextNode(t('shared.sshTrust.readOnlyBody'))
         )
         body.appendChild(readOnlyNote)
       } else {
@@ -539,15 +554,8 @@ export function openSharedSshHostKeyModal(options) {
         replaceCheckbox.type = 'checkbox'
         replaceCheckbox.id = cbId
         replaceCheckbox.checked = false
-        replaceCheckbox.setAttribute(
-          'aria-label',
-          'I have verified the new SSH host key fingerprint and want to replace the existing entry'
-        )
-        const cbLabel = el(
-          'span',
-          '',
-          'I have verified the new host key fingerprint and understand the MITM risk of replacing the existing known_hosts entry.'
-        )
+        replaceCheckbox.setAttribute('aria-label', t('shared.sshTrust.confirmReplaceAria'))
+        const cbLabel = el('span', '', t('shared.sshTrust.confirmReplaceLabel'))
         confirmRow.appendChild(replaceCheckbox)
         confirmRow.appendChild(cbLabel)
         body.appendChild(confirmRow)
@@ -567,7 +575,7 @@ export function openSharedSshHostKeyModal(options) {
     const cancelBtn = el(
       'button',
       'datanoa-ssh-trust-btn is-cancel',
-      reason === 'revoked' ? 'Close' : 'Cancel'
+      reason === 'revoked' ? t('common.close') : t('common.cancel')
     )
     cancelBtn.type = 'button'
     cancelBtn.setAttribute('data-decision', 'cancel')
@@ -578,11 +586,11 @@ export function openSharedSshHostKeyModal(options) {
     let replaceBtn = null
 
     if (reason === 'unknown') {
-      trustOnceBtn = el('button', 'datanoa-ssh-trust-btn', 'Trust Once')
+      trustOnceBtn = el('button', 'datanoa-ssh-trust-btn', t('shared.sshTrust.btnTrustOnce'))
       trustOnceBtn.type = 'button'
       trustOnceBtn.setAttribute('data-decision', 'trust-once')
 
-      trustSaveBtn = el('button', 'datanoa-ssh-trust-btn is-primary', 'Trust & Save')
+      trustSaveBtn = el('button', 'datanoa-ssh-trust-btn is-primary', t('shared.sshTrust.btnTrustSave'))
       trustSaveBtn.type = 'button'
       trustSaveBtn.setAttribute('data-decision', 'save')
 
@@ -591,14 +599,14 @@ export function openSharedSshHostKeyModal(options) {
       actions.appendChild(trustSaveBtn)
       actionButtons.push(trustOnceBtn, trustSaveBtn)
     } else if (reason === 'mismatch') {
-      replaceBtn = el('button', 'datanoa-ssh-trust-btn is-danger', 'Replace in known_hosts')
+      replaceBtn = el('button', 'datanoa-ssh-trust-btn is-danger', t('shared.sshTrust.btnReplace'))
       replaceBtn.type = 'button'
       replaceBtn.disabled = true
       replaceBtn.setAttribute('data-decision', 'replace')
       if (knownHostsReadOnly) {
         replaceBtn.setAttribute('aria-disabled', 'true')
         replaceBtn.setAttribute('data-readonly-known-hosts', 'true')
-        replaceBtn.title = 'System known_hosts is read-only and must be updated by a system administrator.'
+        replaceBtn.title = t('shared.sshTrust.readOnlyBtnTitle')
       }
 
       actions.appendChild(cancelBtn)
@@ -825,7 +833,10 @@ export function renderSharedTlsFailureRemedy(box, failure, options = {}) {
   const allowAutoSuggestedMode = Boolean(options.allowAutoSuggestedMode)
 
   const summaryEl = document.createElement('div')
-  summaryEl.textContent = `[TLS · ${failure.kind}] ${failure.summary || ''}`
+  summaryEl.textContent = t('shared.sshTrust.tlsSummaryPrefix', {
+    kind: failure.kind,
+    summary: failure.summary || '',
+  })
   box.appendChild(summaryEl)
 
   if (failure.detail) {
@@ -857,18 +868,17 @@ export function renderSharedTlsFailureRemedy(box, failure, options = {}) {
   if (isHard) {
     // ZERO downgrade/bypass buttons allowed on hard certificate failures
     if (failure.kind === 'CaFileInvalid') {
-      addSafeBtn('Inspect CA Certificate Path', 'ChooseCaCert', () => {
+      addSafeBtn(t('shared.sshTrust.tlsInspectCa'), 'ChooseCaCert', () => {
         options.onInspectCaCert?.('CaFileInvalid')
       })
     } else if (failure.kind === 'ClientIdentityInvalid') {
-      addSafeBtn('Inspect Client Certificate & Key', 'ChooseClientCert', () => {
+      addSafeBtn(t('shared.sshTrust.tlsInspectClientCert'), 'ChooseClientCert', () => {
         options.onInspectClientCert?.()
       })
     } else {
       const guidance = document.createElement('div')
       guidance.className = hintClass
-      guidance.textContent =
-        'Certificate error cannot be bypassed. Renew, trust, or fix the server certificate and retry.'
+      guidance.textContent = t('shared.sshTrust.tlsHardErrorGuidance')
       box.appendChild(guidance)
     }
   } else {
@@ -879,7 +889,7 @@ export function renderSharedTlsFailureRemedy(box, failure, options = {}) {
             ? failure.suggestedSslMode
             : 'verify-full'
         addSafeBtn(
-          `Enable TLS (${targetMode}) & Retest`,
+          t('shared.sshTrust.tlsEnableRetest', { mode: targetMode }),
           'ChangeEncryption',
           () => {
             options.onApplySslMode?.(targetMode, true)
@@ -890,7 +900,7 @@ export function renderSharedTlsFailureRemedy(box, failure, options = {}) {
       }
       case 'ServerRefusedTls':
         addSafeBtn(
-          'Disable TLS & Retest',
+          t('shared.sshTrust.tlsDisableRetest'),
           'ChangeEncryption',
           () => {
             options.onApplySslMode?.('disable', true)
@@ -900,7 +910,7 @@ export function renderSharedTlsFailureRemedy(box, failure, options = {}) {
         break
       case 'ServerRequiresStrict':
         addSafeBtn(
-          'Use Strict TLS Mode & Retest',
+          t('shared.sshTrust.tlsUseStrictRetest'),
           'ChangeEncryption',
           () => {
             options.onApplySslMode?.('strict', true)
@@ -916,7 +926,7 @@ export function renderSharedTlsFailureRemedy(box, failure, options = {}) {
             ? failure.suggestedSslMode
             : 'verify-full'
         addSafeBtn(
-          `Switch to ${fallbackMode} & Retest`,
+          t('shared.sshTrust.tlsSwitchModeRetest', { mode: fallbackMode }),
           'ChangeEncryption',
           () => {
             options.onApplySslMode?.(fallbackMode, true)
@@ -926,7 +936,7 @@ export function renderSharedTlsFailureRemedy(box, failure, options = {}) {
         break
       }
       case 'UnknownIssuer': {
-        addSafeBtn('Specify CA Certificate Path', 'ChooseCaCert', () => {
+        addSafeBtn(t('shared.sshTrust.tlsSpecifyCa'), 'ChooseCaCert', () => {
           options.onInspectCaCert?.('UnknownIssuer')
         })
         const suggested = failure.suggestedSslMode
@@ -935,7 +945,7 @@ export function renderSharedTlsFailureRemedy(box, failure, options = {}) {
           : suggested === 'verify-ca' || suggested === 'verify-full' || suggested === 'strict'
         if (isSafeSuggested) {
           addSafeBtn(
-            `Switch to ${suggested} & Retest`,
+            t('shared.sshTrust.tlsSwitchModeRetest', { mode: suggested }),
             'ChangeEncryption',
             () => {
               options.onApplySslMode?.(suggested, true)
@@ -948,16 +958,16 @@ export function renderSharedTlsFailureRemedy(box, failure, options = {}) {
       case 'NameMismatch':
         if (failure.suggestedServerName) {
           const targetHost = failure.suggestedServerName
-          addSafeBtn(`Use Host "${targetHost}" & Retest`, 'SetServerName', () => {
+          addSafeBtn(t('shared.sshTrust.tlsUseHostRetest', { host: targetHost }), 'SetServerName', () => {
             options.onSetServerName?.(targetHost)
           })
         }
-        addSafeBtn('Specify CA Certificate / Verify CA', 'ChooseCaCert', () => {
+        addSafeBtn(t('shared.sshTrust.tlsVerifyCa'), 'ChooseCaCert', () => {
           options.onVerifyCaOnly?.()
         })
         break
       case 'Other':
-        addSafeBtn('Review TLS Settings', 'InspectTls', () => {
+        addSafeBtn(t('shared.sshTrust.tlsReviewSettings'), 'InspectTls', () => {
           options.onInspectTls?.()
         })
         break
@@ -1000,7 +1010,7 @@ function buildSshRetryHopTrustKey(scopeKey, challenge) {
 export async function runWithSshHostKeyRetry(options) {
   const runAttempt = options?.runAttempt
   if (typeof runAttempt !== 'function') {
-    return { ok: false, message: 'SSH host key verification did not complete.' }
+    return { ok: false, message: t('shared.sshTrust.retryIncomplete') }
   }
   const jumpHosts = options?.jumpHosts
   const hopBudget = (Array.isArray(jumpHosts) ? jumpHosts.length : 0) + 1
@@ -1129,7 +1139,7 @@ export async function runWithSshHostKeyRetry(options) {
         })
       }
     }
-    return { ok: false, message: 'SSH host key verification did not complete.' }
+    return { ok: false, message: t('shared.sshTrust.retryIncomplete') }
   } finally {
     trustedOnceByHop.clear()
   }

@@ -13,6 +13,7 @@ import {
   analyzeSqlDiagnostics,
   extractDbSyntaxErrorDiagnostic,
 } from './shared-sql-diagnostics.js'
+import { t } from './shared-i18n.js'
 
 const DEFAULT_DEBOUNCE_MS = 320
 const MAX_LINT_DOC_LENGTH = 100_000
@@ -23,6 +24,13 @@ export const setDbSqlErrorEffect = StateEffect.define()
 export const clearDbSqlErrorEffect = StateEffect.define()
 export const triggerSqlLintEffect = StateEffect.define()
 
+function resolveDiagDisplayMessage(diag) {
+  if (typeof diag?.messageKey === 'string' && diag.messageKey) {
+    return t(diag.messageKey, diag.messageParams)
+  }
+  return typeof diag?.message === 'string' ? diag.message.trim() : ''
+}
+
 function normalizeDiag(diag, docLen, isDb) {
   if (!diag || typeof diag !== 'object') return null
   if (typeof diag.from !== 'number' || typeof diag.to !== 'number') return null
@@ -30,7 +38,7 @@ function normalizeDiag(diag, docLen, isDb) {
   const from = Math.max(0, Math.min(docLen, Math.trunc(diag.from)))
   const to = Math.max(0, Math.min(docLen, Math.trunc(diag.to)))
   if (from >= to) return null
-  const message = typeof diag.message === 'string' ? diag.message.trim() : ''
+  const message = resolveDiagDisplayMessage(diag)
   if (!message) return null
   return {
     from,
@@ -38,6 +46,10 @@ function normalizeDiag(diag, docLen, isDb) {
     severity: diag.severity === 'warning' ? 'warning' : 'error',
     code: typeof diag.code === 'string' ? diag.code : isDb ? 'db-syntax-error' : 'sql-syntax',
     message,
+    ...(typeof diag.messageKey === 'string' && diag.messageKey ? { messageKey: diag.messageKey } : {}),
+    ...(diag.messageParams && typeof diag.messageParams === 'object'
+      ? { messageParams: diag.messageParams }
+      : {}),
     isDb,
   }
 }
@@ -137,6 +149,21 @@ export const sqlDiagnosticsField = StateField.define({
       } else if (eff.is(clearDbSqlErrorEffect)) {
         if (dbDiag !== null) {
           dbDiag = null
+          changed = true
+        }
+      } else if (eff.is(triggerSqlLintEffect)) {
+        if (staticDiags.length > 0) {
+          staticDiags = staticDiags.map((d) => ({
+            ...d,
+            message: resolveDiagDisplayMessage(d) || d.message,
+          }))
+          changed = true
+        }
+        if (dbDiag !== null) {
+          dbDiag = {
+            ...dbDiag,
+            message: resolveDiagDisplayMessage(dbDiag) || dbDiag.message,
+          }
           changed = true
         }
       } else if (eff.is(setDbSqlErrorEffect)) {
@@ -244,7 +271,7 @@ function buildDiagnosticDecorations(state) {
   const ranges = diags.map((diag) =>
     Decoration.mark({
       class: diag.severity === 'warning' ? 'cm-sql-diag-warn' : 'cm-sql-diag-error',
-      attributes: { 'data-sql-diag': diag.message },
+      attributes: { 'data-sql-diag': resolveDiagDisplayMessage(diag) },
     }).range(diag.from, diag.to)
   )
   return Decoration.set(ranges, true)
@@ -279,7 +306,7 @@ function createSqlDiagHoverTooltip() {
           const dom = document.createElement('div')
           dom.className = 'cm-sql-diag-tooltip'
           dom.setAttribute('role', 'tooltip')
-          dom.textContent = match.message
+          dom.textContent = resolveDiagDisplayMessage(match)
           return { dom }
         },
       }

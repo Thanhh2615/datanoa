@@ -25,6 +25,7 @@ import {
   rasterizeErSvgToPngArrayBuffer,
   type ErThemePalette,
 } from '../shared-er-exporters.js'
+import { t } from '../shared-i18n.js'
 import {
   createSvgElement,
   downloadBinaryFile,
@@ -39,6 +40,7 @@ export const ER_ZOOM_LADDER: readonly number[] = [
 export const ER_LOD_MINIMAL_ZOOM = 0.4
 export const ER_MIN_INITIAL_ZOOM = 0.75
 export const ER_MAX_INITIAL_ZOOM = 1.25
+export const ER_MIN_FIT_ZOOM = 0.05
 export const ER_PNG_CACHE_TTL_MS = 30_000
 export const ER_NUDGE_PX = 20
 
@@ -146,6 +148,59 @@ export function computeSmartInitialZoom(
   return clampNum(Math.max(fitZoom, ER_MIN_INITIAL_ZOOM), ER_MIN_INITIAL_ZOOM, ER_MAX_INITIAL_ZOOM)
 }
 
+/**
+ * Computes zoom and centered pan offsets so the entire layout bounding box fits inside the viewport.
+ */
+export function computeFitViewportTransform(
+  layout: ErLayoutResult,
+  viewportWidth: number,
+  viewportHeight: number
+): { zoom: number; panX: number; panY: number } {
+  if (!layout.nodes || layout.nodes.length === 0) {
+    return { zoom: 1, panX: 24, panY: 24 }
+  }
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  for (const ln of layout.nodes) {
+    if (ln.x < minX) minX = ln.x
+    if (ln.y < minY) minY = ln.y
+    if (ln.x + ln.width > maxX) maxX = ln.x + ln.width
+    if (ln.y + ln.height > maxY) maxY = ln.y + ln.height
+  }
+  const edgeRight = layout.bounds ? layout.bounds.maxX - 40 : maxX
+  if (Number.isFinite(edgeRight) && edgeRight > maxX) {
+    maxX = edgeRight
+  }
+
+  const spanW = Math.max(1, maxX - minX)
+  const spanH = Math.max(1, maxY - minY)
+  const padX = viewportWidth > 96 ? 48 : Math.max(4, Math.floor(viewportWidth * 0.1))
+  const padY = viewportHeight > 96 ? 48 : Math.max(4, Math.floor(viewportHeight * 0.1))
+  const safeVw = Math.max(1, viewportWidth - padX)
+  const safeVh = Math.max(1, viewportHeight - padY)
+  const rawZoom = clampNum(
+    Math.min(safeVw / spanW, safeVh / spanH),
+    ER_MIN_FIT_ZOOM,
+    ER_MAX_INITIAL_ZOOM
+  )
+  const zoom = clampNum(
+    Math.floor(rawZoom * 100) / 100,
+    ER_MIN_FIT_ZOOM,
+    ER_MAX_INITIAL_ZOOM
+  )
+  const panX =
+    spanW * zoom > viewportWidth
+      ? Math.round(padX / 2 - minX * zoom)
+      : Math.round((viewportWidth - spanW * zoom) / 2 - minX * zoom)
+  const panY =
+    spanH * zoom > viewportHeight
+      ? Math.round(padY / 2 - minY * zoom)
+      : Math.round((viewportHeight - spanH * zoom) / 2 - minY * zoom)
+  return { zoom, panX, panY }
+}
+
 export function nextZoomStep(currentZoom: number, direction: 1 | -1): number {
   if (direction > 0) {
     for (const step of ER_ZOOM_LADDER) {
@@ -168,13 +223,28 @@ export class ErDiagramView {
 
   private toolbarEl: HTMLDivElement | null = null
   private searchInputEl: HTMLInputElement | null = null
+  private compactWrapEl: HTMLLabelElement | null = null
+  private compactTextEl: HTMLSpanElement | null = null
   private compactToggleEl: HTMLInputElement | null = null
+  private hideOrphansWrapEl: HTMLLabelElement | null = null
+  private hideOrphansTextEl: HTMLSpanElement | null = null
   private hideOrphansToggleEl: HTMLInputElement | null = null
+  private collapseJunctionsWrapEl: HTMLLabelElement | null = null
+  private collapseJunctionsTextEl: HTMLSpanElement | null = null
   private collapseJunctionsToggleEl: HTMLInputElement | null = null
+  private showExternalStubsWrapEl: HTMLLabelElement | null = null
+  private showExternalStubsTextEl: HTMLSpanElement | null = null
   private showExternalStubsToggleEl: HTMLInputElement | null = null
+  private zoomOutBtnEl: HTMLButtonElement | null = null
   private zoomSelectEl: HTMLSelectElement | null = null
+  private zoomInBtnEl: HTMLButtonElement | null = null
+  private fitBtnEl: HTMLButtonElement | null = null
   private resetBtnEl: HTMLButtonElement | null = null
   private refreshBtnEl: HTMLButtonElement | null = null
+  private copyMermaidBtnEl: HTMLButtonElement | null = null
+  private exportMmdBtnEl: HTMLButtonElement | null = null
+  private exportDotBtnEl: HTMLButtonElement | null = null
+  private exportSvgBtnEl: HTMLButtonElement | null = null
   private exportPngBtnEl: HTMLButtonElement | null = null
   private toastEl: HTMLDivElement | null = null
   private viewportEl: HTMLDivElement | null = null
@@ -182,6 +252,7 @@ export class ErDiagramView {
   private edgesSvgEl: SVGElement | null = null
   private cardsLayerEl: HTMLDivElement | null = null
   private emptyOverlayEl: HTMLDivElement | null = null
+  private emptyStateKind: 'select-connection' | 'building' | 'no-tables' | 'error' = 'select-connection'
   private metaBadgeEl: HTMLSpanElement | null = null
 
   private activeConnectionId: string | null = null
@@ -192,6 +263,7 @@ export class ErDiagramView {
   private normalizedGraph: NormalizedErGraph | null = null
   private layoutResult: ErLayoutResult | null = null
   private manualPositions: Record<string, ErNodePosition> = {}
+  private isFittedGridLayout = false
   private compactMode = false
   private hideOrphans = false
   private collapseJunctions = false
@@ -220,6 +292,7 @@ export class ErDiagramView {
   private persistChainBySchema = new Map<string, Promise<void>>()
   private cachedPng: CachedPngPayload | null = null
   private toastTimer: ReturnType<typeof setTimeout> | null = null
+  private copyResetTimer: ReturnType<typeof setTimeout> | null = null
   private isDestroyed = false
 
   private cardById = new Map<string, HTMLDivElement>()
@@ -234,6 +307,67 @@ export class ErDiagramView {
     this.buildDom()
   }
 
+  public applyLocale(): void {
+    if (this.searchInputEl) {
+      this.searchInputEl.placeholder = t('studio.er.jumpPlaceholder')
+      this.searchInputEl.setAttribute('aria-label', t('studio.er.jumpAria'))
+    }
+    if (this.compactWrapEl && this.compactTextEl) {
+      this.compactWrapEl.title = t('studio.er.compactModeTitle')
+      this.compactTextEl.textContent = t('studio.er.compactMode')
+    }
+    if (this.hideOrphansWrapEl && this.hideOrphansTextEl) {
+      this.hideOrphansWrapEl.title = t('studio.er.hideOrphansTitle')
+      this.hideOrphansTextEl.textContent = t('studio.er.hideOrphans')
+    }
+    if (this.collapseJunctionsWrapEl && this.collapseJunctionsTextEl) {
+      this.collapseJunctionsWrapEl.title = t('studio.er.collapseJunctionsTitle')
+      this.collapseJunctionsTextEl.textContent = t('studio.er.collapseJunctions')
+    }
+    if (this.showExternalStubsWrapEl && this.showExternalStubsTextEl) {
+      this.showExternalStubsWrapEl.title = t('studio.er.externalTablesTitle')
+      this.showExternalStubsTextEl.textContent = t('studio.er.externalTables')
+    }
+    if (this.metaBadgeEl) {
+      this.metaBadgeEl.textContent = this.normalizedGraph
+        ? t('studio.er.summaryCounts', {
+            tables: this.normalizedGraph.nodes.length,
+            edges: this.normalizedGraph.edges.length,
+          })
+        : t('studio.er.zeroTables')
+    }
+    if (this.zoomOutBtnEl) this.zoomOutBtnEl.title = t('studio.er.zoomOutTitle')
+    if (this.zoomSelectEl) this.zoomSelectEl.setAttribute('aria-label', t('studio.er.zoomAria'))
+    if (this.zoomInBtnEl) this.zoomInBtnEl.title = t('studio.er.zoomInTitle')
+    if (this.fitBtnEl) {
+      this.fitBtnEl.textContent = t('studio.er.fit')
+      this.fitBtnEl.title = t('studio.er.fitTitle')
+    }
+    if (this.resetBtnEl) this.resetBtnEl.textContent = t('studio.er.resetLayout')
+    if (this.refreshBtnEl && !this.isLoadingGraph) {
+      this.refreshBtnEl.textContent = t('common.refresh')
+    }
+    if (this.copyMermaidBtnEl) {
+      const origCopyLabel = t('studio.er.copyMermaid')
+      this.copyMermaidBtnEl.dataset.origLabel = origCopyLabel
+      this.copyMermaidBtnEl.textContent = origCopyLabel
+      this.copyMermaidBtnEl.title = t('studio.er.copyMermaidTitle')
+    }
+    if (this.exportMmdBtnEl) this.exportMmdBtnEl.title = t('studio.er.exportMmdTitle')
+    if (this.exportDotBtnEl) this.exportDotBtnEl.title = t('studio.er.exportDotTitle')
+    if (this.exportSvgBtnEl) this.exportSvgBtnEl.title = t('studio.er.exportSvgTitle')
+    if (this.exportPngBtnEl) this.exportPngBtnEl.title = t('studio.er.exportPngTitle')
+    if (this.emptyOverlayEl) {
+      if (this.emptyStateKind === 'select-connection') {
+        this.emptyOverlayEl.textContent = t('studio.er.selectConnection')
+      } else if (this.emptyStateKind === 'building') {
+        this.emptyOverlayEl.textContent = t('studio.er.building')
+      } else if (this.emptyStateKind === 'no-tables') {
+        this.emptyOverlayEl.textContent = t('studio.er.noTables')
+      }
+    }
+  }
+
   private buildDom(): void {
     this.container.innerHTML = ''
 
@@ -246,8 +380,8 @@ export class ErDiagramView {
     const searchInput = document.createElement('input')
     searchInput.type = 'search'
     searchInput.className = 'datanoa-filter-input datanoa-er-search'
-    searchInput.placeholder = 'Jump to table...'
-    searchInput.setAttribute('aria-label', 'Jump to table in ER diagram')
+    searchInput.placeholder = t('studio.er.jumpPlaceholder')
+    searchInput.setAttribute('aria-label', t('studio.er.jumpAria'))
     searchInput.dataset.erSearch = 'true'
     searchInput.addEventListener('input', () => {
       this.searchQuery = searchInput.value.trim().toLowerCase()
@@ -266,7 +400,7 @@ export class ErDiagramView {
       key: 'compactMode' | 'hideOrphans' | 'collapseJunctions' | 'showExternalStubs',
       label: string,
       title: string
-    ): HTMLInputElement => {
+    ): { input: HTMLInputElement; wrap: HTMLLabelElement; span: HTMLSpanElement } => {
       const wrap = document.createElement('label')
       wrap.className = 'datanoa-er-toggle-label'
       wrap.title = title
@@ -278,14 +412,17 @@ export class ErDiagramView {
       wrap.appendChild(cb)
       wrap.appendChild(span)
       leftGroup.appendChild(wrap)
-      return cb
+      return { input: cb, wrap, span }
     }
 
-    this.compactToggleEl = makeToggle(
+    const compactToggle = makeToggle(
       'compactMode',
-      'Compact (PK/FK)',
-      'Show only Primary Key and Foreign Key columns'
+      t('studio.er.compactMode'),
+      t('studio.er.compactModeTitle')
     )
+    this.compactWrapEl = compactToggle.wrap
+    this.compactTextEl = compactToggle.span
+    this.compactToggleEl = compactToggle.input
     this.compactToggleEl.addEventListener('change', () => {
       this.compactMode = Boolean(this.compactToggleEl?.checked)
       this.dirtyToggles.compactMode = true
@@ -293,11 +430,14 @@ export class ErDiagramView {
       this.schedulePersistLayoutState()
     })
 
-    this.hideOrphansToggleEl = makeToggle(
+    const hideOrphansToggle = makeToggle(
       'hideOrphans',
-      'Hide Orphans',
-      'Hide disconnected tables with no foreign keys'
+      t('studio.er.hideOrphans'),
+      t('studio.er.hideOrphansTitle')
     )
+    this.hideOrphansWrapEl = hideOrphansToggle.wrap
+    this.hideOrphansTextEl = hideOrphansToggle.span
+    this.hideOrphansToggleEl = hideOrphansToggle.input
     this.hideOrphansToggleEl.addEventListener('change', () => {
       this.hideOrphans = Boolean(this.hideOrphansToggleEl?.checked)
       this.dirtyToggles.hideOrphans = true
@@ -305,11 +445,14 @@ export class ErDiagramView {
       this.schedulePersistLayoutState()
     })
 
-    this.collapseJunctionsToggleEl = makeToggle(
+    const collapseJunctionsToggle = makeToggle(
       'collapseJunctions',
-      'Collapse M:N',
-      'Collapse pure many-to-many junction tables into direct edges'
+      t('studio.er.collapseJunctions'),
+      t('studio.er.collapseJunctionsTitle')
     )
+    this.collapseJunctionsWrapEl = collapseJunctionsToggle.wrap
+    this.collapseJunctionsTextEl = collapseJunctionsToggle.span
+    this.collapseJunctionsToggleEl = collapseJunctionsToggle.input
     this.collapseJunctionsToggleEl.addEventListener('change', () => {
       this.collapseJunctions = Boolean(this.collapseJunctionsToggleEl?.checked)
       this.dirtyToggles.collapseJunctions = true
@@ -317,11 +460,14 @@ export class ErDiagramView {
       this.schedulePersistLayoutState()
     })
 
-    this.showExternalStubsToggleEl = makeToggle(
+    const showExternalStubsToggle = makeToggle(
       'showExternalStubs',
-      'External tables',
-      'Show referenced tables outside the active schema'
+      t('studio.er.externalTables'),
+      t('studio.er.externalTablesTitle')
     )
+    this.showExternalStubsWrapEl = showExternalStubsToggle.wrap
+    this.showExternalStubsTextEl = showExternalStubsToggle.span
+    this.showExternalStubsToggleEl = showExternalStubsToggle.input
     this.showExternalStubsToggleEl.checked = this.showExternalStubs
     this.showExternalStubsToggleEl.addEventListener('change', () => {
       this.showExternalStubs = Boolean(this.showExternalStubsToggleEl?.checked)
@@ -330,7 +476,7 @@ export class ErDiagramView {
 
     const metaBadge = document.createElement('span')
     metaBadge.className = 'datanoa-badge datanoa-er-meta-badge'
-    metaBadge.textContent = '0 tables'
+    metaBadge.textContent = t('studio.er.zeroTables')
     leftGroup.appendChild(metaBadge)
     this.metaBadgeEl = metaBadge
 
@@ -341,15 +487,16 @@ export class ErDiagramView {
     zoomOutBtn.type = 'button'
     zoomOutBtn.className = 'datanoa-btn datanoa-btn-sm'
     zoomOutBtn.textContent = '−'
-    zoomOutBtn.title = 'Zoom Out'
+    zoomOutBtn.title = t('studio.er.zoomOutTitle')
     zoomOutBtn.dataset.erZoom = 'out'
     zoomOutBtn.addEventListener('click', () => {
       this.setZoom(nextZoomStep(this.zoom, -1))
     })
+    this.zoomOutBtnEl = zoomOutBtn
 
     const zoomSel = document.createElement('select')
     zoomSel.className = 'datanoa-select datanoa-select-sm datanoa-er-zoom-select'
-    zoomSel.setAttribute('aria-label', 'ER Diagram Zoom')
+    zoomSel.setAttribute('aria-label', t('studio.er.zoomAria'))
     for (const z of ER_ZOOM_LADDER) {
       const opt = document.createElement('option')
       opt.value = String(z)
@@ -368,26 +515,28 @@ export class ErDiagramView {
     zoomInBtn.type = 'button'
     zoomInBtn.className = 'datanoa-btn datanoa-btn-sm'
     zoomInBtn.textContent = '+'
-    zoomInBtn.title = 'Zoom In'
+    zoomInBtn.title = t('studio.er.zoomInTitle')
     zoomInBtn.dataset.erZoom = 'in'
     zoomInBtn.addEventListener('click', () => {
       this.setZoom(nextZoomStep(this.zoom, 1))
     })
+    this.zoomInBtnEl = zoomInBtn
 
     const fitBtn = document.createElement('button')
     fitBtn.type = 'button'
     fitBtn.className = 'datanoa-btn datanoa-btn-sm'
-    fitBtn.textContent = 'Fit'
-    fitBtn.title = 'Fit diagram in view'
+    fitBtn.textContent = t('studio.er.fit')
+    fitBtn.title = t('studio.er.fitTitle')
     fitBtn.dataset.erZoom = 'fit'
     fitBtn.addEventListener('click', () => {
-      this.applySmartFitZoom()
+      this.fitDiagramToView()
     })
+    this.fitBtnEl = fitBtn
 
     const resetBtn = document.createElement('button')
     resetBtn.type = 'button'
     resetBtn.className = 'datanoa-btn datanoa-btn-sm'
-    resetBtn.textContent = 'Reset Layout'
+    resetBtn.textContent = t('studio.er.resetLayout')
     resetBtn.dataset.erAction = 'reset'
     resetBtn.addEventListener('click', () => {
       void this.resetLayout()
@@ -397,7 +546,7 @@ export class ErDiagramView {
     const refreshBtn = document.createElement('button')
     refreshBtn.type = 'button'
     refreshBtn.className = 'datanoa-btn datanoa-btn-sm'
-    refreshBtn.textContent = 'Refresh'
+    refreshBtn.textContent = t('common.refresh')
     refreshBtn.dataset.erAction = 'refresh'
     refreshBtn.addEventListener('click', () => {
       if (this.activeConnectionId) {
@@ -434,11 +583,11 @@ export class ErDiagramView {
     rightGroup.appendChild(fitBtn)
     rightGroup.appendChild(resetBtn)
     rightGroup.appendChild(refreshBtn)
-    addExportBtn('mmd', '.mmd', 'Export Mermaid ER diagram (.mmd)')
-    addExportBtn('copy-mmd', 'Copy Mermaid', 'Copy Mermaid erDiagram syntax to clipboard')
-    addExportBtn('gv', '.gv', 'Export Graphviz DOT (.gv)')
-    addExportBtn('svg', '.svg', 'Export standalone SVG (.svg)')
-    this.exportPngBtnEl = addExportBtn('png', '.png', 'Export high-DPI PNG (.png)')
+    this.copyMermaidBtnEl = addExportBtn('copy-mmd', t('studio.er.copyMermaid'), t('studio.er.copyMermaidTitle'))
+    this.exportMmdBtnEl = addExportBtn('mmd', '.mmd', t('studio.er.exportMmdTitle')) // i18n-ignore: file extension label
+    this.exportDotBtnEl = addExportBtn('gv', '.gv', t('studio.er.exportDotTitle')) // i18n-ignore: file extension label
+    this.exportSvgBtnEl = addExportBtn('svg', '.svg', t('studio.er.exportSvgTitle')) // i18n-ignore: file extension label
+    this.exportPngBtnEl = addExportBtn('png', '.png', t('studio.er.exportPngTitle')) // i18n-ignore: file extension label
 
     toolbar.appendChild(leftGroup)
     toolbar.appendChild(rightGroup)
@@ -464,7 +613,8 @@ export class ErDiagramView {
 
     const emptyOverlay = document.createElement('div')
     emptyOverlay.className = 'datanoa-er-empty'
-    emptyOverlay.textContent = 'Select a database connection to view its ER Diagram.'
+    emptyOverlay.textContent = t('studio.er.selectConnection')
+    this.emptyStateKind = 'select-connection'
     viewport.appendChild(emptyOverlay)
 
     const toast = document.createElement('div')
@@ -596,6 +746,8 @@ export class ErDiagramView {
 
   public clear(): void {
     this.flushPendingLayoutSave(true)
+    this.cleanupActiveDrag()
+    setButtonLoading(this.refreshBtnEl, false)
     this.loadSeq += 1
     this.renderRevision += 1
     this.activeConnectionId = null
@@ -606,6 +758,7 @@ export class ErDiagramView {
     this.normalizedGraph = null
     this.layoutResult = null
     this.manualPositions = {}
+    this.isFittedGridLayout = false
     this.serverPositions = {}
     this.layoutRevision = 0
     this.dirtyPositionIds.clear()
@@ -618,10 +771,11 @@ export class ErDiagramView {
     this.cardById.clear()
     if (this.cardsLayerEl) this.cardsLayerEl.innerHTML = ''
     if (this.edgesSvgEl) this.edgesSvgEl.innerHTML = ''
-    if (this.metaBadgeEl) this.metaBadgeEl.textContent = '0 tables'
+    if (this.metaBadgeEl) this.metaBadgeEl.textContent = t('studio.er.zeroTables')
     if (this.emptyOverlayEl) {
       this.emptyOverlayEl.style.display = 'flex'
-      this.emptyOverlayEl.textContent = 'Select a database connection to view its ER Diagram.'
+      this.emptyOverlayEl.textContent = t('studio.er.selectConnection')
+      this.emptyStateKind = 'select-connection'
     }
   }
 
@@ -655,14 +809,15 @@ export class ErDiagramView {
       this.cardById.clear()
       if (this.cardsLayerEl) this.cardsLayerEl.innerHTML = ''
       if (this.edgesSvgEl) this.edgesSvgEl.innerHTML = ''
-      if (this.metaBadgeEl) this.metaBadgeEl.textContent = '0 tables'
+      if (this.metaBadgeEl) this.metaBadgeEl.textContent = t('studio.er.zeroTables')
     }
 
     if (this.emptyOverlayEl) {
       this.emptyOverlayEl.style.display = 'flex'
-      this.emptyOverlayEl.textContent = 'Building ER Diagram...'
+      this.emptyOverlayEl.textContent = t('studio.er.building')
+      this.emptyStateKind = 'building'
     }
-    setButtonLoading(this.refreshBtnEl, true, 'Loading...')
+    setButtonLoading(this.refreshBtnEl, true, t('common.loading'))
 
     const schemaKey = buildErSchemaKey(opts.connectionId, opts.schema)
     const pendingPersistForSchema = this.persistChainBySchema.get(schemaKey)
@@ -704,6 +859,7 @@ export class ErDiagramView {
             : 0
       this.serverPositions = savedEntry?.positions ? { ...savedEntry.positions } : {}
       this.manualPositions = savedEntry?.positions ? { ...savedEntry.positions } : {}
+      this.isFittedGridLayout = false
       this.dirtyPositionIds.clear()
       this.dirtyToggles = { compactMode: false, hideOrphans: false, collapseJunctions: false }
       this.compactMode = Boolean(savedEntry?.compactMode)
@@ -719,8 +875,13 @@ export class ErDiagramView {
       this.recomputeAndRender(true)
       this.isLoadingGraph = false
       const count = this.normalizedGraph?.nodes.length ?? 0
-      const truncSuffix = graph.truncated ? ` (showing ${count}/${graph.totalTableCount ?? count})` : ''
-      this.onUpdateStatus(`ER Diagram ready${truncSuffix}`, this.formatGraphMetrics())
+      const truncSuffix = graph.truncated
+        ? t('studio.er.readyShowing', {
+            count,
+            total: graph.totalTableCount ?? count,
+          })
+        : ''
+      this.onUpdateStatus(t('studio.er.ready', { truncSuffix }), this.formatGraphMetrics())
       const pendingFocus = this.pendingFocusTarget
       if (pendingFocus) {
         this.pendingFocusTarget = null
@@ -740,9 +901,10 @@ export class ErDiagramView {
       if (this.edgesSvgEl) this.edgesSvgEl.innerHTML = ''
       if (this.emptyOverlayEl) {
         this.emptyOverlayEl.style.display = 'flex'
-        this.emptyOverlayEl.textContent = `Failed to load ER Diagram: ${msg}`
+        this.emptyOverlayEl.textContent = t('studio.er.loadFailed', { message: msg })
+        this.emptyStateKind = 'error'
       }
-      this.onUpdateStatus(`ER Diagram error: ${msg}`)
+      this.onUpdateStatus(t('studio.er.errorStatus', { message: msg }))
     } finally {
       if (!this.isDestroyed && seq === this.loadSeq) {
         this.isLoadingGraph = false
@@ -761,17 +923,34 @@ export class ErDiagramView {
     })
     this.normalizedGraph = normalized
 
-    // Preserve new tables to the right of existing manual positions without destroying user layout
-    const layout = computeErLayout(normalized, {
-      compactMode: this.compactMode,
-      manualPositions: this.manualPositions,
-    })
+    const vw = this.viewportEl?.clientWidth || 900
+    const vh = this.viewportEl?.clientHeight || 560
+    // Re-run neat grid if Fit is currently active (e.g. Compact or filter toggled right after Fit)
+    const layout = this.isFittedGridLayout
+      ? computeErLayout(normalized, {
+          compactMode: this.compactMode,
+          layoutMode: 'grid',
+          viewportWidth: vw,
+          viewportHeight: vh,
+        })
+      : computeErLayout(normalized, {
+          compactMode: this.compactMode,
+          manualPositions: this.manualPositions,
+        })
+    if (this.isFittedGridLayout) {
+      for (const ln of layout.nodes) {
+        this.manualPositions[ln.id] = { x: ln.x, y: ln.y }
+      }
+    }
     this.layoutResult = layout
     this.renderRevision += 1
     this.cachedPng = null
 
     if (this.metaBadgeEl) {
-      this.metaBadgeEl.textContent = `${normalized.nodes.length} tables · ${normalized.edges.length} FK`
+      this.metaBadgeEl.textContent = t('studio.er.summaryCounts', {
+        tables: normalized.nodes.length,
+        edges: normalized.edges.length,
+      })
     }
 
     this.renderLayoutDom(layout)
@@ -796,7 +975,8 @@ export class ErDiagramView {
     if (layout.nodes.length === 0) {
       if (this.emptyOverlayEl) {
         this.emptyOverlayEl.style.display = 'flex'
-        this.emptyOverlayEl.textContent = 'No tables to display in ER Diagram.'
+        this.emptyOverlayEl.textContent = t('studio.er.noTables')
+        this.emptyStateKind = 'no-tables'
       }
       return
     }
@@ -1014,6 +1194,7 @@ export class ErDiagramView {
 
   private moveNodePosition(nodeId: string, nextX: number, nextY: number): void {
     if (!this.layoutResult || !this.normalizedGraph) return
+    this.isFittedGridLayout = false
     const prevManual: Record<string, ErNodePosition> = {}
     for (const [id, pos] of Object.entries(this.manualPositions)) {
       prevManual[id] = { x: pos.x, y: pos.y }
@@ -1233,6 +1414,7 @@ export class ErDiagramView {
     }
     const targetResetSeq = ++this.layoutResetSeq
     this.manualPositions = {}
+    this.isFittedGridLayout = false
     this.serverPositions = {}
     this.layoutRevision = 0
     this.dirtyPositionIds.clear()
@@ -1246,7 +1428,7 @@ export class ErDiagramView {
     if (this.collapseJunctionsToggleEl) this.collapseJunctionsToggleEl.checked = false
     if (this.showExternalStubsToggleEl) this.showExternalStubsToggleEl.checked = true
     this.recomputeAndRender(true)
-    this.onUpdateStatus('ER Diagram layout reset')
+    this.onUpdateStatus(t('studio.er.layoutReset'))
     if (this.activeConnectionId) {
       const schemaKey = buildErSchemaKey(this.activeConnectionId, this.activeSchema)
       await this.queuePersistForSchema(schemaKey, async () => {
@@ -1282,6 +1464,41 @@ export class ErDiagramView {
     this.applyViewportTransform()
   }
 
+  /** Arranges visible tables neatly side-by-side and fits the full diagram into the viewport. */
+  public fitDiagramToView(): void {
+    if (this.isDestroyed || !this.normalizedGraph || !this.layoutResult || !this.viewportEl) return
+    if (this.normalizedGraph.nodes.length === 0) return
+    const vw = this.viewportEl.clientWidth || 900
+    const vh = this.viewportEl.clientHeight || 560
+    const neatLayout = computeErLayout(this.normalizedGraph, {
+      compactMode: this.compactMode,
+      layoutMode: 'grid',
+      viewportWidth: vw,
+      viewportHeight: vh,
+    })
+    this.layoutResult = neatLayout
+    this.isFittedGridLayout = true
+    this.renderRevision += 1
+    this.cachedPng = null
+
+    const nextManual: Record<string, ErNodePosition> = { ...this.manualPositions }
+    for (const ln of neatLayout.nodes) {
+      nextManual[ln.id] = { x: ln.x, y: ln.y }
+      this.dirtyPositionIds.add(ln.id)
+    }
+    this.manualPositions = nextManual
+
+    this.renderLayoutDom(neatLayout)
+    const { zoom, panX, panY } = computeFitViewportTransform(neatLayout, vw, vh)
+    this.zoom = zoom
+    this.panX = panX
+    this.panY = panY
+    this.applyViewportTransform()
+    this.applySearchHighlight(false)
+    this.schedulePersistLayoutState()
+    this.onUpdateStatus(t('studio.er.fitted'), this.formatGraphMetrics())
+  }
+
   private applyViewportTransform(): void {
     const worldEl = this.worldEl
     const viewportEl = this.viewportEl
@@ -1308,7 +1525,7 @@ export class ErDiagramView {
   private formatGraphMetrics(): string {
     const count = this.normalizedGraph?.nodes.length ?? 0
     const edgeCount = this.normalizedGraph?.edges.length ?? 0
-    return `${count} tables · ${edgeCount} relations`
+    return t('studio.er.summaryRelations', { tables: count, edges: edgeCount })
   }
 
   private nodeMatchesSchema(node: { schema: string }, targetSchema: string): boolean {
@@ -1368,13 +1585,13 @@ export class ErDiagramView {
       )
       this.onUpdateStatus(
         hiddenByFilter
-          ? `Table "${trimmed}" is hidden by ER filter`
-          : `Table "${trimmed}" not in ER Diagram`
+          ? t('studio.er.tableHiddenByFilter', { name: trimmed })
+          : t('studio.er.tableNotInDiagram', { name: trimmed })
       )
       return false
     }
     const centered = this.centerOnNode(node)
-    this.onUpdateStatus(`Focused ${node.node.name}`, this.formatGraphMetrics())
+    this.onUpdateStatus(t('studio.er.focusedTable', { table: node.node.name }), this.formatGraphMetrics())
     return centered
   }
 
@@ -1405,11 +1622,11 @@ export class ErDiagramView {
     }
     toast.innerHTML = ''
     const msg = document.createElement('span')
-    msg.textContent = 'PNG rendered — click Save PNG to download.'
+    msg.textContent = t('studio.er.pngReady')
     const btn = document.createElement('button')
     btn.type = 'button'
     btn.className = 'datanoa-btn datanoa-btn-sm datanoa-btn-primary'
-    btn.textContent = 'Save PNG'
+    btn.textContent = t('studio.er.savePng')
     btn.dataset.erAction = 'save-cached-png'
     btn.addEventListener('click', () => {
       if (
@@ -1422,7 +1639,7 @@ export class ErDiagramView {
         void downloadBinaryFile(payload.buffer, payload.filename, 'image/png').then((res) => {
           if (!this.isPngPayloadCurrent(payload)) return
           if (res === 'saved') {
-            this.onUpdateStatus(`Exported ${payload.filename}`)
+            this.onUpdateStatus(t('studio.er.exportedFile', { filename: payload.filename }))
             toast.style.display = 'none'
           }
         })
@@ -1449,7 +1666,7 @@ export class ErDiagramView {
       this.loadedGraphConnectionId !== this.activeConnectionId ||
       this.loadedGraphSchema !== this.activeSchema
     ) {
-      this.onUpdateStatus('No ER Diagram loaded to export')
+      this.onUpdateStatus(t('studio.er.noDiagramLoaded'))
       return
     }
     const baseName = `${(this.loadedGraphSchema || 'schema').replace(/[^A-Za-z0-9_-]/g, '_')}-er-diagram`
@@ -1457,47 +1674,52 @@ export class ErDiagramView {
     if (kind === 'copy-mmd') {
       const mmd = exportErToMermaid(this.normalizedGraph)
       const copied = await copyTextToClipboardAsync(mmd)
+      if (this.isDestroyed) return
       if (copied) {
-        const extBtn = triggerBtn as HTMLButtonElement & {
-          _copyResetTimer?: ReturnType<typeof setTimeout>
+        if (this.copyResetTimer !== null) {
+          clearTimeout(this.copyResetTimer)
+          this.copyResetTimer = null
         }
-        if (extBtn._copyResetTimer !== undefined) {
-          clearTimeout(extBtn._copyResetTimer)
-        }
-        const orig = triggerBtn.dataset.origLabel || triggerBtn.textContent || 'Copy'
+        const orig = triggerBtn.dataset.origLabel || triggerBtn.textContent || t('studio.er.copyMermaid')
         triggerBtn.dataset.origLabel = orig
-        triggerBtn.textContent = 'Copied'
-        extBtn._copyResetTimer = setTimeout(() => {
-          extBtn._copyResetTimer = undefined
+        triggerBtn.textContent = t('common.copied')
+        this.copyResetTimer = setTimeout(() => {
+          this.copyResetTimer = null
           if (!this.isDestroyed) {
-            triggerBtn.textContent = orig
+            triggerBtn.textContent = triggerBtn.dataset.origLabel || t('studio.er.copyMermaid')
           }
         }, 1200)
-        this.onUpdateStatus('Copied Mermaid ER diagram to clipboard')
+        this.onUpdateStatus(t('studio.er.copiedMermaid'))
       } else {
-        this.onUpdateStatus('Failed to copy Mermaid ER diagram to clipboard')
+        this.onUpdateStatus(t('studio.er.copyMermaidFailed'))
       }
       return
     }
     if (kind === 'mmd') {
       const mmd = exportErToMermaid(this.normalizedGraph)
-      const res = await downloadTextFile(mmd, `${baseName}.mmd`, 'text/plain;charset=utf-8')
-      if (res === 'saved') this.onUpdateStatus(`Exported ${baseName}.mmd`)
+      const filename = `${baseName}.mmd`
+      const res = await downloadTextFile(mmd, filename, 'text/plain;charset=utf-8')
+      if (res === 'saved') this.onUpdateStatus(t('studio.er.exportedFile', { filename }))
       return
     }
     if (kind === 'gv') {
       const gv = exportErToGraphvizDot(this.normalizedGraph)
-      const res = await downloadTextFile(gv, `${baseName}.gv`, 'text/vnd.graphviz;charset=utf-8')
-      if (res === 'saved') this.onUpdateStatus(`Exported ${baseName}.gv`)
+      const filename = `${baseName}.gv`
+      const res = await downloadTextFile(gv, filename, 'text/vnd.graphviz;charset=utf-8')
+      if (res === 'saved') this.onUpdateStatus(t('studio.er.exportedFile', { filename }))
       return
     }
     const buildExportSvgPayload = (): { svg: string; width: number; height: number } => {
       const graph = this.normalizedGraph as NormalizedErGraph
       const baseLayout = this.layoutResult as ErLayoutResult
+      const vw = this.viewportEl?.clientWidth || 900
+      const vh = this.viewportEl?.clientHeight || 560
       const fullLayout = this.compactMode
         ? computeErLayout(graph, {
             compactMode: false,
-            manualPositions: this.manualPositions,
+            ...(this.isFittedGridLayout
+              ? { layoutMode: 'grid', viewportWidth: vw, viewportHeight: vh }
+              : { manualPositions: this.manualPositions }),
           })
         : baseLayout
       const svg = exportErToSvg(graph, fullLayout, {
@@ -1514,8 +1736,9 @@ export class ErDiagramView {
     }
     if (kind === 'svg') {
       const { svg } = buildExportSvgPayload()
-      const res = await downloadTextFile(svg, `${baseName}.svg`, 'image/svg+xml;charset=utf-8')
-      if (res === 'saved') this.onUpdateStatus(`Exported ${baseName}.svg`)
+      const filename = `${baseName}.svg`
+      const res = await downloadTextFile(svg, filename, 'image/svg+xml;charset=utf-8')
+      if (res === 'saved') this.onUpdateStatus(t('studio.er.exportedFile', { filename }))
       return
     }
 
@@ -1534,7 +1757,7 @@ export class ErDiagramView {
       const cachedRes = await downloadBinaryFile(cached.buffer, cached.filename, 'image/png')
       if (!this.isPngPayloadCurrent(cached)) return
       if (cachedRes === 'saved') {
-        this.onUpdateStatus(`Exported ${cached.filename}`)
+        this.onUpdateStatus(t('studio.er.exportedFile', { filename: cached.filename }))
       } else if (cachedRes === 'failed') {
         this.showPngRetryToast(cached)
       }
@@ -1546,7 +1769,7 @@ export class ErDiagramView {
     const rasterResetSeq = this.layoutResetSeq
     const rasterLoadSeq = this.loadSeq
     const { svg, width: exportWidth, height: exportHeight } = buildExportSvgPayload()
-    setButtonLoading(this.exportPngBtnEl, true, 'PNG...')
+    setButtonLoading(this.exportPngBtnEl, true, t('studio.er.exportPngBtn'))
     try {
       const buffer = await rasterizeErSvgToPngArrayBuffer(
         svg,
@@ -1576,7 +1799,7 @@ export class ErDiagramView {
       const res = await downloadBinaryFile(buffer, payload.filename, 'image/png')
       if (!this.isPngPayloadCurrent(payload)) return
       if (res === 'saved') {
-        this.onUpdateStatus(`Exported ${payload.filename}`)
+        this.onUpdateStatus(t('studio.er.exportedFile', { filename: payload.filename }))
       } else if (res === 'failed') {
         this.showPngRetryToast(payload)
       }
@@ -1591,7 +1814,7 @@ export class ErDiagramView {
         return
       }
       const msg = err instanceof Error ? err.message : String(err)
-      this.onUpdateStatus(`PNG export failed: ${msg}`)
+      this.onUpdateStatus(t('studio.er.pngExportFailed', { message: msg }))
     } finally {
       setButtonLoading(this.exportPngBtnEl, false)
     }
@@ -1614,6 +1837,10 @@ export class ErDiagramView {
     if (this.toastTimer !== null) {
       clearTimeout(this.toastTimer)
       this.toastTimer = null
+    }
+    if (this.copyResetTimer !== null) {
+      clearTimeout(this.copyResetTimer)
+      this.copyResetTimer = null
     }
     for (const dispose of this.disposables) {
       dispose()

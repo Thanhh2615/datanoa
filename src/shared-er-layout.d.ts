@@ -44,8 +44,13 @@ export interface ErLayoutResult {
   bounds: ErLayoutBounds
 }
 
+export type ErLayoutMode = 'auto' | 'grid'
+
 export interface ComputeErLayoutOptions {
   compactMode?: boolean
+  layoutMode?: ErLayoutMode
+  viewportWidth?: number
+  viewportHeight?: number
   manualPositions?: Record<string, ErNodePosition>
 }
 

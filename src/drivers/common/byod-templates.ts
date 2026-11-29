@@ -13,9 +13,20 @@ const BYOD_SQL_READONLY_GUARD_SNIPPET = String.raw`function stripLeadingSqlComme
 }
 function assertReadOnlySql(sql, allowedLeadRe) {
   const clean = stripLeadingSqlComments(sql)
-  const noComments = clean.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/--[^\r\n]*/g, ' ').replace(/'(?:''|\\.|[^'\\])*'/g, "''")
-  if (!allowedLeadRe.test(noComments.trim()) || /\b(?:INSERT|UPDATE|DELETE|MERGE|DROP|ALTER|CREATE|TRUNCATE|COPY|ATTACH|DETACH|PUT|GET|BATCH|EXEC|EXECUTE|CALL|GRANT|REVOKE|VACUUM|PRAGMA\s+\w+\s*=)\b/i.test(noComments)) {
-    throw new Error('Connection is read-only.')
+  if (!clean) throw new Error('Connection is read-only.')
+  const stripCommentsOnly = clean.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/--[^\r\n]*/g, ' ')
+  if (/\/\*/.test(stripCommentsOnly)) throw new Error('Connection is read-only.')
+  const blockedRe = /\b(?:INSERT|UPDATE|DELETE|MERGE|DROP|ALTER|CREATE|TRUNCATE|COPY|ATTACH|DETACH|PUT|GET|BATCH|EXEC|EXECUTE|CALL|GRANT|REVOKE|VACUUM|INTO|DBCC|BACKUP|RESTORE|BEGIN|SET|PRAGMA\s+\w+\s*=)\b/i
+  for (const strRe of [/'(?:''|[^'])*'/g, /'(?:''|\\.|[^'\\])*'/g]) {
+    const stripped = stripCommentsOnly.replace(strRe, "''")
+    if (stripped.includes("'")) throw new Error('Connection is read-only.')
+    const parts = stripped.split(';').map((p) => p.trim()).filter(Boolean)
+    if (parts.length === 0) throw new Error('Connection is read-only.')
+    for (const part of parts) {
+      if (!allowedLeadRe.test(part) || blockedRe.test(part)) {
+        throw new Error('Connection is read-only.')
+      }
+    }
   }
 }`
 
@@ -73,6 +84,20 @@ const BYOD_OPTIONS_PARSER_SNIPPET = String.raw`function parseKeyValueOrJsonOptio
   }
   return out
 }`
+
+const BYOD_TEST_CONNECTION_SNIPPET = String.raw`  async testConnection(profile, password, tlsOptions) {
+    let session
+    try {
+      session = await this.createSession(profile, password, tlsOptions)
+      return await session.test()
+    } catch (err) {
+      return { ok: false, message: err instanceof Error ? err.message : String(err) }
+    } finally {
+      try {
+        if (session) await session.close()
+      } catch {}
+    }
+  },`
 
 export function getCanonicalByodStarterCode(driverId: string): string {
   const id = driverId.trim().toLowerCase()
@@ -229,10 +254,7 @@ export default {
       setAutoCommit: async () => ({ ...TX_UNSUPPORTED }),
     }
   },
-  async testConnection(profile, password) {
-    const session = await this.createSession(profile, password)
-    try { return await session.test() } finally { await session.close().catch(() => {}) }
-  },
+${BYOD_TEST_CONNECTION_SNIPPET}
 }
 `
   }
@@ -411,10 +433,7 @@ export default {
       setAutoCommit: async () => ({ ...TX_UNSUPPORTED }),
     }
   },
-  async testConnection(profile, password) {
-    const session = await this.createSession(profile, password)
-    try { return await session.test() } finally { await session.close().catch(() => {}) }
-  },
+${BYOD_TEST_CONNECTION_SNIPPET}
 }
 `
   }
@@ -537,10 +556,7 @@ export default {
       setAutoCommit: async () => ({ ...TX_UNSUPPORTED }),
     }
   },
-  async testConnection(profile, password) {
-    const session = await this.createSession(profile, password)
-    try { return await session.test() } finally { await session.close().catch(() => {}) }
-  },
+${BYOD_TEST_CONNECTION_SNIPPET}
 }
 `
   }
@@ -690,10 +706,7 @@ export default {
       setAutoCommit: async () => ({ ...TX_UNSUPPORTED }),
     }
   },
-  async testConnection(profile, password) {
-    const session = await this.createSession(profile, password)
-    try { return await session.test() } finally { await session.close().catch(() => {}) }
-  },
+${BYOD_TEST_CONNECTION_SNIPPET}
 }
 `
   }
@@ -704,16 +717,59 @@ import { Client } from '@elastic/elasticsearch'
 
 const TX_UNSUPPORTED = { supported: false, autoCommit: true, active: false, statementCount: 0 }
 
+function formatElasticsearchError(err, node, hasAuth) {
+  const status = err?.meta?.statusCode ?? err?.statusCode
+  const bodyErr = err?.meta?.body?.error
+  const rootReason = bodyErr?.root_cause?.[0]?.reason
+  const reason =
+    typeof rootReason === 'string' && rootReason
+      ? rootReason
+      : typeof bodyErr?.reason === 'string' && bodyErr.reason
+        ? bodyErr.reason
+        : typeof bodyErr === 'string'
+          ? bodyErr
+          : ''
+  const errType = typeof bodyErr?.type === 'string' ? bodyErr.type : ''
+  const baseMsg =
+    reason || (err instanceof Error ? err.message : String(err || 'Elasticsearch request failed'))
+  const prefix = status ? 'HTTP ' + status + (errType ? ' (' + errType + ')' : '') + ': ' : ''
+  const full = prefix + baseMsg
+  if (status === 401 && (/\\.elastic\\.cloud\\b/i.test(String(node || '')) || !hasAuth)) {
+    return (
+      full +
+      ' — For Elastic Cloud Serverless, leave Username blank and paste your Base64 API Key in the Password field.'
+    )
+  }
+  return full
+}
+
 export default {
   type: 'elasticsearch',
-  async createSession(profile, password) {
+  async createSession(profile, password, tlsOptions) {
     const node =
       profile.url ||
       (profile.ssl ? 'https' : 'http') + '://' + (profile.host || 'localhost') + ':' + (Number(profile.port) || 9200)
+    const trimmedUser = String(profile.user || '').trim()
+    const isApiKeyMarker = /^api[-_]?key$/i.test(trimmedUser)
+    const auth =
+      trimmedUser && !isApiKeyMarker
+        ? { username: trimmedUser, password: password || '' }
+        : password
+          ? { apiKey: password }
+          : undefined
+    const useTls = /^https:\\/\\//i.test(node)
+    const tlsServername = String(tlsOptions?.tlsServername || profile.tlsServername || '').trim()
     const client = new Client({
       node,
-      ...(profile.user ? { auth: { username: profile.user, password: password || '' } } : {}),
-      ...(profile.ssl ? { tls: { rejectUnauthorized: Boolean(profile.sslRejectUnauthorized ?? (profile.sslMode !== 'require')) } } : {}),
+      ...(auth ? { auth } : {}),
+      ...(useTls
+        ? {
+            tls: {
+              rejectUnauthorized: Boolean(profile.sslRejectUnauthorized ?? (profile.sslMode !== 'require')),
+              ...(tlsServername ? { servername: tlsServername } : {}),
+            },
+          }
+        : {}),
     })
     let closed = false
 
@@ -741,8 +797,15 @@ export default {
       profile,
       isAlive: () => !closed,
       test: async () => {
-        await client.ping()
-        return { ok: true, message: 'Elasticsearch connection valid' }
+        try {
+          const alive = await client.ping()
+          if (alive === false) {
+            return { ok: false, message: 'Elasticsearch ping returned false' }
+          }
+          return { ok: true, message: 'Elasticsearch connection valid' }
+        } catch (err) {
+          return { ok: false, message: formatElasticsearchError(err, node, Boolean(auth)) }
+        }
       },
       close: async () => {
         if (closed) return
@@ -750,10 +813,31 @@ export default {
         await client.close()
       },
       listObjects: async () => {
-        const indices = await client.cat.indices({ format: 'json' })
-        return (indices || [])
-          .filter((idx) => idx.index && !String(idx.index).startsWith('.'))
-          .map((idx) => ({ schema: 'default', name: String(idx.index), kind: 'table' }))
+        try {
+          const indices = await client.cat.indices({ format: 'json' })
+          if (Array.isArray(indices)) {
+            return indices
+              .filter((idx) => idx?.index && !String(idx.index).startsWith('.'))
+              .map((idx) => ({ schema: 'default', name: String(idx.index), kind: 'table' }))
+          }
+        } catch {
+          // Elastic Cloud Serverless may restrict _cat/indices; fall back to getAlias / getMapping
+        }
+        let fallbackMap = null
+        if (typeof client.indices?.getAlias === 'function') {
+          try {
+            fallbackMap = await client.indices.getAlias()
+          } catch {
+            fallbackMap = null
+          }
+        }
+        if (!fallbackMap && typeof client.indices?.getMapping === 'function') {
+          fallbackMap = await client.indices.getMapping({ index: '*' })
+        }
+        return Object.keys(fallbackMap || {})
+          .filter((name) => name && !name.startsWith('.'))
+          .sort()
+          .map((name) => ({ schema: 'default', name, kind: 'table' }))
       },
       getTableDetails: async (table, schema = 'default') => {
         const mapping = await client.indices.getMapping({ index: table })
@@ -862,10 +946,7 @@ export default {
       setAutoCommit: async () => ({ ...TX_UNSUPPORTED }),
     }
   },
-  async testConnection(profile, password) {
-    const session = await this.createSession(profile, password)
-    try { return await session.test() } finally { await session.close().catch(() => {}) }
-  },
+${BYOD_TEST_CONNECTION_SNIPPET}
 }
 `
   }
@@ -992,8 +1073,19 @@ export default {
       getDdl: async (label) => '// Neo4j Node Label: :' + label,
       runQuery: async (_queryId, cypher, maxRows = 1000) => {
         const start = performance.now()
-        if (profile.readOnly && /\\b(?:CREATE|MERGE|DELETE|DETACH|SET|REMOVE|DROP)\\b/i.test(cypher)) {
-          throw new Error('Connection is read-only.')
+        if (profile.readOnly) {
+          const strippedCypher = String(cypher || '')
+            .replace(/\\/\\*[\\s\\S]*?\\*\\//g, ' ')
+            .replace(/\\/\\/[^\\r\\n]*/g, ' ')
+            .replace(/'(?:\\\\.|[^'\\\\])*'/g, "''")
+            .replace(/"(?:\\\\.|[^"\\\\])*"/g, '""')
+            .replace(/\\x60(?:\\x60\\x60|[^\\x60])*\\x60/g, ' x ')
+          const cypherBlocked = /\\/\\*|['"]/.test(strippedCypher) ||
+            /\\b(?:CREATE|MERGE|DELETE|DETACH|SET|REMOVE|DROP|ALTER|GRANT|REVOKE|DENY|TERMINATE|LOAD\\s+CSV|FOREACH)\\b/i.test(strippedCypher) ||
+            (/\\bCALL\\b/i.test(strippedCypher) && !/^\\s*CALL\\s+db\\.labels\\s*\\(\\s*\\)(?:\\s+YIELD\\b[\\s\\S]*)?$/i.test(strippedCypher.trim()))
+          if (cypherBlocked) {
+            throw new Error('Connection is read-only.')
+          }
         }
         const res = await runCypher(cypher)
         const recs = res.records || []
@@ -1019,10 +1111,7 @@ export default {
       setAutoCommit: async () => ({ ...TX_UNSUPPORTED }),
     }
   },
-  async testConnection(profile, password) {
-    const session = await this.createSession(profile, password)
-    try { return await session.test() } finally { await session.close().catch(() => {}) }
-  },
+${BYOD_TEST_CONNECTION_SNIPPET}
 }
 `
   }
@@ -1178,10 +1267,7 @@ export default {
       setAutoCommit: async () => ({ ...TX_UNSUPPORTED }),
     }
   },
-  async testConnection(profile, password) {
-    const session = await this.createSession(profile, password)
-    try { return await session.test() } finally { await session.close().catch(() => {}) }
-  },
+${BYOD_TEST_CONNECTION_SNIPPET}
 }
 `
   }
@@ -1315,10 +1401,7 @@ export default {
       setAutoCommit: async () => ({ ...TX_UNSUPPORTED }),
     }
   },
-  async testConnection(profile, password) {
-    const session = await this.createSession(profile, password)
-    try { return await session.test() } finally { await session.close().catch(() => {}) }
-  },
+${BYOD_TEST_CONNECTION_SNIPPET}
 }
 `
   }
@@ -1522,10 +1605,7 @@ export default {
       setAutoCommit: async () => ({ ...TX_UNSUPPORTED }),
     }
   },
-  async testConnection(profile, password) {
-    const session = await this.createSession(profile, password)
-    try { return await session.test() } finally { await session.close().catch(() => {}) }
-  },
+${BYOD_TEST_CONNECTION_SNIPPET}
 }
 `
   }
@@ -1582,10 +1662,7 @@ export default {
       setAutoCommit: async () => ({ ...TX_UNSUPPORTED }),
     }
   },
-  async testConnection(profile, password) {
-    const session = await this.createSession(profile, password)
-    try { return await session.test() } finally { await session.close().catch(() => {}) }
-  },
+${BYOD_TEST_CONNECTION_SNIPPET}
 }
 `
 }

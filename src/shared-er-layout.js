@@ -10,6 +10,24 @@ const BLOCK_GAP = 80
 const OUTER_PADDING = 40
 const AABB_PADDING = 30
 const ORPHAN_CELL_GAP = 30
+const NEAT_GRID_GAP_X = 36
+const NEAT_GRID_GAP_Y = 36
+const SELF_LOOP_BASE_BOW = 36
+const SELF_LOOP_BOW_STEP = 24
+
+function makeLayoutNode(node, dims, x, y) {
+  return {
+    id: node.id,
+    x,
+    y,
+    width: dims.width,
+    height: dims.height,
+    headerHeight: dims.headerHeight,
+    rowHeight: dims.rowHeight,
+    visibleColumns: dims.visibleColumns,
+    node,
+  }
+}
 
 // Reusable scratch buffers grow on demand to avoid per-layout GC churn.
 let scratchNodeCap = 0
@@ -20,7 +38,7 @@ let scratchHalfH = new Float64Array(0)
 let scratchDegree = new Int32Array(0)
 let scratchOrder = new Int32Array(0)
 let scratchParent = new Int32Array(0)
-let scratchHasSelfLoop = new Uint8Array(0)
+let scratchSelfLoopCount = new Int32Array(0)
 let scratchNodeCompId = new Int32Array(0)
 let scratchLocalIndex = new Int32Array(0)
 let scratchCompCounts = new Int32Array(0)
@@ -45,7 +63,7 @@ function ensureNodeScratch(n) {
   scratchDegree = new Int32Array(cap)
   scratchOrder = new Int32Array(cap)
   scratchParent = new Int32Array(cap)
-  scratchHasSelfLoop = new Uint8Array(cap)
+  scratchSelfLoopCount = new Int32Array(cap)
   scratchNodeCompId = new Int32Array(cap)
   scratchLocalIndex = new Int32Array(cap)
   scratchCompCounts = new Int32Array(cap)
@@ -77,11 +95,11 @@ function buildConnectedComponents(nodes, edges) {
   ensureNodeScratch(n)
   ensureEdgeScratch(edges.length)
   const parent = scratchParent
-  const hasSelfLoop = scratchHasSelfLoop
+  const selfLoopCount = scratchSelfLoopCount
   const indexById = new Map()
   for (let i = 0; i < n; i++) {
     parent[i] = i
-    hasSelfLoop[i] = 0
+    selfLoopCount[i] = 0
     indexById.set(nodes[i].id, i)
   }
 
@@ -100,7 +118,7 @@ function buildConnectedComponents(nodes, edges) {
     const v = indexById.get(e.toNodeId)
     if (u === undefined || v === undefined) continue
     if (u === v) {
-      hasSelfLoop[u] = 1
+      selfLoopCount[u]++
     } else {
       const ra = find(u)
       const rb = find(v)
@@ -127,7 +145,7 @@ function buildConnectedComponents(nodes, edges) {
 
   for (const memberIndices of groups.values()) {
     memberIndices.sort((a, b) => nodes[a].name.localeCompare(nodes[b].name))
-    if (memberIndices.length === 1 && !hasSelfLoop[memberIndices[0]]) {
+    if (memberIndices.length === 1 && !selfLoopCount[memberIndices[0]]) {
       orphans.push(memberIndices[0])
     } else {
       connectedComponents.push(memberIndices)
@@ -137,7 +155,7 @@ function buildConnectedComponents(nodes, edges) {
   connectedComponents.sort((a, b) => nodes[a[0]].name.localeCompare(nodes[b[0]].name))
   orphans.sort((a, b) => nodes[a].name.localeCompare(nodes[b].name))
 
-  return { connectedComponents, orphans, pairCount }
+  return { connectedComponents, orphans, pairCount, selfLoopCount }
 }
 
 function sortOrderByPosX(order, posX, count, nearlySorted) {
@@ -570,7 +588,7 @@ function routeEdges(edges, placedById) {
       const loopIdx = selfLoopCountByNode.get(fromNode.id) ?? 0
       selfLoopCountByNode.set(fromNode.id, loopIdx + 1)
       const spread = 12 + loopIdx * 8
-      const bow = 36 + loopIdx * 24
+      const bow = SELF_LOOP_BASE_BOW + loopIdx * SELF_LOOP_BOW_STEP
       const maxX = fromNode.x + fromNode.width
       const midY = fromNode.y + fromNode.height / 2
       const y1 = round2(Math.max(fromNode.y + 12, midY - spread))
@@ -647,11 +665,195 @@ function routeEdges(edges, placedById) {
   return { routedEdges, maxSelfLoopRight }
 }
 
+function orderNodesForNeatGrid(nodes, connectedComponents, orphans, pairCount) {
+  const n = nodes.length
+  const ordered = []
+  const adj = Array.from({ length: n }, () => [])
+  const seenEdge = new Set()
+
+  for (let e = 0; e < pairCount; e++) {
+    const u = scratchAllEdgeU[e]
+    const v = scratchAllEdgeV[e]
+    if (u === v) continue
+    const key = u < v ? `${u}:${v}` : `${v}:${u}`
+    if (seenEdge.has(key)) continue
+    seenEdge.add(key)
+    adj[u].push(v)
+    adj[v].push(u)
+  }
+
+  const sortedComps = [...connectedComponents].sort((a, b) => {
+    if (b.length !== a.length) return b.length - a.length
+    return nodes[a[0]].name.localeCompare(nodes[b[0]].name)
+  })
+
+  const visited = new Uint8Array(n)
+  const sortByDegreeThenName = (a, b) => {
+    const degDiff = adj[b].length - adj[a].length
+    if (degDiff !== 0) return degDiff
+    return nodes[a].name.localeCompare(nodes[b].name)
+  }
+
+  for (const comp of sortedComps) {
+    const ranked = [...comp].sort(sortByDegreeThenName)
+    for (const start of ranked) {
+      if (visited[start]) continue
+      const queue = [start]
+      visited[start] = 1
+      let head = 0
+      while (head < queue.length) {
+        const cur = queue[head++]
+        ordered.push(cur)
+        const neighbors = [...adj[cur]].sort(sortByDegreeThenName)
+        for (const nxt of neighbors) {
+          if (!visited[nxt]) {
+            visited[nxt] = 1
+            queue.push(nxt)
+          }
+        }
+      }
+    }
+  }
+
+  for (const orphanIdx of orphans) {
+    if (!visited[orphanIdx]) {
+      visited[orphanIdx] = 1
+      ordered.push(orphanIdx)
+    }
+  }
+
+  return ordered
+}
+
+function chooseNeatGridColumns(orderedIndices, allDims, selfLoopClearances, viewportWidth, viewportHeight) {
+  const n = orderedIndices.length
+  if (n <= 1) return 1
+
+  const safeVw = Math.max(
+    240,
+    (typeof viewportWidth === 'number' && Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : 900) - 48
+  )
+  const safeVh = Math.max(
+    180,
+    (typeof viewportHeight === 'number' && Number.isFinite(viewportHeight) && viewportHeight > 0 ? viewportHeight : 560) - 48
+  )
+  const targetAspect = safeVw / safeVh
+  const maxCols = n <= 24 ? n : Math.min(n, Math.max(12, Math.ceil(Math.sqrt(n) * 3)))
+  const colWidths = new Float64Array(maxCols)
+  const rowHeights = new Float64Array(n)
+
+  let bestCols = 1
+  let bestReadableScale = -1
+  let bestTieScore = Infinity
+
+  for (let cols = 1; cols <= maxCols; cols++) {
+    const rows = Math.ceil(n / cols)
+    colWidths.fill(0, 0, cols)
+    rowHeights.fill(0, 0, rows)
+
+    for (let k = 0; k < n; k++) {
+      const gIdx = orderedIndices[k]
+      const r = (k / cols) | 0
+      const c = k % cols
+      const w = allDims[gIdx].width + selfLoopClearances[gIdx]
+      const h = allDims[gIdx].height
+      if (w > colWidths[c]) colWidths[c] = w
+      if (h > rowHeights[r]) rowHeights[r] = h
+    }
+
+    let totalW = (cols - 1) * NEAT_GRID_GAP_X
+    for (let c = 0; c < cols; c++) totalW += colWidths[c]
+    let totalH = (rows - 1) * NEAT_GRID_GAP_Y
+    for (let r = 0; r < rows; r++) totalH += rowHeights[r]
+
+    const fitScale = Math.min(safeVw / Math.max(1, totalW), safeVh / Math.max(1, totalH))
+    const readableScale = Math.min(1.0, fitScale)
+    const emptyRatio = (rows * cols - n) / cols
+    const aspectDiff = Math.abs(Math.log(Math.max(0.01, totalW / Math.max(1, totalH)) / targetAspect))
+    const tieScore = emptyRatio * 1.2 + aspectDiff
+
+    if (
+      readableScale > bestReadableScale + 1e-6 ||
+      (Math.abs(readableScale - bestReadableScale) <= 1e-6 && tieScore < bestTieScore)
+    ) {
+      bestCols = cols
+      bestReadableScale = readableScale
+      bestTieScore = tieScore
+    }
+  }
+
+  return bestCols
+}
+
+function layoutNodesNeatGrid(nodes, edges, allDims, options) {
+  const n = nodes.length
+  const { connectedComponents, orphans, pairCount, selfLoopCount } = buildConnectedComponents(
+    nodes,
+    edges
+  )
+  const orderedIndices = orderNodesForNeatGrid(nodes, connectedComponents, orphans, pairCount)
+
+  const selfLoopClearances = new Float64Array(n)
+  for (let i = 0; i < n; i++) {
+    const cnt = selfLoopCount[i]
+    if (cnt > 0) {
+      const bow = SELF_LOOP_BASE_BOW + (cnt - 1) * SELF_LOOP_BOW_STEP
+      selfLoopClearances[i] = Math.ceil(0.75 * bow + 16)
+    }
+  }
+
+  const cols = chooseNeatGridColumns(
+    orderedIndices,
+    allDims,
+    selfLoopClearances,
+    options?.viewportWidth,
+    options?.viewportHeight
+  )
+  const rows = Math.ceil(n / cols)
+  const colWidths = new Float64Array(cols)
+  const rowHeights = new Float64Array(rows)
+
+  for (let k = 0; k < n; k++) {
+    const gIdx = orderedIndices[k]
+    const r = (k / cols) | 0
+    const c = k % cols
+    const w = allDims[gIdx].width + selfLoopClearances[gIdx]
+    const h = allDims[gIdx].height
+    if (w > colWidths[c]) colWidths[c] = w
+    if (h > rowHeights[r]) rowHeights[r] = h
+  }
+
+  const colX = new Float64Array(cols)
+  let cx = OUTER_PADDING
+  for (let c = 0; c < cols; c++) {
+    colX[c] = cx
+    cx += colWidths[c] + NEAT_GRID_GAP_X
+  }
+
+  const rowY = new Float64Array(rows)
+  let cy = OUTER_PADDING
+  for (let r = 0; r < rows; r++) {
+    rowY[r] = cy
+    cy += rowHeights[r] + NEAT_GRID_GAP_Y
+  }
+
+  const layoutNodes = new Array(n)
+  for (let k = 0; k < n; k++) {
+    const gIdx = orderedIndices[k]
+    const r = (k / cols) | 0
+    const c = k % cols
+    layoutNodes[gIdx] = makeLayoutNode(nodes[gIdx], allDims[gIdx], round2(colX[c]), round2(rowY[r]))
+  }
+
+  return layoutNodes
+}
+
 /**
  * Computes deterministic, non-overlapping ER diagram layout.
  */
 export function computeErLayout(graph, options) {
   const compactMode = Boolean(options?.compactMode)
+  const layoutMode = options?.layoutMode === 'grid' ? 'grid' : 'auto'
   const manualPositions = options?.manualPositions || null
   const nodes = Array.isArray(graph?.nodes) ? graph.nodes : []
   const edges = Array.isArray(graph?.edges) ? graph.edges : []
@@ -667,178 +869,169 @@ export function computeErLayout(graph, options) {
   }
 
   const allDims = nodes.map((n) => computeErCardDimensions(n, { compactMode }))
-  const { connectedComponents, orphans, pairCount } = buildConnectedComponents(nodes, edges)
+  let layoutNodes
 
-  const blocks = []
-  const compPlacements = []
-  const numComps = connectedComponents.length
+  if (layoutMode === 'grid') {
+    layoutNodes = layoutNodesNeatGrid(nodes, edges, allDims, options)
+  } else {
+    const { connectedComponents, orphans, pairCount } = buildConnectedComponents(nodes, edges)
 
-  // Group edges into packed contiguous slices by component
-  const nodeCompId = scratchNodeCompId
-  nodeCompId.fill(-1, 0, nodes.length)
-  for (let cId = 0; cId < numComps; cId++) {
-    scratchCompCounts[cId] = 0
-    const comp = connectedComponents[cId]
-    for (let i = 0; i < comp.length; i++) {
-      nodeCompId[comp[i]] = cId
-    }
-  }
-  for (let e = 0; e < pairCount; e++) {
-    const cId = nodeCompId[scratchAllEdgeU[e]]
-    if (cId >= 0) scratchCompCounts[cId]++
-  }
-  let edgeOffset = 0
-  for (let cId = 0; cId < numComps; cId++) {
-    scratchCompOffsets[cId] = edgeOffset
-    edgeOffset += scratchCompCounts[cId]
-    scratchCompCounts[cId] = 0
-  }
-  for (let e = 0; e < pairCount; e++) {
-    const u = scratchAllEdgeU[e]
-    const cId = nodeCompId[u]
-    if (cId >= 0) {
-      const dst = scratchCompOffsets[cId] + scratchCompCounts[cId]++
-      scratchPackedEdgeU[dst] = u
-      scratchPackedEdgeV[dst] = scratchAllEdgeV[e]
-    }
-  }
+    const blocks = []
+    const compPlacements = []
+    const numComps = connectedComponents.length
 
-  for (let cId = 0; cId < numComps; cId++) {
-    const comp = connectedComponents[cId]
-    const edgeStart = scratchCompOffsets[cId]
-    const res = layoutComponentForceDirected(comp, allDims, edgeStart, edgeStart + scratchCompCounts[cId])
-    let minX = Infinity
-    let minY = Infinity
-    let maxX = -Infinity
-    let maxY = -Infinity
-    for (let i = 0; i < comp.length; i++) {
-      const left = res.posX[i] - res.nodeW[i] / 2
-      const top = res.posY[i] - res.nodeH[i] / 2
-      const right = left + res.nodeW[i]
-      const bottom = top + res.nodeH[i]
-      if (left < minX) minX = left
-      if (top < minY) minY = top
-      if (right > maxX) maxX = right
-      if (bottom > maxY) maxY = bottom
-    }
-    const block = {
-      kind: 'comp',
-      minX,
-      minY,
-      width: maxX - minX,
-      height: maxY - minY,
-      offsetX: 0,
-      offsetY: 0,
-    }
-    blocks.push(block)
-    compPlacements.push({ block, comp, res })
-  }
-
-  // Pack orphans into a neat grid block
-  const orphanPlacements = []
-  if (orphans.length > 0) {
-    const cols = Math.ceil(Math.sqrt(orphans.length))
-    const colWidths = new Float64Array(cols)
-    const rows = Math.ceil(orphans.length / cols)
-    const rowHeights = new Float64Array(rows)
-
-    for (let k = 0; k < orphans.length; k++) {
-      const dims = allDims[orphans[k]]
-      const r = Math.floor(k / cols)
-      const c = k % cols
-      if (dims.width > colWidths[c]) colWidths[c] = dims.width
-      if (dims.height > rowHeights[r]) rowHeights[r] = dims.height
-    }
-
-    const colX = new Float64Array(cols)
-    let gx = 0
-    for (let c = 0; c < cols; c++) {
-      colX[c] = gx
-      gx += colWidths[c] + ORPHAN_CELL_GAP
-    }
-    const rowY = new Float64Array(rows)
-    let gy = 0
-    for (let r = 0; r < rows; r++) {
-      rowY[r] = gy
-      gy += rowHeights[r] + ORPHAN_CELL_GAP
-    }
-
-    const block = {
-      kind: 'orphans',
-      minX: 0,
-      minY: 0,
-      width: Math.max(0, gx - ORPHAN_CELL_GAP),
-      height: Math.max(0, gy - ORPHAN_CELL_GAP),
-      offsetX: 0,
-      offsetY: 0,
-    }
-    blocks.push(block)
-    for (let k = 0; k < orphans.length; k++) {
-      const gIdx = orphans[k]
-      const r = Math.floor(k / cols)
-      const c = k % cols
-      orphanPlacements.push({ block, gIdx, localX: colX[c], localY: rowY[r] })
-    }
-  }
-
-  packBlocksNfdh(blocks)
-
-  const layoutNodes = new Array(nodes.length)
-  for (const { block, comp, res } of compPlacements) {
-    for (let i = 0; i < comp.length; i++) {
-      const gIdx = comp[i]
-      const dims = allDims[gIdx]
-      const x = round2(res.posX[i] - res.nodeW[i] / 2 + block.offsetX)
-      const y = round2(res.posY[i] - res.nodeH[i] / 2 + block.offsetY)
-      layoutNodes[gIdx] = {
-        id: nodes[gIdx].id,
-        x,
-        y,
-        width: dims.width,
-        height: dims.height,
-        headerHeight: dims.headerHeight,
-        rowHeight: dims.rowHeight,
-        visibleColumns: dims.visibleColumns,
-        node: nodes[gIdx],
+    // Group edges into packed contiguous slices by component
+    const nodeCompId = scratchNodeCompId
+    nodeCompId.fill(-1, 0, nodes.length)
+    for (let cId = 0; cId < numComps; cId++) {
+      scratchCompCounts[cId] = 0
+      const comp = connectedComponents[cId]
+      for (let i = 0; i < comp.length; i++) {
+        nodeCompId[comp[i]] = cId
       }
     }
-  }
-  for (const item of orphanPlacements) {
-    const dims = allDims[item.gIdx]
-    layoutNodes[item.gIdx] = {
-      id: nodes[item.gIdx].id,
-      x: round2(item.localX + item.block.offsetX),
-      y: round2(item.localY + item.block.offsetY),
-      width: dims.width,
-      height: dims.height,
-      headerHeight: dims.headerHeight,
-      rowHeight: dims.rowHeight,
-      visibleColumns: dims.visibleColumns,
-      node: nodes[item.gIdx],
+    for (let e = 0; e < pairCount; e++) {
+      const cId = nodeCompId[scratchAllEdgeU[e]]
+      if (cId >= 0) scratchCompCounts[cId]++
     }
-  }
-
-  // Apply manualPositions non-destructively (new nodes placed in a right column at maxX + gap)
-  if (manualPositions && Object.keys(manualPositions).length > 0) {
-    let manualMaxX = -Infinity
-    let hasManualHit = false
-    for (const ln of layoutNodes) {
-      const saved = manualPositions[ln.id]
-      if (saved && Number.isFinite(saved.x) && Number.isFinite(saved.y)) {
-        ln.x = round2(saved.x)
-        ln.y = round2(saved.y)
-        manualMaxX = Math.max(manualMaxX, ln.x + ln.width)
-        hasManualHit = true
+    let edgeOffset = 0
+    for (let cId = 0; cId < numComps; cId++) {
+      scratchCompOffsets[cId] = edgeOffset
+      edgeOffset += scratchCompCounts[cId]
+      scratchCompCounts[cId] = 0
+    }
+    for (let e = 0; e < pairCount; e++) {
+      const u = scratchAllEdgeU[e]
+      const cId = nodeCompId[u]
+      if (cId >= 0) {
+        const dst = scratchCompOffsets[cId] + scratchCompCounts[cId]++
+        scratchPackedEdgeU[dst] = u
+        scratchPackedEdgeV[dst] = scratchAllEdgeV[e]
       }
     }
-    if (hasManualHit) {
-      let nextNewY = OUTER_PADDING
-      const newColX = round2(manualMaxX + BLOCK_GAP)
+
+    for (let cId = 0; cId < numComps; cId++) {
+      const comp = connectedComponents[cId]
+      const edgeStart = scratchCompOffsets[cId]
+      const res = layoutComponentForceDirected(comp, allDims, edgeStart, edgeStart + scratchCompCounts[cId])
+      let minX = Infinity
+      let minY = Infinity
+      let maxX = -Infinity
+      let maxY = -Infinity
+      for (let i = 0; i < comp.length; i++) {
+        const left = res.posX[i] - res.nodeW[i] / 2
+        const top = res.posY[i] - res.nodeH[i] / 2
+        const right = left + res.nodeW[i]
+        const bottom = top + res.nodeH[i]
+        if (left < minX) minX = left
+        if (top < minY) minY = top
+        if (right > maxX) maxX = right
+        if (bottom > maxY) maxY = bottom
+      }
+      const block = {
+        kind: 'comp',
+        minX,
+        minY,
+        width: maxX - minX,
+        height: maxY - minY,
+        offsetX: 0,
+        offsetY: 0,
+      }
+      blocks.push(block)
+      compPlacements.push({ block, comp, res })
+    }
+
+    // Pack orphans into a neat grid block
+    const orphanPlacements = []
+    if (orphans.length > 0) {
+      const cols = Math.ceil(Math.sqrt(orphans.length))
+      const colWidths = new Float64Array(cols)
+      const rows = Math.ceil(orphans.length / cols)
+      const rowHeights = new Float64Array(rows)
+
+      for (let k = 0; k < orphans.length; k++) {
+        const dims = allDims[orphans[k]]
+        const r = Math.floor(k / cols)
+        const c = k % cols
+        if (dims.width > colWidths[c]) colWidths[c] = dims.width
+        if (dims.height > rowHeights[r]) rowHeights[r] = dims.height
+      }
+
+      const colX = new Float64Array(cols)
+      let gx = 0
+      for (let c = 0; c < cols; c++) {
+        colX[c] = gx
+        gx += colWidths[c] + ORPHAN_CELL_GAP
+      }
+      const rowY = new Float64Array(rows)
+      let gy = 0
+      for (let r = 0; r < rows; r++) {
+        rowY[r] = gy
+        gy += rowHeights[r] + ORPHAN_CELL_GAP
+      }
+
+      const block = {
+        kind: 'orphans',
+        minX: 0,
+        minY: 0,
+        width: Math.max(0, gx - ORPHAN_CELL_GAP),
+        height: Math.max(0, gy - ORPHAN_CELL_GAP),
+        offsetX: 0,
+        offsetY: 0,
+      }
+      blocks.push(block)
+      for (let k = 0; k < orphans.length; k++) {
+        const gIdx = orphans[k]
+        const r = Math.floor(k / cols)
+        const c = k % cols
+        orphanPlacements.push({ block, gIdx, localX: colX[c], localY: rowY[r] })
+      }
+    }
+
+    packBlocksNfdh(blocks)
+
+    layoutNodes = new Array(nodes.length)
+    for (const { block, comp, res } of compPlacements) {
+      for (let i = 0; i < comp.length; i++) {
+        const gIdx = comp[i]
+        const dims = allDims[gIdx]
+        const x = round2(res.posX[i] - res.nodeW[i] / 2 + block.offsetX)
+        const y = round2(res.posY[i] - res.nodeH[i] / 2 + block.offsetY)
+        layoutNodes[gIdx] = makeLayoutNode(nodes[gIdx], dims, x, y)
+      }
+    }
+    for (const item of orphanPlacements) {
+      layoutNodes[item.gIdx] = makeLayoutNode(
+        nodes[item.gIdx],
+        allDims[item.gIdx],
+        round2(item.localX + item.block.offsetX),
+        round2(item.localY + item.block.offsetY)
+      )
+    }
+
+    // Apply manualPositions non-destructively (new or non-finite nodes placed in a right column at maxX + gap)
+    if (manualPositions && Object.keys(manualPositions).length > 0) {
+      let manualMaxX = -Infinity
+      const appliedManualIds = new Set()
       for (const ln of layoutNodes) {
-        if (!manualPositions[ln.id]) {
-          ln.x = newColX
-          ln.y = round2(nextNewY)
-          nextNewY += ln.height + ORPHAN_CELL_GAP
+        if (!Object.hasOwn(manualPositions, ln.id)) continue
+        const saved = manualPositions[ln.id]
+        if (saved && Number.isFinite(saved.x) && Number.isFinite(saved.y)) {
+          ln.x = round2(saved.x)
+          ln.y = round2(saved.y)
+          manualMaxX = Math.max(manualMaxX, ln.x + ln.width)
+          appliedManualIds.add(ln.id)
+        }
+      }
+      if (appliedManualIds.size > 0) {
+        let nextNewY = OUTER_PADDING
+        const newColX = round2(manualMaxX + BLOCK_GAP)
+        for (const ln of layoutNodes) {
+          if (!appliedManualIds.has(ln.id)) {
+            ln.x = newColX
+            ln.y = round2(nextNewY)
+            nextNewY += ln.height + ORPHAN_CELL_GAP
+          }
         }
       }
     }

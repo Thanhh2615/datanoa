@@ -3,6 +3,7 @@
 
 import type { ExportFormat } from '../drivers/common/sql-tools.js'
 import type { DatabaseDriverType } from '../protocol.js'
+import { t } from '../shared-i18n.js'
 import { copyTextFallback, downloadTextFile } from './db-icons.js'
 import type { VirtualDataGrid } from './grid.js'
 import type { SelectionSummary } from './grid-selection.js'
@@ -30,12 +31,15 @@ export function populateExportDropdownOptions(
 
   const placeholder = document.createElement('option')
   placeholder.value = ''
-  placeholder.textContent = 'Export...'
+  placeholder.textContent = t('studio.export.placeholder')
   selectEl.appendChild(placeholder)
 
   const pageScopeLabel = state.isShowingSqlResult
-    ? `Copy SQL Result (${state.currentPageRowCount} rows)`
-    : `Copy Current Page (${state.currentPageRowCount} / ${state.totalRows} rows)`
+    ? t('studio.export.copySqlResultGroup', { count: state.currentPageRowCount })
+    : t('studio.export.copyPageGroup', {
+        pageCount: state.currentPageRowCount,
+        totalRows: state.totalRows,
+      })
 
   const addGroup = (
     label: string,
@@ -53,36 +57,40 @@ export function populateExportDropdownOptions(
   }
 
   addGroup(pageScopeLabel, [
-    { value: 'sql-insert', label: 'Copy SQL INSERT' },
-    { value: 'sql-update', label: 'Copy SQL UPDATE' },
-    { value: 'json', label: 'Copy JSON' },
-    { value: 'ndjson', label: 'Copy NDJSON' },
-    { value: 'csv', label: 'Copy CSV' },
-    { value: 'tsv', label: 'Copy TSV' },
-    { value: 'markdown', label: 'Copy Markdown' },
+    { value: 'sql-insert', label: t('studio.export.copySqlInsert') },
+    { value: 'sql-update', label: t('studio.export.copySqlUpdate') },
+    { value: 'json', label: t('studio.export.copyJson') },
+    { value: 'ndjson', label: t('studio.export.copyNdjson') },
+    { value: 'csv', label: t('studio.export.copyCsv') },
+    { value: 'tsv', label: t('studio.export.copyTsv') },
+    { value: 'markdown', label: t('studio.export.copyMarkdown') },
   ])
 
-  addGroup('Download File (Current Page)', [
-    { value: 'download:csv', label: 'Download .csv' },
-    { value: 'download:json', label: 'Download .json' },
-    { value: 'download:sql-insert', label: 'Download .sql (INSERT)' },
-    { value: 'download:markdown', label: 'Download .md' },
+  addGroup(t('studio.export.downloadFileGroup'), [
+    { value: 'download:csv', label: t('studio.export.downloadCsv') },
+    { value: 'download:json', label: t('studio.export.downloadJson') },
+    { value: 'download:sql-insert', label: t('studio.export.downloadSqlInsert') },
+    { value: 'download:markdown', label: t('studio.export.downloadMd') },
   ])
 
   const summary = state.lastSelectionSummary
   if (summary && summary.cellCount > 1) {
     addGroup(
-      `Export Selected (${summary.rowCount}×${summary.colCount} · ${summary.cellCount} cells)`,
+      t('studio.export.exportSelectedGroup', {
+        rows: summary.rowCount,
+        cols: summary.colCount,
+        cells: summary.cellCount,
+      }),
       [
-        { value: 'sel-copy:tsv', label: 'Copy Selected TSV' },
-        { value: 'sel-copy:tsv-headers', label: 'Copy Selected TSV + Headers' },
-        { value: 'sel-copy:csv', label: 'Copy Selected CSV' },
-        { value: 'sel-copy:json', label: 'Copy Selected JSON' },
-        { value: 'sel-copy:sql-in', label: 'Copy Selected SQL IN (...)' },
-        { value: 'sel-copy:sql-insert', label: 'Copy Selected SQL INSERT' },
-        { value: 'sel-download:csv', label: 'Download Selected .csv' },
-        { value: 'sel-download:json', label: 'Download Selected .json' },
-        { value: 'sel-download:sql-insert', label: 'Download Selected .sql' },
+        { value: 'sel-copy:tsv', label: t('studio.export.copySelectedTsv') },
+        { value: 'sel-copy:tsv-headers', label: t('studio.export.copySelectedTsvHeaders') },
+        { value: 'sel-copy:csv', label: t('studio.export.copySelectedCsv') },
+        { value: 'sel-copy:json', label: t('studio.export.copySelectedJson') },
+        { value: 'sel-copy:sql-in', label: t('studio.export.copySelectedSqlIn') },
+        { value: 'sel-copy:sql-insert', label: t('studio.export.copySelectedSqlInsert') },
+        { value: 'sel-download:csv', label: t('studio.export.downloadSelectedCsv') },
+        { value: 'sel-download:json', label: t('studio.export.downloadSelectedJson') },
+        { value: 'sel-download:sql-insert', label: t('studio.export.downloadSelectedSql') },
       ]
     )
   }
@@ -108,11 +116,14 @@ export function exportStudioFormat(
   if (!ctx.dataGrid) return
   const output = ctx.dataGrid.exportData(format, ctx.tableName, ctx.driver)
   if (!output) {
-    ctx.updateStatus('No rows available to export')
+    ctx.updateStatus(t('studio.export.noRowsExport'))
     return
   }
-  copyTextFallback(output)
-  ctx.updateStatus(`Exported as ${format.toUpperCase()} (copied to clipboard)`)
+  void copyTextFallback(output).then((copied) => {
+    if (copied) {
+      ctx.updateStatus(t('studio.export.copiedAsFormat', { format: format.toUpperCase() }))
+    }
+  })
 }
 
 export function executeStudioExportAction(
@@ -134,25 +145,31 @@ export function executeStudioExportAction(
     ) {
       return
     }
-    const output = ctx.dataGrid.exportSelection(rawFmt)
+    const output = ctx.dataGrid.exportSelection(
+      rawFmt,
+      isDownload ? { sanitizeSpreadsheetFormulas: true } : undefined
+    )
     if (!output) {
-      ctx.updateStatus('No selected cells to export')
+      ctx.updateStatus(t('studio.export.noSelectedCells'))
       return
     }
     if (isDownload) {
       const meta = getExportFileMeta(rawFmt, `${ctx.tableName}_selected`)
       void downloadTextFile(output, meta.filename, meta.mimeType).then((status) => {
         if (status === 'cancelled') {
-          ctx.updateStatus('Export cancelled')
+          ctx.updateStatus(t('studio.export.exportCancelled'))
         } else if (status === 'failed') {
-          ctx.updateStatus('Export failed')
+          ctx.updateStatus(t('studio.export.exportFailed'))
         } else {
-          ctx.updateStatus(`Saved selected data as ${meta.filename}`)
+          ctx.updateStatus(t('studio.export.savedSelectedFile', { filename: meta.filename }))
         }
       })
     } else {
-      copyTextFallback(output)
-      ctx.updateStatus(`Copied selected cells as ${rawFmt.toUpperCase()}`)
+      void copyTextFallback(output).then((copied) => {
+        if (copied) {
+          ctx.updateStatus(t('studio.export.copiedSelectedAs', { format: rawFmt.toUpperCase() }))
+        }
+      })
     }
     return
   }
@@ -177,19 +194,21 @@ export function executeStudioExportAction(
   }
 
   if (isDownload) {
-    const output = ctx.dataGrid.exportData(rawFmt, ctx.tableName, ctx.driver)
+    const output = ctx.dataGrid.exportData(rawFmt, ctx.tableName, ctx.driver, {
+      sanitizeSpreadsheetFormulas: true,
+    })
     if (!output) {
-      ctx.updateStatus('No rows available to download')
+      ctx.updateStatus(t('studio.export.noRowsDownload'))
       return
     }
     const meta = getExportFileMeta(rawFmt, ctx.tableName)
     void downloadTextFile(output, meta.filename, meta.mimeType).then((status) => {
       if (status === 'cancelled') {
-        ctx.updateStatus('Export cancelled')
+        ctx.updateStatus(t('studio.export.exportCancelled'))
       } else if (status === 'failed') {
-        ctx.updateStatus('Export failed')
+        ctx.updateStatus(t('studio.export.exportFailed'))
       } else {
-        ctx.updateStatus(`Saved ${meta.filename}`)
+        ctx.updateStatus(t('studio.export.savedFile', { filename: meta.filename }))
       }
     })
     return

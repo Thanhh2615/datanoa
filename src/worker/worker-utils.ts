@@ -14,9 +14,13 @@ import {
   type PersistedLocalDriverConfig,
   type QueryResult,
   type SavedQueryEntry,
+  type SslMode,
   type SshJumpHostProfile,
   type StudioViewMode,
   type TableDisplayStateEntry,
+  type TlsFailure,
+  type TlsFailureKind,
+  type TlsRemedyAction,
 } from '../protocol'
 import type { IDatabaseSession } from '../drivers'
 import { copyFailedStatementMeta } from '../drivers/common/driver'
@@ -78,10 +82,95 @@ export interface SanitizedSavedQueryInput {
   tags?: string[]
 }
 
+export const ORCA_HOST_ERROR_CODES: ReadonlySet<string> = new Set([
+  'invalid_request',
+  'invalid_params',
+  'unknown_method',
+  'capability_denied',
+  'consent_required',
+  'not_permitted',
+  'rate_limited',
+  'unavailable',
+  'action_failed',
+  'cancelled',
+  'timeout',
+  'conflict',
+  'too_large',
+])
+
 export function createHostError(code: string, message: string): Error & { code: string } {
   const err = new Error(message) as Error & { code: string }
   err.code = code
   return err
+}
+
+const INTERNAL_TO_ORCA_HOST_ERROR_CODE: Readonly<Record<string, string>> = {
+  forbidden: 'not_permitted',
+  COPY_IN_PROGRESS: 'conflict',
+  INVALID_STATE: 'conflict',
+  session_closed: 'unavailable',
+  SESSION_CLOSED: 'unavailable',
+}
+
+function mapToOrcaHostErrorCode(rawCode: unknown): string {
+  if (typeof rawCode !== 'string') return 'action_failed'
+  if (ORCA_HOST_ERROR_CODES.has(rawCode)) return rawCode
+  return INTERNAL_TO_ORCA_HOST_ERROR_CODE[rawCode] ?? 'action_failed'
+}
+
+function isUnsafeObjectKey(key: string): boolean {
+  return key === '__proto__' || key === 'constructor' || key === 'prototype'
+}
+
+/**
+ * Normalizes any thrown worker error into an Error carrying a valid Orca HostErrorCode
+ * (`action_failed` fallback) so Orca IPC preserves the scrubbed diagnostic message instead
+ * of masking unrecognized or uncoded errors as `"plugin command failed"`.
+ */
+export function normalizeOrcaWorkerError(err: unknown): Error & { code: string } {
+  const scrubbed = scrubAndEnhanceWorkerError(err)
+  if (scrubbed instanceof Error) {
+    const rec = scrubbed as Error & {
+      code?: unknown
+      tlsFailure?: unknown
+      sshChallenge?: unknown
+    }
+    if (typeof rec.code === 'string' && ORCA_HOST_ERROR_CODES.has(rec.code)) {
+      if (rec.sshChallenge !== undefined) {
+        rec.sshChallenge = sanitizeJsonPayload(rec.sshChallenge)
+      }
+      return rec as Error & { code: string }
+    }
+    const mappedCode = mapToOrcaHostErrorCode(rec.code)
+    const normalized = createHostError(mappedCode, scrubbed.message || 'Operation failed') as Error & {
+      code: string
+      tlsFailure?: unknown
+      sshChallenge?: unknown
+    }
+    normalized.name = scrubbed.name
+    const safeTlsFailure = sanitizeTlsFailure(rec.tlsFailure)
+    if (safeTlsFailure !== undefined) normalized.tlsFailure = safeTlsFailure
+    if (rec.sshChallenge !== undefined) {
+      normalized.sshChallenge = sanitizeJsonPayload(rec.sshChallenge)
+    }
+    return copyFailedStatementMeta(scrubbed, normalized) as Error & { code: string }
+  }
+  const obj = scrubbed && typeof scrubbed === 'object' ? (scrubbed as Record<string, unknown>) : null
+  const rawCode = mapToOrcaHostErrorCode(obj?.code)
+  const rawMsg = obj && 'message' in obj
+    ? String(obj.message ?? '')
+    : String(scrubbed ?? '')
+  const normalized = createHostError(rawCode, rawMsg || 'Operation failed') as Error & {
+    code: string
+    tlsFailure?: unknown
+    sshChallenge?: unknown
+  }
+  const safeTlsFailure = sanitizeTlsFailure(obj?.tlsFailure)
+  if (safeTlsFailure !== undefined) normalized.tlsFailure = safeTlsFailure
+  if (obj?.sshChallenge !== undefined) {
+    normalized.sshChallenge = sanitizeJsonPayload(obj.sshChallenge)
+  }
+  return normalized
 }
 
 export function sanitizeSavedQueryInput(input: {
@@ -294,12 +383,17 @@ export function sanitizeConnectionProfile(conn: ConnectionProfileInput): Connect
       ? conn.aiPolicy
       : undefined
 
+  const rawFilePath =
+    typeof conn.filePath === 'string' ? stripControlChars(conn.filePath).trim() : ''
+  const filePath =
+    rawFilePath.length > 0 && !/^(?:\/\/|\\\\)/.test(rawFilePath) ? rawFilePath : undefined
+
   return sanitizeJsonPayload({
     id: conn.id,
     name: scrubConnectionName(conn.name),
     driver: conn.driver,
     database: conn.database,
-    filePath: conn.filePath,
+    filePath,
     host: conn.host,
     port: conn.port,
     user: conn.user,
@@ -451,20 +545,120 @@ export async function openStudioDocumentInOrca(
       localWorkspaces.find((w) => normalizePathForCompare(w.path) !== homeNorm) ??
       localWorkspaces[0]
 
+    const isContainedInRoot = (rootReal: string, candidateReal: string): boolean => {
+      const rel = path.relative(rootReal, candidateReal)
+      return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
+    }
+
+    const assertContainedRegularOrMissing = async (
+      rootReal: string,
+      targetPath: string,
+      label: string
+    ): Promise<fs.Stats | null> => {
+      let st: fs.Stats
+      try {
+        st = await fs.promises.lstat(targetPath)
+      } catch (err: unknown) {
+        const code =
+          err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : ''
+        if (code === 'ENOENT') return null
+        throw err
+      }
+      if (st.isSymbolicLink()) {
+        throw createHostError('not_permitted', `${label} must not be a symbolic link`)
+      }
+      if (!st.isFile()) {
+        throw createHostError('not_permitted', `${label} must be a regular file`)
+      }
+      const realTarget = await fs.promises.realpath(targetPath)
+      if (!isContainedInRoot(rootReal, realTarget)) {
+        throw createHostError('not_permitted', `${label} escapes the workspace directory`)
+      }
+      return st
+    }
+
+    const writeContainedFileAtomic = async (
+      rootReal: string,
+      targetPath: string,
+      fileContent: string,
+      label: string
+    ): Promise<void> => {
+      await assertContainedRegularOrMissing(rootReal, targetPath, label)
+      const tmpPath = `${targetPath}.tmp.${process.pid}.${Date.now()}.${randomUUID().slice(0, 8)}`
+      await fs.promises.writeFile(tmpPath, fileContent, { encoding: 'utf8', flag: 'wx' })
+      try {
+        await assertContainedRegularOrMissing(rootReal, targetPath, label)
+        await fs.promises.rename(tmpPath, targetPath)
+      } catch (err) {
+        await fs.promises.unlink(tmpPath).catch(() => {})
+        throw err
+      }
+    }
+
+    const workspaceReal = await fs.promises.realpath(target.path)
     const studioDir = path.join(target.path, '.datanoa')
-    await fs.promises.mkdir(studioDir, { recursive: true })
-    const gitignorePath = path.join(studioDir, '.gitignore')
-    if (!fs.existsSync(gitignorePath)) {
-      await fs.promises.writeFile(gitignorePath, '*\n', 'utf8')
+    let studioDirStat: fs.Stats | null = null
+    try {
+      studioDirStat = await fs.promises.lstat(studioDir)
+    } catch (err: unknown) {
+      const code =
+        err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : ''
+      if (code !== 'ENOENT') throw err
+    }
+    if (studioDirStat) {
+      if (studioDirStat.isSymbolicLink() || !studioDirStat.isDirectory()) {
+        throw createHostError(
+          'not_permitted',
+          'Refusing to open Studio because .datanoa is a symbolic link or not a directory'
+        )
+      }
+    } else {
+      await fs.promises.mkdir(studioDir, { recursive: true })
+      const createdStat = await fs.promises.lstat(studioDir)
+      if (createdStat.isSymbolicLink() || !createdStat.isDirectory()) {
+        throw createHostError(
+          'not_permitted',
+          'Refusing to open Studio because .datanoa is a symbolic link or not a directory'
+        )
+      }
+    }
+    const studioDirReal = await fs.promises.realpath(studioDir)
+    if (!isContainedInRoot(workspaceReal, studioDirReal)) {
+      throw createHostError('not_permitted', '.datanoa directory escapes the workspace root')
+    }
+
+    const gitignorePath = path.join(studioDirReal, '.gitignore')
+    const existingGitignore = await assertContainedRegularOrMissing(
+      studioDirReal,
+      gitignorePath,
+      '.datanoa/.gitignore'
+    )
+    if (!existingGitignore) {
+      await fs.promises.writeFile(gitignorePath, '*\n', { encoding: 'utf8', flag: 'wx' }).catch((err: unknown) => {
+        const code =
+          err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : ''
+        if (code !== 'EEXIST') throw err
+      })
     }
 
     const fileName = 'studio.datanoa'
-    const fullFilePath = path.join(studioDir, fileName)
+    const fullFilePath = path.join(studioDirReal, fileName)
     try {
-      const existingFiles = await fs.promises.readdir(studioDir)
+      const existingFiles = await fs.promises.readdir(studioDirReal)
       for (const entry of existingFiles) {
         if (entry.endsWith('.datanoa') && entry !== fileName) {
-          await fs.promises.unlink(path.join(studioDir, entry)).catch(() => {})
+          const entryPath = path.join(studioDirReal, entry)
+          try {
+            const entryStat = await fs.promises.lstat(entryPath)
+            if (entryStat.isFile() && !entryStat.isSymbolicLink()) {
+              const entryReal = await fs.promises.realpath(entryPath)
+              if (isContainedInRoot(studioDirReal, entryReal)) {
+                await fs.promises.unlink(entryPath).catch(() => {})
+              }
+            }
+          } catch {
+            // Ignore per-file cleanup errors
+          }
         }
       }
     } catch {
@@ -507,13 +701,17 @@ export async function openStudioDocumentInOrca(
     const validViewMode = normalizeStudioViewMode(options?.viewMode)
     const studioAction = options?.action === 'import' ? 'import' : undefined
     const navToken = randomUUID()
+    const sanitizeHeaderVal = (raw: string): string => raw.replace(/[\r\n\0]+/g, ' ').trim()
+    const safeConnHeader = sanitizeHeaderVal(resolvedConnectionId)
+    const safeTableHeader = options?.table ? sanitizeHeaderVal(options.table) : ''
+    const safeSchemaHeader = resolvedSchema ? sanitizeHeaderVal(resolvedSchema) : ''
     const headerLines = [
-      `-- datanoa: connectionId=${resolvedConnectionId}`,
-      options?.table ? `-- datanoa: table=${options.table}` : '',
-      resolvedSchema ? `-- datanoa: schema=${resolvedSchema}` : '',
-      validViewMode ? `-- datanoa: viewMode=${validViewMode}` : '',
-      studioAction ? `-- datanoa: action=${studioAction}` : '',
-      navToken ? `-- datanoa: navToken=${navToken}` : '',
+      `-- datanoa: connectionId=${safeConnHeader}`,
+      safeTableHeader ? `-- datanoa: table=${safeTableHeader}` : '',
+      safeSchemaHeader ? `-- datanoa: schema=${safeSchemaHeader}` : '',
+      validViewMode ? `-- datanoa: viewMode=${sanitizeHeaderVal(validViewMode)}` : '',
+      studioAction ? `-- datanoa: action=${sanitizeHeaderVal(studioAction)}` : '',
+      navToken ? `-- datanoa: navToken=${sanitizeHeaderVal(navToken)}` : '',
     ].filter(Boolean)
 
     const profile =
@@ -551,7 +749,7 @@ export async function openStudioDocumentInOrca(
                 : '-- Datanoa SQL Studio\nSELECT 1;\n')
 
     const content = `${headerLines.join('\n')}\n${defaultSql}\n`
-    await fs.promises.writeFile(fullFilePath, content, 'utf8')
+    await writeContainedFileAtomic(studioDirReal, fullFilePath, content, '.datanoa/studio.datanoa')
 
     const relPath = `.datanoa/${fileName}`
     try {
@@ -772,6 +970,9 @@ export async function executeSessionQuery(
   signal: AbortSignal,
   cancelGraceMs = CANCEL_SETTLE_GRACE_MS
 ): Promise<QueryResult> {
+  if (signal.aborted || tracker.consumePreCancelledQuery(queryId)) {
+    throw createHostError('cancelled', 'Query execution was cancelled')
+  }
   tracker.activeQuerySessions.set(queryId, session)
 
   const queryPromise = session.runQuery(queryId, sql, maxRows, Math.max(100, Math.round(timeoutSeconds * 1000)))
@@ -862,7 +1063,7 @@ export function sanitizePersistedSchemaSelections(
   let count = 0
   for (const [k, v] of Object.entries(raw)) {
     const cleanConn = typeof k === 'string' ? k.trim() : ''
-    if (!cleanConn) continue
+    if (!cleanConn || isUnsafeObjectKey(cleanConn)) continue
     if (typeof v === 'string') {
       const cleanSchema = v.trim()
       if (cleanSchema.length > 0) {
@@ -892,6 +1093,7 @@ export async function readPersistedSelectedSchemas(
   if (inMemorySelectedSchemaByConn) {
     const copy: Record<string, PersistedSchemaSelectionEntry> = {}
     for (const [cid, entry] of Object.entries(inMemorySelectedSchemaByConn)) {
+      if (isUnsafeObjectKey(cid)) continue
       copy[cid] = { ...entry }
     }
     return copy
@@ -1158,6 +1360,93 @@ function isSshHostKeyVerificationError(err: Error): boolean {
   return err.name === 'SshHostKeyVerificationError' || code === 'SSH_HOST_KEY_VERIFICATION_FAILED'
 }
 
+const TLS_FAILURE_KINDS: ReadonlySet<string> = new Set([
+  'ServerRequiresTls',
+  'ServerRefusedTls',
+  'ServerRequiresStrict',
+  'ServerRefusedStrict',
+  'UnknownIssuer',
+  'NameMismatch',
+  'Expired',
+  'NotYetValid',
+  'Revoked',
+  'HandshakeRejected',
+  'CaFileInvalid',
+  'ClientIdentityInvalid',
+  'Other',
+])
+
+const TLS_REMEDY_ACTIONS: ReadonlySet<string> = new Set([
+  'ChangeEncryption',
+  'ChooseCaCert',
+  'SetServerName',
+])
+
+const TLS_SSL_MODES: ReadonlySet<string> = new Set([
+  'auto',
+  'disable',
+  'require',
+  'verify-ca',
+  'verify-full',
+  'strict',
+])
+
+export function sanitizeTlsFailure(raw: unknown): TlsFailure | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return undefined
+  }
+  const rec = raw as Record<string, unknown>
+  if (typeof rec.kind !== 'string' || !TLS_FAILURE_KINDS.has(rec.kind)) {
+    return undefined
+  }
+  const scrubField = (value: unknown, maxLen: number): string | undefined => {
+    if (typeof value !== 'string') return undefined
+    const cleaned = scrubCredentialsInText(stripControlChars(value)).trim()
+    return cleaned.length > 0 ? cleaned.slice(0, maxLen) : undefined
+  }
+  const summary = scrubField(rec.summary, 400)
+  if (!summary) {
+    return undefined
+  }
+  const detail = scrubField(rec.detail, 1000)
+  const remedy =
+    typeof rec.remedy === 'string' && TLS_REMEDY_ACTIONS.has(rec.remedy)
+      ? (rec.remedy as TlsRemedyAction)
+      : undefined
+  const suggestedSslMode =
+    typeof rec.suggestedSslMode === 'string' && TLS_SSL_MODES.has(rec.suggestedSslMode)
+      ? (rec.suggestedSslMode as SslMode)
+      : undefined
+  const suggestedServerName = scrubField(rec.suggestedServerName, 255)
+  const certificateSubject = scrubField(rec.certificateSubject, 400)
+  const certificateIssuer = scrubField(rec.certificateIssuer, 400)
+  const validFrom = scrubField(rec.validFrom, 128)
+  const validTo = scrubField(rec.validTo, 128)
+  const fingerprintSha256 = scrubField(rec.fingerprintSha256, 128)
+  const certificateSan = Array.isArray(rec.certificateSan)
+    ? rec.certificateSan
+        .slice(0, 32)
+        .map((item) => scrubField(item, 255))
+        .filter((item): item is string => Boolean(item))
+    : undefined
+
+  return {
+    kind: rec.kind as TlsFailureKind,
+    summary,
+    canRetryWithFix: Boolean(rec.canRetryWithFix),
+    ...(detail !== undefined ? { detail } : {}),
+    ...(remedy !== undefined ? { remedy } : {}),
+    ...(suggestedSslMode !== undefined ? { suggestedSslMode } : {}),
+    ...(suggestedServerName !== undefined ? { suggestedServerName } : {}),
+    ...(certificateSubject !== undefined ? { certificateSubject } : {}),
+    ...(certificateIssuer !== undefined ? { certificateIssuer } : {}),
+    ...(certificateSan && certificateSan.length > 0 ? { certificateSan } : {}),
+    ...(validFrom !== undefined ? { validFrom } : {}),
+    ...(validTo !== undefined ? { validTo } : {}),
+    ...(fingerprintSha256 !== undefined ? { fingerprintSha256 } : {}),
+  }
+}
+
 export function scrubAndEnhanceWorkerError(err: unknown): unknown {
   if (err instanceof Error) {
     const rawMsg = err.message
@@ -1194,11 +1483,12 @@ export function scrubAndEnhanceWorkerError(err: unknown): unknown {
     if (rec.code !== undefined) {
       sanitizedRec.code = rec.code
     }
-    if (rec.tlsFailure !== undefined) {
-      sanitizedRec.tlsFailure = rec.tlsFailure
+    const safeTlsFailure = sanitizeTlsFailure(rec.tlsFailure)
+    if (safeTlsFailure !== undefined) {
+      sanitizedRec.tlsFailure = safeTlsFailure
     }
     if (rec.sshChallenge !== undefined) {
-      sanitizedRec.sshChallenge = rec.sshChallenge
+      sanitizedRec.sshChallenge = sanitizeJsonPayload(rec.sshChallenge)
     }
     return copyFailedStatementMeta(err, sanitized)
   }
@@ -1411,6 +1701,11 @@ function sanitizeUiDataCache(cache: Record<string, unknown>): Record<string, unk
   return out
 }
 
+const uiSessionSnapshotQueues: Record<'panel' | 'studio', ReturnType<typeof createSerializedQueue>> = {
+  panel: createSerializedQueue(),
+  studio: createSerializedQueue(),
+}
+
 export async function saveUiSessionSnapshot(
   orca: OrcaWorkerApi,
   surface: 'panel' | 'studio',
@@ -1419,55 +1714,57 @@ export async function saveUiSessionSnapshot(
     dataCache?: Record<string, unknown> | null
   }
 ): Promise<{ ok: true; updatedAt: number }> {
-  const prev = inMemoryUiSessionSnapshots.get(surface) ?? {
-    viewState: null,
-    dataCache: null,
-    updatedAt: 0,
-  }
-  const nextViewState =
-    input.viewState && typeof input.viewState === 'object' && !Array.isArray(input.viewState)
-      ? stripSecretsFromViewState(input.viewState)
-      : prev.viewState
-  let nextDataCache = prev.dataCache
-  if (input.dataCache === null) {
-    nextDataCache = null
-  } else if (
-    input.dataCache &&
-    typeof input.dataCache === 'object' &&
-    !Array.isArray(input.dataCache)
-  ) {
-    const mergedCache = sanitizeUiDataCache({ ...(prev.dataCache || {}), ...input.dataCache })
-    const bounded = fitResponseWithinOrcaIpcLimit({ dataCache: mergedCache }) as {
-      dataCache?: Record<string, unknown> | null
+  return await uiSessionSnapshotQueues[surface].run(async () => {
+    const prev = inMemoryUiSessionSnapshots.get(surface) ?? {
+      viewState: null,
+      dataCache: null,
+      updatedAt: 0,
     }
-    nextDataCache = bounded.dataCache ?? null
-  }
-  const updatedAt = Date.now()
-  inMemoryUiSessionSnapshots.set(surface, {
-    viewState: nextViewState,
-    dataCache: nextDataCache,
-    updatedAt,
-  })
+    const nextViewState =
+      input.viewState && typeof input.viewState === 'object' && !Array.isArray(input.viewState)
+        ? stripSecretsFromViewState(input.viewState)
+        : prev.viewState
+    let nextDataCache = prev.dataCache
+    if (input.dataCache === null) {
+      nextDataCache = null
+    } else if (
+      input.dataCache &&
+      typeof input.dataCache === 'object' &&
+      !Array.isArray(input.dataCache)
+    ) {
+      const mergedCache = sanitizeUiDataCache({ ...(prev.dataCache || {}), ...input.dataCache })
+      const bounded = fitResponseWithinOrcaIpcLimit({ dataCache: mergedCache }) as {
+        dataCache?: Record<string, unknown> | null
+      }
+      nextDataCache = bounded.dataCache ?? null
+    }
+    const updatedAt = Date.now()
+    inMemoryUiSessionSnapshots.set(surface, {
+      viewState: nextViewState,
+      dataCache: nextDataCache,
+      updatedAt,
+    })
 
-  if (nextViewState) {
-    await mergePersistedSelectedSchemas(orca, nextViewState)
-    const storageKey =
-      surface === 'panel' ? 'datanoa.panelViewState' : 'datanoa.studioViewState'
-    try {
-      await orca.storage.set(storageKey, nextViewState as JsonValue)
-    } catch {
-      // Ignore storage write failure
+    if (nextViewState) {
+      await mergePersistedSelectedSchemas(orca, nextViewState)
+      const storageKey =
+        surface === 'panel' ? 'datanoa.panelViewState' : 'datanoa.studioViewState'
+      try {
+        await orca.storage.set(storageKey, nextViewState as JsonValue)
+      } catch {
+        // Ignore storage write failure
+      }
+      const isLiveDesktopHost = Boolean(orca.host && typeof orca.host.call === 'function')
+      if (isLiveDesktopHost) {
+        void writeHostConfigBackupPatch(
+          surface === 'panel'
+            ? { panelViewState: nextViewState }
+            : { studioViewState: nextViewState }
+        )
+      }
     }
-    const isLiveDesktopHost = Boolean(orca.host && typeof orca.host.call === 'function')
-    if (isLiveDesktopHost) {
-      void writeHostConfigBackupPatch(
-        surface === 'panel'
-          ? { panelViewState: nextViewState }
-          : { studioViewState: nextViewState }
-      )
-    }
-  }
-  return { ok: true, updatedAt }
+    return { ok: true, updatedAt }
+  })
 }
 
 function reconcileViewStateWithPersistedSchemas(
@@ -1486,8 +1783,9 @@ function reconcileViewStateWithPersistedSchemas(
       : {}
   const mergedSchemas: Record<string, string> = {}
   for (const [k, v] of Object.entries(rawMap)) {
-    if (typeof k === 'string' && k.trim() && typeof v === 'string' && v.trim()) {
-      mergedSchemas[k.trim()] = v.trim()
+    const cleanKey = typeof k === 'string' ? k.trim() : ''
+    if (cleanKey && !isUnsafeObjectKey(cleanKey) && typeof v === 'string' && v.trim()) {
+      mergedSchemas[cleanKey] = v.trim()
     }
   }
   const hasTsMap =
@@ -1506,6 +1804,7 @@ function reconcileViewStateWithPersistedSchemas(
       ? nextView.updatedAt
       : 0
   for (const cid of Object.keys(mergedSchemas)) {
+    if (isUnsafeObjectKey(cid)) continue
     const ts = hasTsMap ? rawTsMap[cid] : viewBaseTs
     mergedTs[cid] = typeof ts === 'number' && Number.isFinite(ts) && ts >= 0 ? ts : 0
   }
@@ -1515,8 +1814,11 @@ function reconcileViewStateWithPersistedSchemas(
   let maxAppliedTs = viewBaseTs
   let upgraded = false
   for (const [cid, entry] of Object.entries(sharedMap)) {
-    const existingTs = cid in mergedSchemas ? (mergedTs[cid] ?? 0) : -1
-    if (!(cid in mergedSchemas) || entry.updatedAt > existingTs) {
+    if (isUnsafeObjectKey(cid)) continue
+    const existingTs = Object.prototype.hasOwnProperty.call(mergedSchemas, cid)
+      ? (mergedTs[cid] ?? 0)
+      : -1
+    if (!Object.prototype.hasOwnProperty.call(mergedSchemas, cid) || entry.updatedAt > existingTs) {
       const prevSchema = mergedSchemas[cid]
       mergedSchemas[cid] = entry.schema
       mergedTs[cid] = entry.updatedAt
@@ -1594,6 +1896,121 @@ function getHostBackupFilePath(): string {
 }
 
 const MAX_HOST_BACKUP_BYTES = 2 * 1024 * 1024 // 2 MiB
+const MAX_LEGACY_HOST_BACKUP_RESCUE_BYTES = MAX_HOST_BACKUP_BYTES * 4
+
+function normalizeHostBackupPayload(parsed: unknown): HostConfigBackupPayload | null {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+  const payload: HostConfigBackupPayload = { ...(parsed as HostConfigBackupPayload) }
+  if ('folderOrder' in payload) {
+    if (Array.isArray(payload.folderOrder)) {
+      payload.folderOrder = normalizeFolderOrder(payload.folderOrder)
+    } else {
+      delete payload.folderOrder
+    }
+  }
+  if ('tableDisplayState' in payload) {
+    if (
+      !payload.tableDisplayState ||
+      typeof payload.tableDisplayState !== 'object' ||
+      Array.isArray(payload.tableDisplayState)
+    ) {
+      delete payload.tableDisplayState
+    }
+  }
+  if ('erLayoutState' in payload) {
+    if (
+      !payload.erLayoutState ||
+      typeof payload.erLayoutState !== 'object' ||
+      Array.isArray(payload.erLayoutState)
+    ) {
+      delete payload.erLayoutState
+    }
+  }
+  if ('selectedSchemaByConn' in payload) {
+    if (
+      payload.selectedSchemaByConn &&
+      typeof payload.selectedSchemaByConn === 'object' &&
+      !Array.isArray(payload.selectedSchemaByConn)
+    ) {
+      payload.selectedSchemaByConn = sanitizePersistedSchemaSelections(payload.selectedSchemaByConn)
+    } else {
+      delete payload.selectedSchemaByConn
+    }
+  }
+  if ('consumedNavTokens' in payload) {
+    if (Array.isArray(payload.consumedNavTokens)) {
+      payload.consumedNavTokens = payload.consumedNavTokens
+        .filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+        .slice(-MAX_CONSUMED_NAV_TOKENS)
+    } else {
+      delete payload.consumedNavTokens
+    }
+  }
+  return payload
+}
+
+function fitHostBackupJsonWithinLimit(
+  merged: HostConfigBackupPayload,
+  maxBytes: number
+): string | null {
+  const candidate: HostConfigBackupPayload = { ...merged }
+  let serialized = JSON.stringify(candidate)
+  if (Buffer.byteLength(serialized, 'utf8') <= maxBytes) {
+    return serialized
+  }
+
+  // Shed low-priority UI caches first while preserving connections & folderOrder
+  const lowPriorityKeys: ReadonlyArray<keyof HostConfigBackupPayload> = [
+    'panelViewState',
+    'studioViewState',
+    'consumedNavTokens',
+    'tableDisplayState',
+    'erLayoutState',
+    'selectedSchemaByConn',
+  ]
+  for (const key of lowPriorityKeys) {
+    if (key in candidate) {
+      delete candidate[key]
+      serialized = JSON.stringify(candidate)
+      if (Buffer.byteLength(serialized, 'utf8') <= maxBytes) {
+        return serialized
+      }
+    }
+  }
+
+  // Next shed oldest saved queries (newest first) via binary search
+  if (Array.isArray(candidate.savedQueries) && candidate.savedQueries.length > 0) {
+    const newestFirst = [...candidate.savedQueries].sort(
+      (a, b) => (Number(b?.updatedAt) || 0) - (Number(a?.updatedAt) || 0)
+    )
+    let lo = 0
+    let hi = newestFirst.length
+    let bestSerialized: string | null = null
+    while (lo <= hi) {
+      const mid = Math.floor((lo + hi) / 2)
+      const nextCand: HostConfigBackupPayload =
+        mid > 0 ? { ...candidate, savedQueries: newestFirst.slice(0, mid) } : { ...candidate }
+      if (mid === 0) delete nextCand.savedQueries
+      const s = JSON.stringify(nextCand)
+      if (Buffer.byteLength(s, 'utf8') <= maxBytes) {
+        bestSerialized = s
+        lo = mid + 1
+      } else {
+        hi = mid - 1
+      }
+    }
+    if (bestSerialized !== null) {
+      return bestSerialized
+    }
+    delete candidate.savedQueries
+    serialized = JSON.stringify(candidate)
+    if (Buffer.byteLength(serialized, 'utf8') <= maxBytes) {
+      return serialized
+    }
+  }
+
+  return null
+}
 
 export async function readHostConfigBackup(): Promise<HostConfigBackupPayload | null> {
   try {
@@ -1607,54 +2024,7 @@ export async function readHostConfigBackup(): Promise<HostConfigBackupPayload | 
       return null
     }
     const parsed = JSON.parse(raw) as unknown
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
-    const payload: HostConfigBackupPayload = { ...(parsed as HostConfigBackupPayload) }
-    if ('folderOrder' in payload) {
-      if (Array.isArray(payload.folderOrder)) {
-        payload.folderOrder = normalizeFolderOrder(payload.folderOrder)
-      } else {
-        delete payload.folderOrder
-      }
-    }
-    if ('tableDisplayState' in payload) {
-      if (
-        !payload.tableDisplayState ||
-        typeof payload.tableDisplayState !== 'object' ||
-        Array.isArray(payload.tableDisplayState)
-      ) {
-        delete payload.tableDisplayState
-      }
-    }
-    if ('erLayoutState' in payload) {
-      if (
-        !payload.erLayoutState ||
-        typeof payload.erLayoutState !== 'object' ||
-        Array.isArray(payload.erLayoutState)
-      ) {
-        delete payload.erLayoutState
-      }
-    }
-    if ('selectedSchemaByConn' in payload) {
-      if (
-        payload.selectedSchemaByConn &&
-        typeof payload.selectedSchemaByConn === 'object' &&
-        !Array.isArray(payload.selectedSchemaByConn)
-      ) {
-        payload.selectedSchemaByConn = sanitizePersistedSchemaSelections(payload.selectedSchemaByConn)
-      } else {
-        delete payload.selectedSchemaByConn
-      }
-    }
-    if ('consumedNavTokens' in payload) {
-      if (Array.isArray(payload.consumedNavTokens)) {
-        payload.consumedNavTokens = payload.consumedNavTokens
-          .filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
-          .slice(-MAX_CONSUMED_NAV_TOKENS)
-      } else {
-        delete payload.consumedNavTokens
-      }
-    }
-    return payload
+    return normalizeHostBackupPayload(parsed)
   } catch {
     return null
   }
@@ -1693,17 +2063,43 @@ export function writeHostConfigBackupPatch(
           return
         }
       }
+      let existingTargetStat: fs.Stats | null = null
       try {
         const targetStat = await fs.promises.lstat(filePath)
         if (targetStat.isSymbolicLink() || !targetStat.isFile()) {
           return
         }
+        existingTargetStat = targetStat
       } catch (err: unknown) {
         const code =
           err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : ''
         if (code !== 'ENOENT') return
       }
-      const existing = (await readHostConfigBackup()) ?? {}
+      let existing: HostConfigBackupPayload = {}
+      if (existingTargetStat) {
+        if (existingTargetStat.size <= MAX_HOST_BACKUP_BYTES) {
+          const loaded = await readHostConfigBackup()
+          if (loaded) {
+            existing = loaded
+          } else if (existingTargetStat.size > 0) {
+            // Do not silently wipe an unreadable existing backup with an empty base
+            return
+          }
+        } else if (existingTargetStat.size <= MAX_LEGACY_HOST_BACKUP_RESCUE_BYTES) {
+          // Rescue an oversized legacy pretty-printed backup so we compact & shed instead of wiping
+          try {
+            const raw = await fs.promises.readFile(filePath, 'utf8')
+            const rescued = normalizeHostBackupPayload(JSON.parse(raw) as unknown)
+            if (!rescued) return
+            existing = rescued
+          } catch {
+            return
+          }
+        } else {
+          // Oversized existing backup beyond safe rescue cap: never overwrite with {}
+          return
+        }
+      }
       const sanitizedPatch: Partial<HostConfigBackupPayload> =
         patch.folderOrder !== undefined
           ? { ...patch, folderOrder: normalizeFolderOrder(patch.folderOrder) }
@@ -1713,8 +2109,13 @@ export function writeHostConfigBackupPatch(
         ...sanitizedPatch,
         updatedAt: Date.now(),
       })
+      const serialized = fitHostBackupJsonWithinLimit(merged, MAX_HOST_BACKUP_BYTES)
+      if (serialized === null) {
+        // Never overwrite an existing backup if even core payload exceeds the 2 MiB cap
+        return
+      }
       const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}.${++hostBackupTmpSeq}`
-      await fs.promises.writeFile(tmpPath, JSON.stringify(merged, null, 2), {
+      await fs.promises.writeFile(tmpPath, serialized, {
         encoding: 'utf8',
         mode: 0o600,
         flag: 'wx',
@@ -2197,11 +2598,76 @@ export async function ensureByodDirectoryScaffolded(
   if (isBlockedScanRoot(dirPath)) {
     throw createHostError('not_permitted', `Refusing to scaffold BYOD driver directly in system/home root: ${dirPath}`)
   }
-  await fs.promises.mkdir(dirPath, { recursive: true })
+  let preDirStat: fs.Stats | null = null
+  try {
+    preDirStat = await fs.promises.lstat(dirPath)
+  } catch (err: unknown) {
+    const code =
+      err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : ''
+    if (code !== 'ENOENT') throw err
+  }
+  if (preDirStat) {
+    if (preDirStat.isSymbolicLink() || !preDirStat.isDirectory()) {
+      throw createHostError(
+        'not_permitted',
+        `Refusing to scaffold BYOD driver into symbolic link or non-directory: ${dirPath}`
+      )
+    }
+  } else {
+    await fs.promises.mkdir(dirPath, { recursive: true })
+    const createdDirStat = await fs.promises.lstat(dirPath)
+    if (createdDirStat.isSymbolicLink() || !createdDirStat.isDirectory()) {
+      throw createHostError(
+        'not_permitted',
+        `Refusing to scaffold BYOD driver into symbolic link or non-directory: ${dirPath}`
+      )
+    }
+  }
+  const realDirPath = await fs.promises.realpath(dirPath)
+  const assertSafeScaffoldTarget = async (targetPath: string, label: string): Promise<fs.Stats | null> => {
+    let st: fs.Stats
+    try {
+      st = await fs.promises.lstat(targetPath)
+    } catch (err: unknown) {
+      const code =
+        err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : ''
+      if (code === 'ENOENT') return null
+      throw err
+    }
+    if (st.isSymbolicLink()) {
+      throw createHostError('not_permitted', `BYOD scaffold ${label} must not be a symbolic link`)
+    }
+    if (!st.isFile()) {
+      throw createHostError('not_permitted', `BYOD scaffold ${label} must be a regular file`)
+    }
+    const realTarget = await fs.promises.realpath(targetPath)
+    const rel = path.relative(realDirPath, realTarget)
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+      throw createHostError('not_permitted', `BYOD scaffold ${label} escapes driver directory`)
+    }
+    return st
+  }
+  const writeScaffoldFileAtomic = async (
+    targetPath: string,
+    fileContent: string,
+    label: string
+  ): Promise<void> => {
+    await assertSafeScaffoldTarget(targetPath, label)
+    const tmpPath = `${targetPath}.tmp.${process.pid}.${Date.now()}.${randomUUID().slice(0, 8)}`
+    await fs.promises.writeFile(tmpPath, fileContent, { encoding: 'utf8', flag: 'wx' })
+    try {
+      await assertSafeScaffoldTarget(targetPath, label)
+      await fs.promises.rename(tmpPath, targetPath)
+    } catch (err) {
+      await fs.promises.unlink(tmpPath).catch(() => {})
+      throw err
+    }
+  }
 
   const entryPath = isExplicitFile ? path.resolve(rawDir) : path.join(dirPath, 'index.mjs')
   const mainFileName = path.basename(entryPath)
   const pkgJsonPath = path.join(dirPath, 'package.json')
+  const existingPkgStat = await assertSafeScaffoldTarget(pkgJsonPath, 'package.json')
   let pkgObj: Record<string, unknown> = {
     name: `datanoa-byod-${id}`,
     version: '1.0.0',
@@ -2209,37 +2675,34 @@ export async function ensureByodDirectoryScaffolded(
     type: 'module',
     main: mainFileName,
   }
-  try {
-    const existingRaw = await fs.promises.readFile(pkgJsonPath, 'utf8')
-    const existing = JSON.parse(existingRaw) as unknown
-    if (existing && typeof existing === 'object' && !Array.isArray(existing)) {
-      const sanitizedExisting = { ...(existing as Record<string, unknown>) }
-      delete sanitizedExisting.exports
-      delete sanitizedExisting.scripts
-      pkgObj = {
-        ...sanitizedExisting,
-        type: 'module',
-        main: mainFileName,
+  if (existingPkgStat) {
+    try {
+      const existingRaw = await fs.promises.readFile(pkgJsonPath, 'utf8')
+      const existing = JSON.parse(existingRaw) as unknown
+      if (existing && typeof existing === 'object' && !Array.isArray(existing)) {
+        const sanitizedExisting = { ...(existing as Record<string, unknown>) }
+        delete sanitizedExisting.exports
+        delete sanitizedExisting.scripts
+        pkgObj = {
+          ...sanitizedExisting,
+          type: 'module',
+          main: mainFileName,
+        }
       }
+    } catch {
+      // Unreadable package.json — write fresh module manifest
     }
-  } catch {
-    // Missing or unreadable package.json — write fresh module manifest
   }
-  await fs.promises.writeFile(pkgJsonPath, JSON.stringify(pkgObj, null, 2) + '\n', 'utf8')
+  await writeScaffoldFileAtomic(pkgJsonPath, JSON.stringify(pkgObj, null, 2) + '\n', 'package.json')
 
   const codeToWrite = getCanonicalByodStarterCode(id)
   const canonicalSha256 = createHash('sha256').update(codeToWrite, 'utf8').digest('hex')
 
-  let entryExists = false
-  try {
-    await fs.promises.access(entryPath)
-    entryExists = true
-  } catch {
-    entryExists = false
-  }
+  const existingEntryStat = await assertSafeScaffoldTarget(entryPath, mainFileName)
+  const entryExists = existingEntryStat !== null
   let wroteCanonicalEntry = false
   if (!entryExists || overwriteEntry) {
-    await fs.promises.writeFile(entryPath, codeToWrite, 'utf8')
+    await writeScaffoldFileAtomic(entryPath, codeToWrite, mainFileName)
     wroteCanonicalEntry = true
   } else {
     try {

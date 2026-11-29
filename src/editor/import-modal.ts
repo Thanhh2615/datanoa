@@ -3,6 +3,7 @@
 
 import type { ColumnInfo, ConnectionProfile, DatabaseDriverType } from '../protocol.js'
 import { DEFAULT_IMPORT_CHUNK_SIZE, DEFAULT_RPC_TIMEOUT_MS } from '../shared-constants.js'
+import { t, tp } from '../shared-i18n.js'
 import { bindCtrlWheelHorizontalScroll } from '../shared-wheel-scroll.js'
 import { setButtonLoading } from './db-icons.js'
 import {
@@ -20,7 +21,7 @@ import {
   type ImportNullHandling,
   type ParsedImportDataset,
 } from './data-import.js'
-import { formatCellValue } from './grid-formatters.js'
+import { assignSafeRecordProp, formatCellValue } from './grid-formatters.js'
 import type { StudioTimedRpcModalContext } from './studio-modals.js'
 
 const MAX_IMPORT_FILE_BYTES = 25 * 1024 * 1024
@@ -71,25 +72,25 @@ async function readFileAsUint8Array(file: File): Promise<Uint8Array> {
         } else if (typeof reader.result === 'string') {
           resolve(new TextEncoder().encode(reader.result))
         } else {
-          reject(new Error('Could not read file contents'))
+          reject(new Error(t('studio.import.fileReadEmpty')))
         }
       }
       reader.onerror = () => {
-        reject(reader.error || new Error('File read failed'))
+        reject(reader.error || new Error(t('studio.import.fileReadFailed')))
       }
       reader.readAsArrayBuffer(file)
     })
   }
-  throw new Error('File reading API is unavailable in this environment')
+  throw new Error(t('studio.import.fileReadUnavailable'))
 }
 
 function buildColumnOptionLabel(col: ColumnInfo): string {
   const flags: string[] = []
-  if (col.isPrimaryKey) flags.push('PK')
-  if (col.isAutoIncrement) flags.push('AI')
-  if (!col.nullable) flags.push('NOT NULL')
+  if (col.isPrimaryKey) flags.push(t('studio.import.colPk'))
+  if (col.isAutoIncrement) flags.push(t('studio.import.colAi'))
+  if (!col.nullable) flags.push(t('studio.import.colNotNull'))
   if (col.defaultValue !== null && col.defaultValue !== undefined && col.defaultValue !== '') {
-    flags.push('DEFAULT')
+    flags.push(t('studio.import.colDefault'))
   }
   const typeLabel = col.type || col.nativeType || ''
   const suffix = flags.length > 0 ? ` [${flags.join(', ')}]` : ''
@@ -115,10 +116,8 @@ function formatSampleValues(rows: unknown[][], sourceIndex: number): string {
     if (!compact) continue
     samples.push(compact.length > 26 ? `${compact.slice(0, 26)}...` : compact)
   }
-  return samples.length > 0 ? samples.join(', ') : '(empty)'
+  return samples.length > 0 ? samples.join(', ') : t('studio.import.emptyCell')
 }
-
-const DEFAULT_IMPORT_DROP_SUB = 'Supports UTF-8, UTF-16, Windows-1252, Shift_JIS · up to 25 MB'
 
 function parseImportFileFormatOption(value: string): ImportFileFormat {
   if (value === 'csv' || value === 'tsv' || value === 'json' || value === 'ndjson') {
@@ -206,7 +205,7 @@ export function openStudioImportModal(ctx: StudioImportDataModalContext): void {
   if (typeof document === 'undefined') return
   const conn = ctx.activeConnection
   if (!conn || conn.readOnly || conn.driver === 'redis') {
-    ctx.updateStatus('Cannot import data on a Read-Only or Redis connection')
+    ctx.updateStatus(t('studio.import.readOnlyOrRedis'))
     return
   }
   const isMongo = conn.driver === 'mongodb'
@@ -215,10 +214,11 @@ export function openStudioImportModal(ctx: StudioImportDataModalContext): void {
     !Array.isArray(ctx.targetColumns) ||
     (ctx.targetColumns.length === 0 && !isMongo)
   ) {
-    ctx.updateStatus('Select a table with columns before importing data')
+    ctx.updateStatus(t('studio.import.selectTableWithCols'))
     return
   }
 
+  const defaultDropSub = t('studio.import.supportsHint')
   const driver = conn.driver
   let mappableTargetColumns = ctx.targetColumns.filter((col) => col.isGenerated !== true)
   const targetLabel = ctx.targetSchema ? `${ctx.targetSchema}.${ctx.targetTable}` : ctx.targetTable
@@ -257,7 +257,7 @@ export function openStudioImportModal(ctx: StudioImportDataModalContext): void {
   head.className = 'datanoa-modal-head'
   const headTitle = document.createElement('span')
   headTitle.id = 'datanoa-import-modal-title'
-  headTitle.textContent = `Import File into "${targetLabel}"`
+  headTitle.textContent = t('studio.import.modalTitle', { target: targetLabel })
   modal.setAttribute('aria-labelledby', headTitle.id)
   const badge = document.createElement('span')
   badge.className = 'datanoa-badge datanoa-badge-pk'
@@ -274,7 +274,7 @@ export function openStudioImportModal(ctx: StudioImportDataModalContext): void {
   fileInput.id = 'datanoa-import-file-input'
   fileInput.className = 'datanoa-import-file-input'
   fileInput.accept = '.csv,.tsv,.tab,.txt,.json,.ndjson,.jsonl,text/csv,text/tab-separated-values,application/json'
-  fileInput.setAttribute('aria-label', 'Choose CSV, TSV, JSON, or NDJSON file to import')
+  fileInput.setAttribute('aria-label', t('studio.import.fileInputAria'))
   fileInput.style.display = 'none'
 
   const dropzone = document.createElement('div')
@@ -284,17 +284,17 @@ export function openStudioImportModal(ctx: StudioImportDataModalContext): void {
   dropInfo.className = 'datanoa-import-dropzone-info'
   const dropTitle = document.createElement('div')
   dropTitle.className = 'datanoa-import-dropzone-title'
-  dropTitle.textContent = 'Drop a CSV, TSV, JSON, or NDJSON file here'
+  dropTitle.textContent = t('studio.import.dropHint')
   const dropSub = document.createElement('div')
   dropSub.className = 'datanoa-import-dropzone-sub'
-  dropSub.textContent = DEFAULT_IMPORT_DROP_SUB
+  dropSub.textContent = defaultDropSub
   dropInfo.appendChild(dropTitle)
   dropInfo.appendChild(dropSub)
 
   const browseBtn = document.createElement('button')
   browseBtn.type = 'button'
   browseBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-import-browse-btn'
-  browseBtn.textContent = 'Choose File...'
+  browseBtn.textContent = t('studio.import.chooseFile')
   browseBtn.addEventListener('click', () => {
     if (!isImporting) fileInput.click()
   })
@@ -339,54 +339,54 @@ export function openStudioImportModal(ctx: StudioImportDataModalContext): void {
   }
 
   const formatSelect = createSelectField(
-    'Format',
+    t('studio.import.labelFormat'),
     'datanoa-import-format-select',
     [
-      { value: 'auto', label: 'Auto-detect' },
-      { value: 'csv', label: 'CSV' },
-      { value: 'tsv', label: 'TSV' },
-      { value: 'json', label: 'JSON' },
-      { value: 'ndjson', label: 'NDJSON / JSONL' },
+      { value: 'auto', label: t('studio.import.autoDetect') },
+      { value: 'csv', label: 'CSV' }, // i18n-ignore: file format acronym
+      { value: 'tsv', label: 'TSV' }, // i18n-ignore: file format acronym
+      { value: 'json', label: 'JSON' }, // i18n-ignore: file format acronym
+      { value: 'ndjson', label: 'NDJSON / JSONL' }, // i18n-ignore: file format acronym
     ],
     formatOpt
   )
 
   const delimiterSelect = createSelectField(
-    'Delimiter',
+    t('studio.import.labelDelimiter'),
     'datanoa-import-delimiter-select',
     [
-      { value: 'auto', label: 'Auto-detect' },
-      { value: ',', label: 'Comma (,)' },
-      { value: '\t', label: 'Tab (\\t)' },
-      { value: ';', label: 'Semicolon (;)' },
-      { value: '|', label: 'Pipe (|)' },
+      { value: 'auto', label: t('studio.import.autoDetect') },
+      { value: ',', label: t('studio.import.delimComma') },
+      { value: '\t', label: t('studio.import.delimTab') },
+      { value: ';', label: t('studio.import.delimSemicolon') },
+      { value: '|', label: t('studio.import.delimPipe') },
     ],
     delimiterOpt
   )
 
   const encodingSelect = createSelectField(
-    'Encoding',
+    t('studio.import.labelEncoding'),
     'datanoa-import-encoding-select',
     [
-      { value: 'auto', label: 'Auto (BOM / UTF-8)' },
-      { value: 'utf-8', label: 'UTF-8' },
-      { value: 'utf-16le', label: 'UTF-16 LE' },
-      { value: 'utf-16be', label: 'UTF-16 BE' },
-      { value: 'windows-1252', label: 'Windows-1252' },
-      { value: 'iso-8859-1', label: 'ISO-8859-1 (Latin-1)' },
-      { value: 'shift_jis', label: 'Shift_JIS' },
+      { value: 'auto', label: t('studio.import.encAuto') },
+      { value: 'utf-8', label: t('studio.import.encUtf8') },
+      { value: 'utf-16le', label: t('studio.import.encUtf16Le') },
+      { value: 'utf-16be', label: t('studio.import.encUtf16Be') },
+      { value: 'windows-1252', label: 'Windows-1252' }, // i18n-ignore: character encoding identifier
+      { value: 'iso-8859-1', label: t('studio.import.encIso88591') },
+      { value: 'shift_jis', label: t('studio.import.encShiftJis') },
     ],
     encodingOpt
   )
 
   const nullSelect = createSelectField(
-    'NULL Handling',
+    t('studio.import.labelNullHandling'),
     'datanoa-import-null-select',
     [
-      { value: 'empty-and-null', label: 'Empty & NULL / \\N' },
-      { value: 'empty-only', label: 'Empty string only' },
-      { value: 'null-literal-only', label: 'NULL / \\N only' },
-      { value: 'none', label: 'Keep literals (None)' },
+      { value: 'empty-and-null', label: t('studio.import.nullEmptyAndNull') },
+      { value: 'empty-only', label: t('studio.import.nullEmptyOnly') },
+      { value: 'null-literal-only', label: t('studio.import.nullLiteralOnly') },
+      { value: 'none', label: t('studio.import.nullKeepLiterals') },
     ],
     nullHandlingOpt
   )
@@ -413,10 +413,10 @@ export function openStudioImportModal(ctx: StudioImportDataModalContext): void {
     return cb
   }
 
-  const headerCb = createFlagCheckbox('First row is header', 'datanoa-import-header-cb', hasHeaderRow)
-  const trimCb = createFlagCheckbox('Trim whitespace', 'datanoa-import-trim-cb', trimValues)
+  const headerCb = createFlagCheckbox(t('studio.import.firstRowHeader'), 'datanoa-import-header-cb', hasHeaderRow)
+  const trimCb = createFlagCheckbox(t('studio.import.trimWhitespace'), 'datanoa-import-trim-cb', trimValues)
   const skipEmptyCb = createFlagCheckbox(
-    'Skip empty rows',
+    t('studio.import.skipEmptyRows'),
     'datanoa-import-skip-empty-cb',
     skipEmptyRows
   )
@@ -438,20 +438,20 @@ export function openStudioImportModal(ctx: StudioImportDataModalContext): void {
   const mappingBar = document.createElement('div')
   mappingBar.className = 'datanoa-import-section-bar'
   const mappingTitle = document.createElement('strong')
-  mappingTitle.textContent = 'Column Mapping'
+  mappingTitle.textContent = t('studio.import.columnMapping')
   const mappingBtns = document.createElement('div')
   mappingBtns.className = 'datanoa-ddl-actions'
 
   const autoMapBtn = document.createElement('button')
   autoMapBtn.type = 'button'
   autoMapBtn.className = 'datanoa-btn datanoa-btn-sm'
-  autoMapBtn.textContent = 'Auto-Map'
+  autoMapBtn.textContent = t('studio.import.autoMap')
   autoMapBtn.disabled = true
 
   const skipAllBtn = document.createElement('button')
   skipAllBtn.type = 'button'
   skipAllBtn.className = 'datanoa-btn datanoa-btn-sm'
-  skipAllBtn.textContent = 'Skip All'
+  skipAllBtn.textContent = t('studio.import.skipAll')
   skipAllBtn.disabled = true
 
   mappingBtns.appendChild(autoMapBtn)
@@ -466,7 +466,11 @@ export function openStudioImportModal(ctx: StudioImportDataModalContext): void {
   mappingTable.className = 'datanoa-matrix-table datanoa-struct-grid'
   const mappingThead = document.createElement('thead')
   const mappingHeadTr = document.createElement('tr')
-  for (const colHead of ['Source Column', 'Sample Values', 'Target Table Column']) {
+  for (const colHead of [
+    t('studio.import.headerSourceCol'),
+    t('studio.import.headerSampleVals'),
+    t('studio.import.headerTargetCol'),
+  ]) {
     const th = document.createElement('th')
     th.textContent = colHead
     mappingHeadTr.appendChild(th)
@@ -481,7 +485,7 @@ export function openStudioImportModal(ctx: StudioImportDataModalContext): void {
 
   // 5. Data Preview & Live SQL Preview
   const previewTitle = document.createElement('strong')
-  previewTitle.textContent = 'Mapped Data Preview (first 8 rows)'
+  previewTitle.textContent = t('studio.import.mappedPreviewHeading')
   body.appendChild(previewTitle)
 
   const previewWrap = document.createElement('div')
@@ -497,10 +501,10 @@ export function openStudioImportModal(ctx: StudioImportDataModalContext): void {
   bindCtrlWheelHorizontalScroll(previewWrap)
 
   const sqlLabel = document.createElement('strong')
-  sqlLabel.textContent = 'Live INSERT Preview'
+  sqlLabel.textContent = t('studio.import.liveInsertPreview')
   const sqlPre = document.createElement('pre')
   sqlPre.className = 'datanoa-modal-sql datanoa-import-sql-preview'
-  sqlPre.textContent = '-- Choose a CSV, TSV, JSON, or NDJSON file to preview INSERT statements.'
+  sqlPre.textContent = t('studio.import.previewChooseInsert')
   body.appendChild(sqlLabel)
   body.appendChild(sqlPre)
 
@@ -509,7 +513,7 @@ export function openStudioImportModal(ctx: StudioImportDataModalContext): void {
   modeGroup.className = 'datanoa-import-mode-group'
 
   const modeGroupLabel = document.createElement('strong')
-  modeGroupLabel.textContent = 'Import Mode:'
+  modeGroupLabel.textContent = t('studio.import.modeLabel')
   modeGroup.appendChild(modeGroupLabel)
 
   const modeRadioName = `datanoa_import_mode_${Date.now()}`
@@ -522,7 +526,7 @@ export function openStudioImportModal(ctx: StudioImportDataModalContext): void {
   stageRadio.value = 'stage'
   stageRadio.className = 'datanoa-import-mode-stage'
   const stageSpan = document.createElement('span')
-  stageSpan.textContent = 'Stage in Grid (Review & Submit)'
+  stageSpan.textContent = t('studio.import.stageModeLabel')
   stageLabel.appendChild(stageRadio)
   stageLabel.appendChild(stageSpan)
 
@@ -534,7 +538,9 @@ export function openStudioImportModal(ctx: StudioImportDataModalContext): void {
   directRadio.value = 'direct'
   directRadio.className = 'datanoa-import-mode-direct'
   const directSpan = document.createElement('span')
-  directSpan.textContent = `Insert Directly (${DEFAULT_IMPORT_CHUNK_SIZE} rows/batch)`
+  directSpan.textContent = t('studio.import.insertDirectMode', {
+    chunkSize: DEFAULT_IMPORT_CHUNK_SIZE,
+  })
   directLabel.appendChild(directRadio)
   directLabel.appendChild(directSpan)
 
@@ -548,7 +554,7 @@ export function openStudioImportModal(ctx: StudioImportDataModalContext): void {
 
   const summaryEl = document.createElement('span')
   summaryEl.className = 'datanoa-import-summary'
-  summaryEl.textContent = 'No file selected'
+  summaryEl.textContent = t('studio.import.noFileSelected')
 
   const actionBtns = document.createElement('div')
   actionBtns.className = 'datanoa-ddl-actions'
@@ -556,12 +562,12 @@ export function openStudioImportModal(ctx: StudioImportDataModalContext): void {
   const cancelBtn = document.createElement('button')
   cancelBtn.type = 'button'
   cancelBtn.className = 'datanoa-btn datanoa-btn-sm'
-  cancelBtn.textContent = 'Cancel'
+  cancelBtn.textContent = t('common.cancel')
 
   const importBtn = document.createElement('button')
   importBtn.type = 'button'
   importBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-btn-primary datanoa-import-submit-btn'
-  importBtn.textContent = 'Import Rows'
+  importBtn.textContent = t('studio.import.importRowsBtn')
   importBtn.disabled = true
 
   actionBtns.appendChild(cancelBtn)
@@ -603,10 +609,10 @@ export function openStudioImportModal(ctx: StudioImportDataModalContext): void {
     stageRadio.disabled = isImporting || !canStage
     stageLabel.classList.toggle('disabled', !canStage)
     stageLabel.title = !ctx.canStageInGrid
-      ? 'Grid staging requires an editable active table with a Primary Key'
+      ? t('studio.import.stageDisabledPk')
       : totalReadyRowCount > MAX_STAGE_IN_GRID_ROWS
-        ? `Datasets over ${MAX_STAGE_IN_GRID_ROWS} rows use Direct Batch Insert for performance`
-        : 'Stage imported rows in the grid so you can inspect, edit, preview DML, or revert before Submit'
+        ? t('studio.import.stageDisabledOverLimit', { max: MAX_STAGE_IN_GRID_ROWS })
+        : t('studio.import.stageHint')
   }
 
   let committedRowCount = 0
@@ -620,8 +626,8 @@ export function openStudioImportModal(ctx: StudioImportDataModalContext): void {
       td.colSpan = 3
       td.className = 'datanoa-cell-null datanoa-struct-td-pad'
       td.textContent = selectedFileName
-        ? 'No source columns detected in file.'
-        : 'Select a file to map source columns to table columns.'
+        ? t('studio.import.noSourceCols')
+        : t('studio.import.selectFilePrompt')
       tr.appendChild(td)
       mappingTbody.appendChild(tr)
       return
@@ -646,11 +652,11 @@ export function openStudioImportModal(ctx: StudioImportDataModalContext): void {
       targetSel.id = `datanoa-import-target-col-${entry.sourceIndex}`
       targetSel.className = 'datanoa-struct-cell-select datanoa-import-target-select'
       targetSel.dataset.sourceIndex = String(entry.sourceIndex)
-      targetSel.setAttribute('aria-label', `Target table column for "${entry.sourceName}"`)
+      targetSel.setAttribute('aria-label', t('studio.import.targetColAria', { source: entry.sourceName }))
 
       const skipOpt = document.createElement('option')
       skipOpt.value = ''
-      skipOpt.textContent = '(Skip)'
+      skipOpt.textContent = t('studio.import.skipOption')
       targetSel.appendChild(skipOpt)
 
       for (const col of mappableTargetColumns) {
@@ -688,7 +694,7 @@ export function openStudioImportModal(ctx: StudioImportDataModalContext): void {
       const tr = document.createElement('tr')
       const td = document.createElement('td')
       td.className = 'datanoa-cell-null'
-      td.textContent = 'No mapped rows to preview.'
+      td.textContent = t('studio.import.noMappedRows')
       tr.appendChild(td)
       previewTbody.appendChild(tr)
       return
@@ -766,7 +772,7 @@ export function openStudioImportModal(ctx: StudioImportDataModalContext): void {
       totalReadyRowCount = 0
       renderDataPreview([])
       sqlPre.textContent = `-- ${parseError}`
-      summaryEl.textContent = 'Parse error'
+      summaryEl.textContent = t('studio.import.parseErrorStatus')
       importBtn.disabled = true
       syncModeSelection()
       setControlsDisabled(isImporting)
@@ -780,10 +786,10 @@ export function openStudioImportModal(ctx: StudioImportDataModalContext): void {
       totalReadyRowCount = 0
       renderDataPreview([])
       sqlPre.textContent = isMongo
-        ? '-- Choose a CSV, TSV, JSON, or NDJSON file to preview insertOne() commands.'
-        : '-- Choose a CSV, TSV, JSON, or NDJSON file to preview INSERT statements.'
-      summaryEl.textContent = 'No file selected'
-      importBtn.textContent = 'Import Rows'
+        ? t('studio.import.previewChooseMongo')
+        : t('studio.import.previewChooseInsert')
+      summaryEl.textContent = t('studio.import.noFileSelected')
+      importBtn.textContent = t('studio.import.importRowsBtn')
       importBtn.disabled = true
       syncModeSelection()
       setControlsDisabled(isImporting)
@@ -813,7 +819,7 @@ export function openStudioImportModal(ctx: StudioImportDataModalContext): void {
 
     const allErrors = [...validation.errors]
     if (validation.valid && totalReadyRowCount === 0) {
-      allErrors.push('No non-empty data rows found to import.')
+      allErrors.push(t('studio.import.noNonEmptyRows'))
     }
 
     if (allErrors.length > 0) {
@@ -825,7 +831,7 @@ export function openStudioImportModal(ctx: StudioImportDataModalContext): void {
 
     const allWarnings = [...dataset.warnings, ...validation.warnings]
     if (rowStats.skippedEmptyRows > 0) {
-      allWarnings.push(`Skipped ${rowStats.skippedEmptyRows} empty row(s).`)
+      allWarnings.push(t('studio.import.skippedEmptyRows', { count: rowStats.skippedEmptyRows }))
     }
     if (allWarnings.length > 0) {
       warnBox.textContent = allWarnings.join(' ')
@@ -834,7 +840,10 @@ export function openStudioImportModal(ctx: StudioImportDataModalContext): void {
       warnBox.style.display = 'none'
     }
 
-    mappingTitle.textContent = `Column Mapping (${validation.mappedCount} / ${dataset.headers.length} mapped)`
+    mappingTitle.textContent = t('studio.import.columnMappingMapped', {
+      mapped: validation.mappedCount,
+      total: dataset.headers.length,
+    })
     renderDataPreview(mappedHeaders)
     sqlPre.textContent =
       validation.valid && builtResult.rows.length > 0
@@ -845,29 +854,38 @@ export function openStudioImportModal(ctx: StudioImportDataModalContext): void {
             maxStatements: 3,
           })
         : isMongo
-          ? '-- Fix mapping errors above to preview insertOne() commands.'
-          : '-- Fix mapping errors above to preview INSERT statements.'
+          ? t('studio.import.previewFixMongo')
+          : t('studio.import.previewFixInsert')
 
     syncModeSelection()
 
     const count = totalReadyRowCount
     const delimLabel =
       dataset.resolvedDelimiter === '\t'
-        ? 'TAB'
+        ? 'TAB' // i18n-ignore: technical delimiter badge
         : dataset.resolvedDelimiter
           ? `"${dataset.resolvedDelimiter}"`
-          : 'JSON'
-    dropSub.textContent = `${formatFileByteSize(selectedFileSize)} · ${dataset.resolvedFormat.toUpperCase()} (${delimLabel}) · ${dataset.resolvedEncoding.toUpperCase()} · ${dataset.totalRows} row(s)`
-    summaryEl.textContent = `${count} row(s) ready · ${validation.mappedCount} col(s) mapped`
+          : 'JSON' // i18n-ignore: technical delimiter badge
+    dropSub.textContent = t('studio.import.statusMeta', {
+      size: formatFileByteSize(selectedFileSize),
+      format: dataset.resolvedFormat.toUpperCase(),
+      delim: delimLabel,
+      encoding: dataset.resolvedEncoding.toUpperCase(),
+      rows: dataset.totalRows,
+    })
+    summaryEl.textContent = t('studio.import.statusReadyCount', {
+      rows: count,
+      mapped: validation.mappedCount,
+    })
     if (!isImporting) {
       if (deliveryMode === 'direct' && committedRowCount > 0 && committedRowCount < count) {
         const remaining = count - committedRowCount
-        importBtn.textContent = `Resume Import (${remaining} remaining)`
+        importBtn.textContent = t('studio.import.resumeBtn', { remaining })
       } else {
         importBtn.textContent =
           deliveryMode === 'stage'
-            ? `Stage ${count} Row${count === 1 ? '' : 's'} in Grid`
-            : `Import ${count} Row${count === 1 ? '' : 's'}`
+            ? tp('studio.import.stageRowsCount', count)
+            : tp('studio.import.importRowsCount', count)
       }
     }
     importBtn.disabled = isImporting || allErrors.length > 0 || count === 0
@@ -921,8 +939,13 @@ export function openStudioImportModal(ctx: StudioImportDataModalContext): void {
       selectedFileName = file.name
       selectedFileSize = file.size
       dropTitle.textContent = file.name
-      dropSub.textContent = `${formatFileByteSize(file.size)} · Exceeds 25 MB limit`
-      parseError = `File "${file.name}" (${formatFileByteSize(file.size)}) exceeds the 25 MB browser import limit.`
+      dropSub.textContent = t('studio.import.exceedsLimitNote', {
+        size: formatFileByteSize(file.size),
+      })
+      parseError = t('studio.import.exceedsLimitNotice', {
+        name: file.name,
+        size: formatFileByteSize(file.size),
+      })
       renderMappingTable()
       rebuildPreviewAndValidation()
       return
@@ -944,8 +967,11 @@ export function openStudioImportModal(ctx: StudioImportDataModalContext): void {
       selectedFileName = file.name
       selectedFileSize = file.size
       dropTitle.textContent = file.name
-      dropSub.textContent = DEFAULT_IMPORT_DROP_SUB
-      parseError = `Failed to read "${file.name}": ${err instanceof Error ? err.message : String(err)}`
+      dropSub.textContent = defaultDropSub
+      parseError = t('studio.import.fileReadStatus', {
+        name: file.name,
+        message: err instanceof Error ? err.message : String(err),
+      })
       renderMappingTable()
       rebuildPreviewAndValidation()
     }
@@ -1065,11 +1091,9 @@ export function openStudioImportModal(ctx: StudioImportDataModalContext): void {
       const stagedCount = ctx.onStageRows(recordsToImport)
       if (stagedCount > 0) {
         closeModalSafe()
-        ctx.updateStatus(
-          `Staged ${stagedCount} imported row${stagedCount === 1 ? '' : 's'} — review & click Submit`
-        )
+        ctx.updateStatus(tp('studio.import.stagedNotice', stagedCount))
       } else {
-        errorBox.textContent = 'Could not stage rows in grid. Try Insert Directly mode instead.'
+        errorBox.textContent = t('studio.import.stagedFailed')
         errorBox.style.display = 'block'
       }
       return
@@ -1085,10 +1109,22 @@ export function openStudioImportModal(ctx: StudioImportDataModalContext): void {
 
     let insertedTotal = startOffset
     let latestElapsed = '0.0s'
-    setButtonLoading(importBtn, true, `Importing ${insertedTotal}/${totalRows}... 0.0s`)
+    setButtonLoading(
+      importBtn,
+      true,
+      t('studio.import.importingStart', { done: insertedTotal, total: totalRows })
+    )
     const stopTimer = ctx.createElapsedTimer((elapsedText) => {
       latestElapsed = elapsedText
-      setButtonLoading(importBtn, true, `Importing ${insertedTotal}/${totalRows}... ${elapsedText}`)
+      setButtonLoading(
+        importBtn,
+        true,
+        t('studio.import.importingElapsed', {
+          done: insertedTotal,
+          total: totalRows,
+          elapsed: elapsedText,
+        })
+      )
     })
 
     void (async () => {
@@ -1114,7 +1150,7 @@ export function openStudioImportModal(ctx: StudioImportDataModalContext): void {
               const rowObj: Record<string, unknown> = {}
               for (const colName of copyColumns) {
                 if (Object.prototype.hasOwnProperty.call(rec, colName)) {
-                  rowObj[colName] = rec[colName]
+                  assignSafeRecordProp(rowObj, colName, rec[colName])
                 }
               }
               return rowObj
@@ -1180,7 +1216,7 @@ export function openStudioImportModal(ctx: StudioImportDataModalContext): void {
                     await ctx
                       .requestPlugin('data.copyImport.abort', {
                         importId: activeCopyImportId,
-                        reason: 'Import cancelled by user',
+                        reason: t('studio.import.importCancelled'),
                       })
                       .catch(() => {})
                     activeCopyImportId = null
@@ -1200,14 +1236,18 @@ export function openStudioImportModal(ctx: StudioImportDataModalContext): void {
                     { timeoutMs: DEFAULT_RPC_TIMEOUT_MS }
                   )
                   if (!writeRes?.ok) {
-                    throw new Error('Postgres COPY chunk write failed.')
+                    throw new Error(t('studio.import.copyChunkFailed'))
                   }
                   sentRowCount += byteChunk.length
                   insertedTotal = sentRowCount
                   setButtonLoading(
                     importBtn,
                     true,
-                    `Importing ${sentRowCount}/${totalRows}... ${latestElapsed}`
+                    t('studio.import.importingElapsed', {
+                      done: sentRowCount,
+                      total: totalRows,
+                      elapsed: latestElapsed,
+                    })
                   )
                 }
                 if (!abortedByClose && activeCopyImportId) {
@@ -1222,7 +1262,7 @@ export function openStudioImportModal(ctx: StudioImportDataModalContext): void {
                   )
                   activeCopyImportId = null
                   if (!commitRes?.ok) {
-                    throw new Error('Postgres COPY commit failed.')
+                    throw new Error(t('studio.import.copyCommitFailed'))
                   }
                   committedRowCount = commitRes.inserted ?? sentRowCount
                   insertedTotal = committedRowCount
@@ -1254,7 +1294,7 @@ export function openStudioImportModal(ctx: StudioImportDataModalContext): void {
                 typeof openRes.fallbackReason === 'string' &&
                 openRes.fallbackReason
                   ? openRes.fallbackReason
-                  : 'Failed to open Postgres COPY stream.'
+                  : t('studio.import.copyOpenFailed')
               throw new Error(reason)
             }
           }
@@ -1287,14 +1327,18 @@ export function openStudioImportModal(ctx: StudioImportDataModalContext): void {
               { timeoutMs: DEFAULT_RPC_TIMEOUT_MS }
             )
             if (!res?.ok) {
-              throw new Error('The database rejected this import batch.')
+              throw new Error(t('studio.import.rejectedBatch'))
             }
             committedRowCount = Math.min(totalRows, offset + chunk.length)
             insertedTotal += res.inserted ?? chunk.length
             setButtonLoading(
               importBtn,
               true,
-              `Importing ${insertedTotal}/${totalRows}... ${latestElapsed}`
+              t('studio.import.importingElapsed', {
+                done: insertedTotal,
+                total: totalRows,
+                elapsed: latestElapsed,
+              })
             )
           }
         }
@@ -1308,9 +1352,16 @@ export function openStudioImportModal(ctx: StudioImportDataModalContext): void {
         const remaining = Math.max(0, totalRows - committedRowCount)
         const progressNote =
           committedRowCount > 0
-            ? ` (${committedRowCount} of ${totalRows} rows already committed — click Resume to import the remaining ${remaining} row${remaining === 1 ? '' : 's'})`
+            ? tp('studio.import.progressNote', remaining, {
+                committed: committedRowCount,
+                total: totalRows,
+              })
             : ''
-        errorBox.textContent = `Import failed on batch #${currentBatch}${progressNote}: ${msg}`
+        errorBox.textContent = t('studio.import.failedBatch', {
+          batch: currentBatch,
+          progressNote,
+          message: msg,
+        })
         errorBox.style.display = 'block'
         if (committedRowCount > 0) {
           try {

@@ -184,6 +184,23 @@ export function checkCellEditGate(canEdit: boolean, primaryKeys: string[]): Cell
   return { allowed: true }
 }
 
+export function assignSafeRecordProp(
+  target: Record<string, unknown>,
+  key: string,
+  value: unknown
+): void {
+  if (key === '__proto__') {
+    Object.defineProperty(target, key, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    })
+  } else {
+    target[key] = value
+  }
+}
+
 export function getCellValue(
   row: Record<string, unknown> | unknown[],
   colIndex: number,
@@ -192,7 +209,7 @@ export function getCellValue(
   if (Array.isArray(row)) {
     return row[colIndex]
   }
-  return row[colName]
+  return Object.prototype.hasOwnProperty.call(row, colName) ? row[colName] : undefined
 }
 
 export function setCellValue(
@@ -204,7 +221,7 @@ export function setCellValue(
   if (Array.isArray(row)) {
     row[colIndex] = value
   } else {
-    row[colName] = value
+    assignSafeRecordProp(row, colName, value)
   }
 }
 
@@ -214,7 +231,11 @@ export function cloneRowData(
   if (Array.isArray(row)) {
     return [...row]
   }
-  return { ...row }
+  const cloned: Record<string, unknown> = {}
+  for (const key of Object.keys(row)) {
+    assignSafeRecordProp(cloned, key, row[key])
+  }
+  return cloned
 }
 
 export function rowToPlainRecord(
@@ -226,7 +247,7 @@ export function rowToPlainRecord(
   headers.forEach((header, idx) => {
     const val = getCellValue(row, idx, header)
     if (omitUndefined && val === undefined) return
-    out[header] = val === undefined ? null : val
+    assignSafeRecordProp(out, header, val === undefined ? null : val)
   })
   return out
 }

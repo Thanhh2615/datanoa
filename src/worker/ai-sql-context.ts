@@ -23,7 +23,13 @@ import {
   splitSqlStatements,
 } from '../shared-sql-core.js'
 import { scrubSensitiveText } from '../shared-sql-safety.js'
-import { AI_PREFIX_CHARS, hasSensitiveContent, looksInjected, type AiDialect } from './ai-client'
+import {
+  AI_PREFIX_CHARS,
+  hasSensitiveContent,
+  looksInjected,
+  redactAiSecretsInText,
+  type AiDialect,
+} from './ai-client'
 
 /**
  * Wraps arbitrary untrusted text (SQL, plans, errors) in a backtick fence strictly longer
@@ -2151,7 +2157,8 @@ const PLAN_SECRET_ASSIGN_RE =
 
 function redactSecretLiteralsForPrompt(text: string): string {
   const scrubbed = scrubSensitiveText(text)
-  return scrubbed.replace(PLAN_SECRET_ASSIGN_RE, '$1[REDACTED]$3')
+  const redacted = redactAiSecretsInText(scrubbed, [], { stripAllFragments: false })
+  return redacted.replace(PLAN_SECRET_ASSIGN_RE, '$1[REDACTED]$3')
 }
 
 function tryMinifyPlanJsonText(text: string): string {
@@ -2199,7 +2206,12 @@ function summarizeParsedExplainPlan(plan: ParsedExplainPlan, maxChars = MAX_PLAN
   }
   lines.push(metaParts.join(' '))
   if (Array.isArray(plan.warnings) && plan.warnings.length > 0) {
-    lines.push(`warnings=${plan.warnings.join(', ')}`)
+    const safeWarnings = plan.warnings
+      .map((w) => redactSecretLiteralsForPrompt(sanitizeCatalogName(String(w))))
+      .filter(Boolean)
+    if (safeWarnings.length > 0) {
+      lines.push(`warnings=${safeWarnings.join(', ')}`)
+    }
   }
   const visit = (node: NonNullable<ParsedExplainPlan['root']>, depth: number): void => {
     if (lines.join('\n').length >= maxChars) return
@@ -2212,7 +2224,14 @@ function summarizeParsedExplainPlan(plan: ParsedExplainPlan, maxChars = MAX_PLAN
     if (typeof node.planRows === 'number') parts.push(`estRows=${node.planRows}`)
     if (typeof node.totalActualRows === 'number') parts.push(`actRows=${node.totalActualRows}`)
     else if (typeof node.actualRows === 'number') parts.push(`actRows=${node.actualRows}`)
-    if (node.warnings && node.warnings.length > 0) parts.push(`[${node.warnings.join('; ')}]`)
+    if (node.warnings && node.warnings.length > 0) {
+      const safeNodeWarnings = node.warnings
+        .map((w) => redactSecretLiteralsForPrompt(sanitizeCatalogName(String(w))))
+        .filter(Boolean)
+      if (safeNodeWarnings.length > 0) {
+        parts.push(`[${safeNodeWarnings.join('; ')}]`)
+      }
+    }
     lines.push(`${indent}- ${parts.join(' ')}`)
     for (const child of node.children || []) {
       visit(child, depth + 1)

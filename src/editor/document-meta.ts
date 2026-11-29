@@ -198,11 +198,22 @@ export function removeDatanoaMetadataHeader(
   return removed
 }
 
+const FORBIDDEN_RECORD_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+])
+
 export function sanitizeStringRecord(raw: unknown): Record<string, string> {
   const out: Record<string, string> = {}
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out
   for (const [k, v] of Object.entries(raw)) {
-    if (typeof k === 'string' && k.length > 0 && typeof v === 'string') {
+    if (
+      typeof k === 'string' &&
+      k.length > 0 &&
+      !FORBIDDEN_RECORD_KEYS.has(k) &&
+      typeof v === 'string'
+    ) {
       const trimmed = v.trim()
       if (trimmed.length > 0) {
         out[k] = trimmed
@@ -219,6 +230,7 @@ export function sanitizeNumberRecord(raw: unknown): Record<string, number> {
     if (
       typeof k === 'string' &&
       k.length > 0 &&
+      !FORBIDDEN_RECORD_KEYS.has(k) &&
       typeof v === 'number' &&
       Number.isFinite(v) &&
       v >= 0
@@ -233,7 +245,7 @@ export function sanitizeStringArrayRecord(raw: unknown): Record<string, string[]
   const out: Record<string, string[]> = {}
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out
   for (const [k, v] of Object.entries(raw)) {
-    if (typeof k === 'string' && k.length > 0 && Array.isArray(v)) {
+    if (typeof k === 'string' && k.length > 0 && !FORBIDDEN_RECORD_KEYS.has(k) && Array.isArray(v)) {
       out[k] = Array.from(
         new Set(v.map((item) => (typeof item === 'string' ? item.trim() : '')).filter(Boolean))
       )
@@ -290,6 +302,12 @@ function sanitizeStudioSnapshotForLocalStorage(
   }
   if (typeof safe.activeWhereClause === 'string' && containsSensitiveSqlLiteral(safe.activeWhereClause)) {
     safe.activeWhereClause = ''
+  }
+  if (
+    typeof safe.activeOrderByClause === 'string' &&
+    containsSensitiveSqlLiteral(safe.activeOrderByClause)
+  ) {
+    safe.activeOrderByClause = ''
   }
   if (typeof safe.clientFilter === 'string' && containsSensitiveSqlLiteral(safe.clientFilter)) {
     safe.clientFilter = ''
@@ -405,10 +423,17 @@ export function stripLiveRowsForWarmCache(
   const sanitizedSqlResult = snapshot.lastSqlResult
     ? sanitizeSqlResultForStorage(snapshot.lastSqlResult)
     : snapshot.lastSqlResult
+  const stripPlanAndRows = (node: QueryResult): QueryResult => {
+    const out: QueryResult = {
+      ...node,
+      rows: [],
+    }
+    delete out.explainPlan
+    return out
+  }
   const rowlessSqlResult: QueryResult | null | undefined = sanitizedSqlResult
     ? {
-        ...sanitizedSqlResult,
-        rows: [],
+        ...stripPlanAndRows(sanitizedSqlResult),
         ...(Array.isArray(sanitizedSqlResult.resultSets)
           ? {
               resultSets: sanitizedSqlResult.resultSets.map((rs) => ({
@@ -439,6 +464,11 @@ export function stripLiveRowsForWarmCache(
       typeof snapshot.whereClause === 'string' && containsSensitiveSqlLiteral(snapshot.whereClause)
         ? ''
         : snapshot.whereClause,
+    orderByClause:
+      typeof snapshot.orderByClause === 'string' &&
+      containsSensitiveSqlLiteral(snapshot.orderByClause)
+        ? ''
+        : snapshot.orderByClause,
     pageData: null,
     lastSqlResult: rowlessSqlResult,
   }

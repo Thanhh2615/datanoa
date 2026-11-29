@@ -131,8 +131,18 @@ export function buildPanelDbSvgMarkupMap() {
   return map
 }
 
+function escapeSvgAttr(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+}
+
 export function buildWorkspaceSvgMarkup(className, size = 13) {
+  const safeClass = escapeSvgAttr(String(className ?? '').replace(/[^a-zA-Z0-9 _-]/g, ''))
   const s = Number.isFinite(Number(size)) ? Math.max(10, Math.min(32, Math.round(Number(size)))) : 13
   const inner = WORKSPACE_ICON_SHAPES.map((item) => `<${item.tag} ${serializeAttrs(item.attrs)}></${item.tag}>`).join('')
-  return `<svg class="${className}" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`
+  return `<svg class="${safeClass}" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`
 }

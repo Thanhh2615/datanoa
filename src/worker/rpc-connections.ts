@@ -60,10 +60,13 @@ import {
   clearPersistedSelectedSchema,
   createHostError,
   createSerializedQueue,
+  formatActionableWorkerErrorMessage,
+  sanitizeTlsFailure,
   getDefaultByodDriverDirs,
   getUiSessionSnapshot,
   listDirectoryForPicker,
   listWorkspaceScopesForUi,
+  normalizeOrcaWorkerError,
   normalizeSqliteProfile,
   readHostConfigBackup,
   sanitizeConnectionProfile,
@@ -95,11 +98,19 @@ interface DetectedCandidateSecret {
   rawUri?: string
   rawPassword?: string
   rawUrl?: string
+  preferredDriver?: string
   expiresAt: number
 }
 
 const DETECTED_CANDIDATE_TTL_MS = 15 * 60 * 1000
 const DETECTED_CANDIDATE_MAX = 200
+
+const PASSTHROUGH_TEST_HOST_ERROR_CODES: ReadonlySet<string> = new Set([
+  'invalid_params',
+  'not_permitted',
+  'cancelled',
+  'timeout',
+])
 
 export type StoredSecretKind = 'db' | 'ssh' | 'sslKey'
 
@@ -254,6 +265,10 @@ function resolveCanonicalDbTarget(profile: ConnectionProfileInput): CanonicalDbT
         const rawAuth = delimIdx >= 0 ? rest.slice(0, delimIdx) : rest
         const atIdx = rawAuth.lastIndexOf('@')
         const hostList = (atIdx >= 0 ? rawAuth.slice(atIdx + 1) : rawAuth).toLowerCase()
+        const urlPathFallback =
+          driver === 'elasticsearch' || driver === 'custom'
+            ? u.pathname.replace(/\/+$/, '')
+            : ''
         return {
           driver,
           scheme,
@@ -261,7 +276,7 @@ function resolveCanonicalDbTarget(profile: ConnectionProfileInput): CanonicalDbT
           port: Number.isInteger(parsedPort) && parsedPort > 0 ? parsedPort : fallbackPort,
           filePath: '',
           d1AccountId: '',
-          rawFallback: '',
+          rawFallback: urlPathFallback,
         }
       } catch {
         return {
@@ -297,13 +312,17 @@ function resolveCanonicalDbTarget(profile: ConnectionProfileInput): CanonicalDbT
         ? 8443
         : defaultPort
   const scheme =
-    driver === 'clickhouse'
+    driver === 'clickhouse' || driver === 'elasticsearch' || driver === 'custom'
       ? profile.ssl
         ? 'https:'
         : 'http:'
-      : driver === 'redis' && profile.ssl
-        ? 'rediss:'
-        : driver
+      : driver === 'neo4j'
+        ? profile.ssl
+          ? 'neo4j+s:'
+          : 'bolt:'
+        : driver === 'redis' && profile.ssl
+          ? 'rediss:'
+          : driver
   return {
     driver,
     scheme,
@@ -542,6 +561,15 @@ export function registerConnectionHandlers({
       stored = await connectionsQueue.run(async () => {
         const latest = await sessionManager.getStoredConnections()
         if (latest.length > 0) return latest
+        // Distinguish explicitly cleared/deleted-empty `[]` from missing/null storage so
+        // transient backup-write failures never resurrect a deleted last connection.
+        const [rawPrimary, rawLegacy] = await Promise.all([
+          orca.storage.get(SAVED_CONNECTIONS_STORAGE_KEY).catch(() => null),
+          orca.storage.get('connections').catch(() => null),
+        ])
+        if (Array.isArray(rawPrimary) || Array.isArray(rawLegacy)) {
+          return latest
+        }
         const backup = await readHostConfigBackup()
         if (Array.isArray(backup?.connections) && backup.connections.length > 0) {
           const sanitizedBackup = backup.connections
@@ -597,6 +625,16 @@ export function registerConnectionHandlers({
       )
     }
 
+    if (
+      typeof input.profile.filePath === 'string' &&
+      (/[\u0000-\u001f\u007f]/.test(input.profile.filePath) ||
+        /^[/\\]{2}/.test(input.profile.filePath.trim()))
+    ) {
+      throw createHostError(
+        'invalid_params',
+        'Database file path must not contain control characters or target remote UNC/SMB network paths.'
+      )
+    }
     if (
       input.profile.driver === 'd1' &&
       typeof input.profile.url === 'string' &&
@@ -1248,6 +1286,17 @@ export function registerConnectionHandlers({
       )
     }
 
+    if (
+      typeof input.profile.filePath === 'string' &&
+      (/[\u0000-\u001f\u007f]/.test(input.profile.filePath) ||
+        /^[/\\]{2}/.test(input.profile.filePath.trim()))
+    ) {
+      throw createHostError(
+        'invalid_params',
+        'Database file path must not contain control characters or target remote UNC/SMB network paths.'
+      )
+    }
+
     const normalized = sanitizeConnectionProfile(await normalizeSqliteProfile(input.profile))
     if (
       normalized.driver === 'd1' &&
@@ -1431,7 +1480,23 @@ export function registerConnectionHandlers({
       }
       return result
     } catch (err: unknown) {
-      throw scrubAndEnhanceWorkerError(err)
+      const errCode =
+        err && typeof err === 'object' && 'code' in err
+          ? (err as { code?: unknown }).code
+          : undefined
+      if (typeof errCode === 'string' && PASSTHROUGH_TEST_HOST_ERROR_CODES.has(errCode)) {
+        throw scrubAndEnhanceWorkerError(err)
+      }
+      const tlsFailure =
+        err && typeof err === 'object' && 'tlsFailure' in err
+          ? sanitizeTlsFailure((err as { tlsFailure?: unknown }).tlsFailure)
+          : undefined
+      const rawMsg = err instanceof Error ? err.message : String(err)
+      return {
+        ok: false,
+        message: formatActionableWorkerErrorMessage(rawMsg || 'Connection test failed', err),
+        ...(tlsFailure ? { tlsFailure } : {}),
+      }
     }
   })
 
@@ -1466,6 +1531,10 @@ export function registerConnectionHandlers({
   }
 
   registerHandler('connection.parseUri', async (input) => {
+    const preferredDriver =
+      typeof input?.preferredDriver === 'string' && input.preferredDriver.trim().length > 0
+        ? input.preferredDriver.trim()
+        : undefined
     const candidateId = typeof input?.candidateId === 'string' ? input.candidateId.trim() : ''
     if (candidateId) {
       const candidate = getDetectedCandidate(candidateId)
@@ -1476,10 +1545,14 @@ export function registerConnectionHandlers({
         }
       }
       const rawTarget = candidate.rawUri ?? candidate.rawUrl ?? ''
-      return parseConnectionUri(rawTarget)
+      const effectivePreferred = candidate.preferredDriver || preferredDriver
+      return parseConnectionUri(
+        rawTarget,
+        effectivePreferred ? { preferredDriver: effectivePreferred } : undefined
+      )
     }
     const rawUri = typeof input?.uri === 'string' ? input.uri : ''
-    return parseConnectionUri(rawUri)
+    return parseConnectionUri(rawUri, preferredDriver ? { preferredDriver } : undefined)
   })
 
   registerHandler('sqlite.scanFolder', async (input) => {
@@ -1548,7 +1621,11 @@ export function registerConnectionHandlers({
     ])
 
     const maskedEnvConnections = envConnections.map((item) => {
-      const candidateId = storeDetectedCandidate({ kind: 'env', rawUri: item.uri })
+      const candidateId = storeDetectedCandidate({
+        kind: 'env',
+        rawUri: item.uri,
+        preferredDriver: item.driver,
+      })
       return {
         ...item,
         candidateId,
@@ -1562,6 +1639,7 @@ export function registerConnectionHandlers({
         kind: 'docker',
         rawPassword: item.password,
         rawUrl: item.url,
+        preferredDriver: item.driver,
       })
       return {
         ...item,
@@ -1601,7 +1679,10 @@ export function registerConnectionHandlers({
       return { ok: false }
     }
     if (candidate.kind === 'env' && candidate.rawUri) {
-      const parsed = parseConnectionUri(candidate.rawUri)
+      const parsed = parseConnectionUri(
+        candidate.rawUri,
+        candidate.preferredDriver ? { preferredDriver: candidate.preferredDriver } : undefined
+      )
       return {
         ok: parsed.ok,
         parsed,
@@ -1610,7 +1691,12 @@ export function registerConnectionHandlers({
         url: parsed.profile?.url,
       }
     }
-    const parsed = candidate.rawUrl ? parseConnectionUri(candidate.rawUrl) : undefined
+    const parsed = candidate.rawUrl
+      ? parseConnectionUri(
+          candidate.rawUrl,
+          candidate.preferredDriver ? { preferredDriver: candidate.preferredDriver } : undefined
+        )
+      : undefined
     return {
       ok: true,
       parsed,
@@ -1642,22 +1728,31 @@ export function registerConnectionHandlers({
     if (!input?.driverId || !input?.localPath) {
       throw createHostError('invalid_params', 'driverId and localPath are required')
     }
-    return await driverManager.inspectLocalDriver({
-      driverId: input.driverId,
-      localPath: input.localPath,
-    })
+    try {
+      return await driverManager.inspectLocalDriver({
+        driverId: input.driverId,
+        localPath: input.localPath,
+      })
+    } catch (err: unknown) {
+      throw normalizeOrcaWorkerError(err)
+    }
   })
 
   registerHandler('drivers.configureLocal', async (input) => {
     if (!input?.driverId || !input?.localPath) {
       throw createHostError('invalid_params', 'driverId and localPath are required')
     }
-    const item = await driverManager.configureLocalDriver({
-      driverId: input.driverId,
-      localPath: input.localPath,
-      name: input.name,
-      trustedSha256: input.trustedSha256,
-    })
+    let item
+    try {
+      item = await driverManager.configureLocalDriver({
+        driverId: input.driverId,
+        localPath: input.localPath,
+        name: input.name,
+        trustedSha256: input.trustedSha256,
+      })
+    } catch (err: unknown) {
+      throw normalizeOrcaWorkerError(err)
+    }
     await sessionManager.closeSessionsByDriver(input.driverId)
     await syncByodConfigsToBackup()
     return { ok: true, item }
@@ -1667,24 +1762,32 @@ export function registerConnectionHandlers({
     if (!input?.driverId) {
       throw createHostError('invalid_params', 'driverId is required')
     }
-    const res = await driverManager.verifyLocalDriver(input.driverId, {
-      trustedSha256: input.trustedSha256,
-    })
-    if (!res.ok || res.sha256Changed) {
-      await sessionManager.closeSessionsByDriver(input.driverId)
+    try {
+      const res = await driverManager.verifyLocalDriver(input.driverId, {
+        trustedSha256: input.trustedSha256,
+      })
+      if (!res.ok || res.sha256Changed) {
+        await sessionManager.closeSessionsByDriver(input.driverId)
+      }
+      await syncByodConfigsToBackup()
+      return res
+    } catch (err: unknown) {
+      throw normalizeOrcaWorkerError(err)
     }
-    await syncByodConfigsToBackup()
-    return res
   })
 
   registerHandler('drivers.removeLocal', async (input) => {
     if (!input?.driverId) {
       throw createHostError('invalid_params', 'driverId is required')
     }
-    const res = await driverManager.removeLocalDriver(input.driverId)
-    await sessionManager.closeSessionsByDriver(input.driverId)
-    await syncByodConfigsToBackup()
-    return res
+    try {
+      const res = await driverManager.removeLocalDriver(input.driverId)
+      await sessionManager.closeSessionsByDriver(input.driverId)
+      await syncByodConfigsToBackup()
+      return res
+    } catch (err: unknown) {
+      throw normalizeOrcaWorkerError(err)
+    }
   })
 
   registerHandler('drivers.defaultPaths', async () => {
@@ -1695,45 +1798,49 @@ export function registerConnectionHandlers({
     if (!input?.driverId || !input?.localPath) {
       throw createHostError('invalid_params', 'driverId and localPath are required')
     }
-    const setupRes = await scaffoldLocalDriverDirectory({
-      driverId: input.driverId,
-      localPath: input.localPath,
-    })
-    const inspect = await driverManager.inspectLocalDriver({
-      driverId: input.driverId,
-      localPath: setupRes.dirPath,
-    })
-    let item = undefined
-    const realSetupEntry = await fs.promises
-      .realpath(setupRes.entryPath)
-      .catch(() => setupRes.entryPath)
-    const canAutoTrust =
-      input.autoTrust !== false &&
-      setupRes.wroteCanonicalEntry &&
-      inspect.ok &&
-      inspect.resolvedEntry === realSetupEntry &&
-      inspect.sha256 === setupRes.canonicalSha256
-    if (canAutoTrust) {
-      try {
-        item = await driverManager.configureLocalDriver({
-          driverId: input.driverId,
-          localPath: setupRes.dirPath,
-          trustedSha256: inspect.sha256,
-        })
-        await sessionManager.closeSessionsByDriver(input.driverId)
-        await syncByodConfigsToBackup()
-      } catch {
-        // Leave pending for manual Trust & Verify until npm package is installed
+    try {
+      const setupRes = await scaffoldLocalDriverDirectory({
+        driverId: input.driverId,
+        localPath: input.localPath,
+      })
+      const inspect = await driverManager.inspectLocalDriver({
+        driverId: input.driverId,
+        localPath: setupRes.dirPath,
+      })
+      let item = undefined
+      const realSetupEntry = await fs.promises
+        .realpath(setupRes.entryPath)
+        .catch(() => setupRes.entryPath)
+      const canAutoTrust =
+        input.autoTrust !== false &&
+        setupRes.wroteCanonicalEntry &&
+        inspect.ok &&
+        inspect.resolvedEntry === realSetupEntry &&
+        inspect.sha256 === setupRes.canonicalSha256
+      if (canAutoTrust) {
+        try {
+          item = await driverManager.configureLocalDriver({
+            driverId: input.driverId,
+            localPath: setupRes.dirPath,
+            trustedSha256: inspect.sha256,
+          })
+          await sessionManager.closeSessionsByDriver(input.driverId)
+          await syncByodConfigsToBackup()
+        } catch {
+          // Leave pending for manual Trust & Verify until npm package is installed
+        }
       }
-    }
-    return {
-      ok: true,
-      dirPath: setupRes.dirPath,
-      entryPath: setupRes.entryPath,
-      wroteCanonicalEntry: setupRes.wroteCanonicalEntry,
-      installPackage: setupRes.installPackage,
-      inspect,
-      item,
+      return {
+        ok: true,
+        dirPath: setupRes.dirPath,
+        entryPath: setupRes.entryPath,
+        wroteCanonicalEntry: setupRes.wroteCanonicalEntry,
+        installPackage: setupRes.installPackage,
+        inspect,
+        item,
+      }
+    } catch (err: unknown) {
+      throw normalizeOrcaWorkerError(err)
     }
   })
 

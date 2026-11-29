@@ -1603,7 +1603,8 @@ export class MssqlSession implements IDatabaseSession {
             const canStreamBatch =
               maxRows > 0 &&
               execBatches.length === 1 &&
-              /^(?:SELECT|WITH|EXEC|EXECUTE)\b/i.test(norm) &&
+              isSingleStmtBatch &&
+              /^(?:SELECT|WITH)\b/i.test(norm) &&
               typeof streamableReq.on === 'function'
 
             const batchExecPromise = canStreamBatch

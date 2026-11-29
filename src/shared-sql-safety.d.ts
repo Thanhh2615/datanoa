@@ -1,4 +1,5 @@
 import type { DatabaseDriverType } from './protocol'
+import type { I18nKey } from './shared-i18n'
 
 export type DangerousSqlKind =
   | 'delete_without_where'
@@ -12,6 +13,8 @@ export interface DangerousSqlFinding {
   statementPreview: string
   target?: string
   message: string
+  messageKey?: I18nKey
+  messageParams?: Record<string, string | number | boolean | null | undefined>
 }
 
 export interface ScrubSensitiveTextOptions {

@@ -21,6 +21,30 @@ import {
   stripCommentsAndLiteralsDetailed,
   stripLeadingSqlComments,
 } from './shared-sql-core.js'
+import { t } from './shared-i18n.js'
+
+function createSafetyFinding(
+  kind,
+  statementIndex,
+  statementPreview,
+  target,
+  messageKey,
+  messageParams
+) {
+  const message = messageParams ? t(messageKey, messageParams) : t(messageKey)
+  const finding = {
+    kind,
+    statementIndex,
+    statementPreview,
+    target,
+    message,
+    messageKey,
+  }
+  if (messageParams) {
+    finding.messageParams = messageParams
+  }
+  return finding
+}
 
 const SENSITIVE_QUERY_KEY_RE =
   /^(?:(?:.*[-_])?(?:token|pass(?:word|wd|phrase)?|pwd|secret|api[-_]?key|apikey|key|jwt|bearer|credentials?|auth[-_]?token|authtoken|authorization|sig(?:nature)?)|(?:auth|access|refresh|id|api|client|session|private|secret|signing|encryption)[_-]?(?:token|key|secret|pass(?:word|wd|phrase)?|pwd)|.*(?:pass(?:word|wd|phrase)|secret|token|apikey|privatekey))$/i
@@ -100,6 +124,9 @@ function scanHostEndInBody(body, startIdx) {
   let j = startIdx
   while (j < body.length) {
     const ch = body[j]
+    if (ch === '@') {
+      return -1
+    }
     if (
       ch === '/' ||
       ch === '\\' ||
@@ -117,6 +144,39 @@ function scanHostEndInBody(body, startIdx) {
     j++
   }
   return j
+}
+
+function hasSlashThenQueryOrHash(str) {
+  let seenSlash = false
+  const len = str.length
+  for (let i = 0; i < len; i++) {
+    const ch = str[i]
+    if (ch === '/') {
+      seenSlash = true
+    } else if (ch === '#') {
+      if (seenSlash) return true
+      seenSlash = false
+    } else if (ch === '?' || ch === '&') {
+      if (seenSlash) {
+        let k = i + 1
+        while (
+          k < len &&
+          str[k] !== '?' &&
+          str[k] !== '&' &&
+          str[k] !== '#' &&
+          str[k] !== '=' &&
+          str[k] !== '/'
+        ) {
+          k++
+        }
+        if (k > i + 1 && k < len && str[k] === '=') {
+          return true
+        }
+      }
+      if (ch === '?') seenSlash = false
+    }
+  }
+  return false
 }
 
 /**
@@ -141,32 +201,47 @@ export function findCredentialAuthorityAtIndex(schemePrefix, body, colonIdx) {
     }
   }
 
+  const MAX_AUTHORITY_AT_CANDIDATES = 64
   const startsWithPortQueryOrHash = /^\d{1,5}[?#]/.test(afterColon)
   const candidates = []
+  let firstCandidateHostEnd = -1
+  let firstSuffixDelimAfterCandidate = -1
   for (let i = colonIdx + 1; i < body.length; i++) {
+    if (firstSuffixDelimAfterCandidate >= 0 && i > firstSuffixDelimAfterCandidate) {
+      break
+    }
+    if (
+      firstCandidateHostEnd >= 0 &&
+      i >= firstCandidateHostEnd &&
+      (body[i] === '?' || body[i] === '#')
+    ) {
+      firstSuffixDelimAfterCandidate = i
+      break
+    }
     if (body[i] !== '@') continue
+    if (i > 0 && body[i - 1] === '/') continue
     const hostEnd = scanHostEndInBody(body, i + 1)
+    if (hostEnd <= i + 1) continue
     const hostPart = body.slice(i + 1, hostEnd)
     const seeds = hostPart.split(',')
     if (!hostPart || !seeds.every(isSingleAuthorityHost)) continue
 
     const hasPort = seeds.some((s) => /:\d{1,5}$/.test(s))
     const qualified = isQualifiedAuthorityHost(hostPart)
-    const tail = body.slice(hostEnd)
-    const hasPathAfterHost = /^\\*\//.test(tail)
-    const hasQueryAfterHost = /^\?/.test(tail)
-    const isPathHandle = i > 0 && body[i - 1] === '/'
+    let pathProbe = hostEnd
+    while (pathProbe < body.length && body[pathProbe] === '\\') pathProbe++
+    const hasPathAfterHost = pathProbe < body.length && body[pathProbe] === '/'
+    const hasQueryAfterHost = body[hostEnd] === '?'
     const isEqHandle = i > 0 && body[i - 1] === '='
     const prefixBefore = body.slice(colonIdx + 1, i)
     const afterQueryAssign = /[?&][^?&#=/]+=/.test(prefixBefore)
     const afterFragAssign = /#[^#]*=/.test(prefixBefore)
-    const slashThenQueryOrHash = /(?:\/|\\*\/)[^?#]*(?:[?&][^?&#=/]+=|#)/.test(prefixBefore)
-    const cleanBefore = !/[/?#]/.test(prefixBefore) && !/\\+\//.test(prefixBefore)
+    const cleanBefore = !/[/?#]/.test(prefixBefore)
 
-    if (isPathHandle) continue
     if (isEqHandle && (afterQueryAssign || afterFragAssign || originIsHostPort)) continue
 
     if (originIsHostPort) {
+      const slashThenQueryOrHash = hasSlashThenQueryOrHash(prefixBefore)
       if (slashThenQueryOrHash && (!hasPort || /:(?:\\*\/){2}/.test(prefixBefore))) continue
       if (isHttp && startsWithPortQueryOrHash) {
         if (!(hasPort || (hasPathAfterHost && !/:(?:\\*\/){2}/.test(prefixBefore)))) continue
@@ -192,17 +267,27 @@ export function findCredentialAuthorityAtIndex(schemePrefix, body, colonIdx) {
       afterQueryAssign,
       afterFragAssign,
     })
+    if (firstCandidateHostEnd < 0) {
+      firstCandidateHostEnd = hostEnd
+      const postHost = body.slice(hostEnd)
+      const qIdx = postHost.indexOf('?')
+      const hIdx = postHost.indexOf('#')
+      const relDelim =
+        qIdx >= 0 && hIdx >= 0 ? Math.min(qIdx, hIdx) : qIdx >= 0 ? qIdx : hIdx
+      if (relDelim >= 0) {
+        firstSuffixDelimAfterCandidate = hostEnd + relDelim
+      }
+    }
+    if (candidates.length >= MAX_AUTHORITY_AT_CANDIDATES) break
   }
 
   if (candidates.length === 0) return -1
 
-  const beforePriorSuffixDelim = candidates.filter(
-    (c, _, arr) =>
-      !arr.some(
-        (earlier) =>
-          earlier.hostEnd < c.atIdx && /[?#]/.test(body.slice(earlier.hostEnd, c.atIdx))
-      )
-  )
+  // Keep only candidates prior to any [?#] that appeared at/after the earliest candidate hostEnd (O(N)).
+  const beforePriorSuffixDelim =
+    firstSuffixDelimAfterCandidate >= 0
+      ? candidates.filter((c) => c.atIdx <= firstSuffixDelimAfterCandidate)
+      : candidates
   const cleanPool = beforePriorSuffixDelim.filter((c) => c.cleanBefore)
   if (cleanPool.length > 0) {
     return (cleanPool.find((c) => c.qualified || c.hasPort) ?? cleanPool[0]).atIdx
@@ -227,19 +312,154 @@ function maskAuthorityUserinfo(out, schemeLen) {
   return `${schemePrefix}${rest.slice(0, delimIdx + 1)}***${rest.slice(atIdx)}`
 }
 
+function findSemicolonSegmentEnd(segment, valStart) {
+  const len = segment.length
+  let j = valStart
+  while (j < len && (segment[j] === ' ' || segment[j] === '\t')) j++
+  if (j < len && segment[j] === '{') {
+    let k = j + 1
+    while (k < len) {
+      if (segment[k] === '}') {
+        if (segment[k + 1] === '}') {
+          k += 2
+          continue
+        }
+        let end = k + 1
+        while (end < len && segment[end] !== ';') end++
+        return end
+      }
+      k++
+    }
+  }
+  const semiIdx = segment.indexOf(';', valStart)
+  return semiIdx >= 0 ? semiIdx : len
+}
+
+function maskSensitiveSemicolonSegment(segment) {
+  const parts = []
+  let cursor = 0
+  const len = segment.length
+  while (cursor <= len) {
+    if (cursor === len) {
+      if (segment.endsWith(';')) parts.push('')
+      break
+    }
+    const semiIdx = segment.indexOf(';', cursor)
+    const eqIdx = segment.indexOf('=', cursor)
+    const hasEqBeforeSemi = eqIdx > cursor && (semiIdx < 0 || eqIdx < semiIdx)
+    if (!hasEqBeforeSemi) {
+      const nextSemi = semiIdx >= 0 ? semiIdx : len
+      parts.push(segment.slice(cursor, nextSemi))
+      cursor = nextSemi < len ? nextSemi + 1 : len + 1
+      continue
+    }
+    const rawKey = segment.slice(cursor, eqIdx)
+    const segEnd = findSemicolonSegmentEnd(segment, eqIdx + 1)
+    if (isSensitiveUriParamKey(rawKey)) {
+      parts.push(`${rawKey}=***`)
+    } else {
+      parts.push(segment.slice(cursor, segEnd))
+    }
+    cursor = segEnd < len ? segEnd + 1 : len + 1
+  }
+  return parts.join(';')
+}
+
+const QUOTED_URI_PREFIX_RE =
+  /^(?:jdbc:[a-zA-Z][a-zA-Z0-9+.-]*:(?:\/\/|thin:)|[a-zA-Z][a-zA-Z0-9+.-]*:\/\/|(?:sqlite3?|duckdb|file):)/i
+
+function maskOracleJdbcThinPassword(uri) {
+  const prefix = uri.slice(0, 'jdbc:oracle:thin:'.length)
+  const rest = uri.slice(prefix.length)
+  const slashIdx = rest.indexOf('/')
+  if (slashIdx <= 0) return uri
+  const user = rest.slice(0, slashIdx)
+  if (/[@:\s]/.test(user)) return uri
+
+  const qhRel = rest.slice(slashIdx + 1).search(/[?#]/)
+  const authorityLimit = qhRel >= 0 ? slashIdx + 1 + qhRel : rest.length
+  const beforeQh = rest.slice(0, authorityLimit)
+  let atIdx = beforeQh.lastIndexOf('@')
+  if (atIdx <= slashIdx) return uri
+
+  if (beforeQh[atIdx - 1] === '@' && beforeQh.slice(atIdx - 1).startsWith('@@//')) {
+    atIdx -= 1
+  }
+  const targetPart = beforeQh.slice(atIdx)
+  if (
+    !/^@?(?:@(?:\/\/)?|@?\/\/)(?:\[[0-9a-fA-F:]+\]|[A-Za-z0-9_.-]+)(?::\d{1,5})?(?:[:/][^\s?#]*)?$|^@(?:\[[0-9a-fA-F:]+\]|[A-Za-z0-9_.-]+)(?::\d{1,5}[:/][^\s?#]+|\/[^\s?#]+)$/.test(
+      targetPart
+    )
+  ) {
+    return uri
+  }
+  return `${prefix}${user}/***${rest.slice(atIdx)}`
+}
+
 /**
- * Masks embedded userinfo password (handling `/`, `#`, `?`, `@` inside passwords before `@host`)
- * and masks sensitive query & fragment parameter values (`password`, `pwd`, `pass`, `token`, `authToken`,
- * `auth_token`, `jwt`, `api_key`, `apikey`, `key`, `access_token`, `bearer`, etc.) with `***`.
+ * Masks embedded userinfo password (handling `/`, `#`, `?`, `@` inside passwords before `@host`),
+ * `ENV_KEY=...` assignments, standalone quoted URIs, JDBC (`jdbc:postgresql://`, `jdbc:sqlserver://...;password={...}`,
+ * `jdbc:oracle:thin:user/pass@//...` and `@host:port:SID`), and sensitive query & fragment parameter values
+ * (`password`, `pwd`, `pass`, `token`, `authToken`, `auth_token`, `jwt`, `api_key`, `apikey`,
+ * `key`, `access_token`, `bearer`, etc.) with `***`.
  */
 export function maskConnectionUriSecret(rawUri) {
   const raw = String(rawUri || '')
   if (!raw) return ''
 
+  let prefix = ''
+  let suffix = ''
   let out = raw
-  const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)/.exec(out)
-  if (schemeMatch) {
-    out = maskAuthorityUserinfo(out, schemeMatch[1].length)
+
+  const envMatch = /^([A-Za-z_][A-Za-z0-9_]*\s*=\s*)(.+)$/.exec(out)
+  if (envMatch) {
+    const rhs = envMatch[2]
+    const rhsTrimmed = rhs.trim()
+    const rhsUnquoted =
+      rhsTrimmed.length >= 2 &&
+      ((rhsTrimmed.startsWith('"') && rhsTrimmed.endsWith('"')) ||
+        (rhsTrimmed.startsWith("'") && rhsTrimmed.endsWith("'")))
+        ? rhsTrimmed.slice(1, -1).trim()
+        : rhsTrimmed
+    if (QUOTED_URI_PREFIX_RE.test(rhsUnquoted)) {
+      prefix = envMatch[1]
+      out = rhs
+    }
+  }
+
+  const trimmed = out.trim()
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'"))) &&
+    QUOTED_URI_PREFIX_RE.test(trimmed.slice(1, -1).trim())
+  ) {
+    const leadingWs = out.slice(0, out.indexOf(trimmed[0]))
+    const trailingWs = out.slice(out.lastIndexOf(trimmed[trimmed.length - 1]) + 1)
+    prefix += `${leadingWs}${trimmed[0]}`
+    suffix = `${trimmed[trimmed.length - 1]}${trailingWs}`
+    out = trimmed.slice(1, -1)
+  }
+
+  // Handle JDBC prefixes (jdbc:sqlserver://...;password=..., jdbc:oracle:thin:u/p@..., jdbc:scheme://u:p@...)
+  if (/^jdbc:/i.test(out)) {
+    if (/^jdbc:oracle:thin:/i.test(out)) {
+      out = maskOracleJdbcThinPassword(out)
+    } else {
+      const jdbcSchemeMatch = /^(jdbc:[a-zA-Z][a-zA-Z0-9+.-]*:\/\/)/i.exec(out)
+      if (jdbcSchemeMatch) {
+        out = maskAuthorityUserinfo(out, jdbcSchemeMatch[1].length)
+        if (/^jdbc:sqlserver:\/\//i.test(out) && out.includes(';')) {
+          const semiIdx = out.indexOf(';')
+          out = `${out.slice(0, semiIdx + 1)}${maskSensitiveSemicolonSegment(out.slice(semiIdx + 1))}`
+        }
+      }
+    }
+  } else {
+    const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)/.exec(out)
+    if (schemeMatch) {
+      out = maskAuthorityUserinfo(out, schemeMatch[1].length)
+    }
   }
 
   const hashIdx = out.indexOf('#')
@@ -266,7 +486,7 @@ export function maskConnectionUriSecret(rawUri) {
     out = `${out.slice(0, finalHashIdx + 1)}${maskedFrag}`
   }
 
-  return out
+  return `${prefix}${out}${suffix}`
 }
 
 const URI_SCHEME_GLOBAL_RE = /(?<![a-zA-Z0-9+.-])([a-zA-Z][a-zA-Z0-9+.-]{0,31}:(?:\\*\/){2})/g
@@ -279,8 +499,20 @@ const ADO_KV_SECRET_PREFIX_RE =
 const JSON_KV_SECRET_RE =
   /("(?:[^"\\]*(?:pass(?:word|wd|phrase)?|pwd|secret|token|api[-_]?key|apikey|private[-_]?key|client[-_]?secret|authorization|credentials?))"\s*:\s*")(?!\[REDACTED\]")((?:\\.|[^"\\])+)(")/gi
 
+const ORACLE_JDBC_THIN_SECRET_RE =
+  /\b(jdbc:oracle:thin:)([A-Za-z_][A-Za-z0-9_$.#-]{0,63})\/(?!\[REDACTED\]@)([^\s"'`<>]{1,256})(@(?:@?\/\/)(?:\[[0-9a-fA-F:]+\]|[A-Za-z0-9_.-]+)(?::\d{1,5})?(?:[:/][A-Za-z0-9_.$#-]+)?|@(?:\[[0-9a-fA-F:]+\]|[A-Za-z0-9_.-]+)(?::\d{1,5}[:/][A-Za-z0-9_.$#-]+|\/[A-Za-z0-9_.$#-]+))/gi
+
 const ORACLE_EASY_CONNECT_SECRET_RE =
   /(?<![:/\\A-Za-z0-9_.-])([A-Za-z_][A-Za-z0-9_$.#-]{0,63})\/(?!\[REDACTED\]@)([^\s/@"'`<>]{1,128})@([A-Za-z0-9_.-]+(?::\d{1,5})?\/[A-Za-z0-9_.$#-]+)/g
+
+const AUTH_HEADER_SECRET_RE =
+  /\b(Authorization\s*[:=]\s*(?:Bearer|Basic|ApiKey))[ \t]+(?!\[REDACTED\](?:$|[\s,;'"`}\])<>\\]))(?:\\+\/|[^\s,;'"`}\])<>\\])+/gi
+const BEARER_TOKEN_SECRET_RE =
+  /\b(Bearer)[ \t]+(?!(?:token|auth|header|scheme|flow|missing|required|invalid|expired|type|based|only|mode)\b)((?:\\*\/|[A-Za-z0-9\-._~+]){4,}=*)(?=$|[\s,;'"`}\])<>]|\\["'nrt])/gi
+const BASIC_TOKEN_SECRET_RE =
+  /\b(Basic)[ \t]+((?:(?:\\*\/|[A-Za-z0-9+]){4,}={1,2}|(?=(?:\\*\/|[A-Za-z0-9+])*[0-9+/A-Z])(?:\\*\/|[A-Za-z0-9+]){4,}))(?=$|[\s,;'"`}\])<>]|\\["'nrt])/g
+const APIKEY_TOKEN_SECRET_RE =
+  /\b(ApiKey)[ \t]+(?!(?:token|auth|header|scheme|flow|missing|required|invalid|expired|type|based|only|mode|value|secret|field|placeholder)\b)((?:(?:\\*\/|[A-Za-z0-9\-._~+]){6,}={1,2}|(?=(?:\\*\/|[A-Za-z0-9\-._~+])*[0-9+/=_-])(?:\\*\/|[A-Za-z0-9\-._~+]){8,}))(?=$|[\s,;'"`}\])<>]|\\["'nrt])/gi
 
 function isSecretValueTerminator(ch, mode) {
   if (!ch) return true
@@ -400,10 +632,13 @@ export function scanSecretValueSpan(input, startIdx, mode = 'ado') {
   }
 
   let i = startIdx
-  if (mode === 'query') {
-    const bearerMatch = /^(?:Bearer|Basic)[ \t]+/i.exec(input.slice(startIdx))
+  if (mode === 'query' || mode === 'ado') {
+    const bearerMatch = /^(?:Bearer|Basic|ApiKey)[ \t]+/i.exec(input.slice(startIdx))
     if (bearerMatch) {
       i += bearerMatch[0].length
+      if (input.startsWith('[REDACTED]', i) && isRedactedSentinelBoundary(input, i + 10, mode)) {
+        return { skip: false, end: i + 10 }
+      }
     }
   }
 
@@ -560,21 +795,14 @@ export function scrubSensitiveText(input, options = {}) {
   }
 
   out = out
-    .replace(
-      /\b(Authorization\s*[:=]\s*(?:Bearer|Basic))[ \t]+(?!\[REDACTED\](?:$|[\s,;'"`}\])<>\\]))(?:\\+\/|[^\s,;'"`}\])<>\\])+/gi,
-      '$1 [REDACTED]'
-    )
-    .replace(
-      /\b(Bearer)[ \t]+(?!(?:token|auth|header|scheme|flow|missing|required|invalid|expired|type|based|only|mode)\b)((?:\\*\/|[A-Za-z0-9\-._~+]){4,}=*)(?=$|[\s,;'"`}\])<>]|\\["'nrt])/gi,
-      '$1 [REDACTED]'
-    )
-    .replace(
-      /\b(Basic)[ \t]+((?:(?:\\*\/|[A-Za-z0-9+]){4,}={1,2}|(?=(?:\\*\/|[A-Za-z0-9+])*[0-9+/A-Z])(?:\\*\/|[A-Za-z0-9+]){4,}))(?=$|[\s,;'"`}\])<>]|\\["'nrt])/g,
-      '$1 [REDACTED]'
-    )
+    .replace(AUTH_HEADER_SECRET_RE, '$1 [REDACTED]')
+    .replace(BEARER_TOKEN_SECRET_RE, '$1 [REDACTED]')
+    .replace(BASIC_TOKEN_SECRET_RE, '$1 [REDACTED]')
+    .replace(APIKEY_TOKEN_SECRET_RE, '$1 [REDACTED]')
 
   out = replaceKvSecretsWithScanner(out, ADO_KV_SECRET_PREFIX_RE, 'ado', '[REDACTED]')
   out = out.replace(JSON_KV_SECRET_RE, '$1[REDACTED]$3')
+  out = out.replace(ORACLE_JDBC_THIN_SECRET_RE, '$1$2/[REDACTED]$4')
   out = out.replace(ORACLE_EASY_CONNECT_SECRET_RE, '$1/[REDACTED]@$3')
 
   return out
@@ -655,7 +883,10 @@ export function tokenizeRedisCommandLine(line, options = {}) {
   }
 
   if (strict && quoteChar !== null) {
-    throw new Error(`Unterminated ${quoteChar} quote in Redis command`)
+    const err = new Error(t('shared.safety.unterminatedRedisQuote', { quote: quoteChar }))
+    err.code = 'shared.safety.unterminatedRedisQuote'
+    err.params = { quote: quoteChar }
+    throw err
   }
   if (inToken) {
     args.push(token)
@@ -806,6 +1037,12 @@ function sanitizeSqlResultNode(node) {
   }
   if (typeof copy.errorMessage === 'string') {
     copy.errorMessage = scrubErrorTextForStorage(copy.errorMessage)
+  }
+  if (typeof copy.executionError === 'string') {
+    copy.executionError = scrubErrorTextForStorage(copy.executionError)
+  }
+  if ('explainPlan' in copy) {
+    delete copy.explainPlan
   }
   return copy
 }
@@ -1276,13 +1513,16 @@ function inspectScopeForDangerousDml(tokens, startIdx, scopeDepth, stmtIdx, prev
       if (!target) {
         target = findTargetAtDepth(tokens, startIdx, scopeDepth, NO_MODIFIERS)
       }
-      findings.push({
-        kind: 'delete_without_where',
-        statementIndex: stmtIdx,
-        statementPreview: preview,
-        target,
-        message: `DELETE statement ${target ? `on "${target}" ` : ''}has no WHERE clause and will delete all rows`,
-      })
+      findings.push(
+        createSafetyFinding(
+          'delete_without_where',
+          stmtIdx,
+          preview,
+          target,
+          target ? 'shared.safety.deleteNoWhereTarget' : 'shared.safety.deleteNoWhere',
+          target ? { target } : undefined
+        )
+      )
     }
     return
   }
@@ -1290,38 +1530,47 @@ function inspectScopeForDangerousDml(tokens, startIdx, scopeDepth, stmtIdx, prev
   if (mainWord === 'UPDATE') {
     if (!hasWhereAtScope) {
       const target = findTargetAtDepth(tokens, startIdx, scopeDepth, NO_MODIFIERS)
-      findings.push({
-        kind: 'update_without_where',
-        statementIndex: stmtIdx,
-        statementPreview: preview,
-        target,
-        message: `UPDATE statement ${target ? `on "${target}" ` : ''}has no WHERE clause and will update all rows`,
-      })
+      findings.push(
+        createSafetyFinding(
+          'update_without_where',
+          stmtIdx,
+          preview,
+          target,
+          target ? 'shared.safety.updateNoWhereTarget' : 'shared.safety.updateNoWhere',
+          target ? { target } : undefined
+        )
+      )
     }
     return
   }
 
   if (mainWord === 'DROP') {
     const target = findTargetAtDepth(tokens, startIdx, scopeDepth, DROP_TARGET_MODIFIERS)
-    findings.push({
-      kind: 'drop',
-      statementIndex: stmtIdx,
-      statementPreview: preview,
-      target,
-      message: `DROP statement will permanently remove "${target || 'object'}"`,
-    })
+    findings.push(
+      createSafetyFinding(
+        'drop',
+        stmtIdx,
+        preview,
+        target,
+        target ? 'shared.safety.dropTarget' : 'shared.safety.dropNoTarget',
+        target ? { target } : undefined
+      )
+    )
     return
   }
 
   if (mainWord === 'TRUNCATE') {
     const target = findTargetAtDepth(tokens, startIdx, scopeDepth, TRUNCATE_TARGET_MODIFIERS)
-    findings.push({
-      kind: 'truncate',
-      statementIndex: stmtIdx,
-      statementPreview: preview,
-      target,
-      message: `TRUNCATE statement will remove all rows from "${target || 'table'}"`,
-    })
+    findings.push(
+      createSafetyFinding(
+        'truncate',
+        stmtIdx,
+        preview,
+        target,
+        target ? 'shared.safety.truncateTarget' : 'shared.safety.truncateNoTarget',
+        target ? { target } : undefined
+      )
+    )
     return
   }
 
@@ -1329,24 +1578,27 @@ function inspectScopeForDangerousDml(tokens, startIdx, scopeDepth, stmtIdx, prev
     const target = findTargetAtDepth(tokens, startIdx, scopeDepth, MERGE_TARGET_MODIFIERS)
     let hasDeleteBranch = false
     for (let i = startIdx + 1; i < tokens.length; i++) {
-      const t = tokens[i]
-      if (t.depth < scopeDepth) break
-      if (t.depth !== scopeDepth || t.kind !== 'word') continue
+      const tok = tokens[i]
+      if (tok.depth < scopeDepth) break
+      if (tok.depth !== scopeDepth || tok.kind !== 'word') continue
       if (isPrecededByDot(tokens, i)) continue
-      const u = t.text.toUpperCase()
+      const u = tok.text.toUpperCase()
       if (u === 'DELETE') {
         hasDeleteBranch = true
         break
       }
     }
     if (hasDeleteBranch) {
-      findings.push({
-        kind: 'delete_without_where',
-        statementIndex: stmtIdx,
-        statementPreview: preview,
-        target,
-        message: `MERGE statement ${target ? `on "${target}" ` : ''}contains a DELETE branch`,
-      })
+      findings.push(
+        createSafetyFinding(
+          'delete_without_where',
+          stmtIdx,
+          preview,
+          target,
+          target ? 'shared.safety.mergeDeleteTarget' : 'shared.safety.mergeDelete',
+          target ? { target } : undefined
+        )
+      )
     }
   }
 }
@@ -1561,45 +1813,57 @@ function inspectMongoJsonCommand(raw, stmtIdx, preview, findings) {
   }
   const obj = parsed
   if (typeof obj.drop === 'string' && obj.drop.trim()) {
-    findings.push({
-      kind: 'drop',
-      statementIndex: stmtIdx,
-      statementPreview: preview,
-      target: obj.drop.trim(),
-      message: `DROP collection "${obj.drop.trim()}" will permanently delete all its documents and indexes`,
-    })
+    const dropTarget = obj.drop.trim()
+    findings.push(
+      createSafetyFinding(
+        'drop',
+        stmtIdx,
+        preview,
+        dropTarget,
+        'shared.safety.mongoDropCollectionCmd',
+        { target: dropTarget }
+      )
+    )
   }
   if (Object.prototype.hasOwnProperty.call(obj, 'dropDatabase')) {
-    findings.push({
-      kind: 'drop',
-      statementIndex: stmtIdx,
-      statementPreview: preview,
-      target: 'database',
-      message: 'dropDatabase command will permanently delete the entire database',
-    })
+    findings.push(
+      createSafetyFinding(
+        'drop',
+        stmtIdx,
+        preview,
+        'database',
+        'shared.safety.mongoDropDbCmd'
+      )
+    )
   }
   if (typeof obj.delete === 'string' && Array.isArray(obj.deletes)) {
     const hasEmptyFilter = obj.deletes.some((entry) => entry && isEmptyJsonObject(entry.q))
     if (hasEmptyFilter) {
-      findings.push({
-        kind: 'delete_without_where',
-        statementIndex: stmtIdx,
-        statementPreview: preview,
-        target: obj.delete,
-        message: `delete on "${obj.delete}" with empty filter {} will delete all matching documents`,
-      })
+      findings.push(
+        createSafetyFinding(
+          'delete_without_where',
+          stmtIdx,
+          preview,
+          obj.delete,
+          'shared.safety.mongoDeleteEmptyFilter',
+          { target: obj.delete }
+        )
+      )
     }
   }
   if (typeof obj.update === 'string' && Array.isArray(obj.updates)) {
     const hasEmptyFilter = obj.updates.some((entry) => entry && isEmptyJsonObject(entry.q))
     if (hasEmptyFilter) {
-      findings.push({
-        kind: 'update_without_where',
-        statementIndex: stmtIdx,
-        statementPreview: preview,
-        target: obj.update,
-        message: `update on "${obj.update}" with empty filter {} will modify all documents`,
-      })
+      findings.push(
+        createSafetyFinding(
+          'update_without_where',
+          stmtIdx,
+          preview,
+          obj.update,
+          'shared.safety.mongoUpdateEmptyFilter',
+          { target: obj.update }
+        )
+      )
     }
   }
   return true
@@ -1769,22 +2033,27 @@ function inspectMongoCommandObjectTokens(argTokens, stmtIdx, preview, findings) 
   if (!props) return false
   const dropTarget = readSingleMongoStringValue(props.get('drop'))
   if (dropTarget) {
-    findings.push({
-      kind: 'drop',
-      statementIndex: stmtIdx,
-      statementPreview: preview,
-      target: dropTarget,
-      message: `DROP collection "${dropTarget}" will permanently delete all its documents and indexes`,
-    })
+    findings.push(
+      createSafetyFinding(
+        'drop',
+        stmtIdx,
+        preview,
+        dropTarget,
+        'shared.safety.mongoDropCollectionCmd',
+        { target: dropTarget }
+      )
+    )
   }
   if (props.has('dropDatabase')) {
-    findings.push({
-      kind: 'drop',
-      statementIndex: stmtIdx,
-      statementPreview: preview,
-      target: 'database',
-      message: 'dropDatabase command will permanently delete the entire database',
-    })
+    findings.push(
+      createSafetyFinding(
+        'drop',
+        stmtIdx,
+        preview,
+        'database',
+        'shared.safety.mongoDropDbCmd'
+      )
+    )
   }
   const deleteTarget = readSingleMongoStringValue(props.get('delete'))
   const deletesArr = props.get('deletes')
@@ -1795,13 +2064,16 @@ function inspectMongoCommandObjectTokens(argTokens, stmtIdx, preview, findings) 
       return isEmptyFilterArgTokens(entryProps.get('q'))
     })
     if (hasEmptyFilter) {
-      findings.push({
-        kind: 'delete_without_where',
-        statementIndex: stmtIdx,
-        statementPreview: preview,
-        target: deleteTarget,
-        message: `delete on "${deleteTarget}" with empty filter {} will delete all matching documents`,
-      })
+      findings.push(
+        createSafetyFinding(
+          'delete_without_where',
+          stmtIdx,
+          preview,
+          deleteTarget,
+          'shared.safety.mongoDeleteEmptyFilter',
+          { target: deleteTarget }
+        )
+      )
     }
   }
   const updateTarget = readSingleMongoStringValue(props.get('update'))
@@ -1813,13 +2085,16 @@ function inspectMongoCommandObjectTokens(argTokens, stmtIdx, preview, findings) 
       return isEmptyFilterArgTokens(entryProps.get('q'))
     })
     if (hasEmptyFilter) {
-      findings.push({
-        kind: 'update_without_where',
-        statementIndex: stmtIdx,
-        statementPreview: preview,
-        target: updateTarget,
-        message: `update on "${updateTarget}" with empty filter {} will modify all documents`,
-      })
+      findings.push(
+        createSafetyFinding(
+          'update_without_where',
+          stmtIdx,
+          preview,
+          updateTarget,
+          'shared.safety.mongoUpdateEmptyFilter',
+          { target: updateTarget }
+        )
+      )
     }
   }
   return true
@@ -1932,21 +2207,26 @@ function analyzeDangerousMongo(sql) {
       const firstArg = args[0] || []
 
       if (method === 'drop') {
-        findings.push({
-          kind: 'drop',
-          statementIndex: stmtIdx,
-          statementPreview: preview,
-          target,
-          message: `DROP collection ${target ? `"${target}" ` : ''}will permanently delete all data and indexes`,
-        })
+        findings.push(
+          createSafetyFinding(
+            'drop',
+            stmtIdx,
+            preview,
+            target,
+            target ? 'shared.safety.mongoShellDropTarget' : 'shared.safety.mongoShellDrop',
+            target ? { target } : undefined
+          )
+        )
       } else if (method === 'dropDatabase') {
-        findings.push({
-          kind: 'drop',
-          statementIndex: stmtIdx,
-          statementPreview: preview,
-          target: 'database',
-          message: 'dropDatabase() will permanently delete the entire database',
-        })
+        findings.push(
+          createSafetyFinding(
+            'drop',
+            stmtIdx,
+            preview,
+            'database',
+            'shared.safety.mongoShellDropDb'
+          )
+        )
       } else if (
         method === 'deleteMany' ||
         method === 'remove' ||
@@ -1955,23 +2235,33 @@ function analyzeDangerousMongo(sql) {
         method === 'findOneAndRemove'
       ) {
         if (isEmptyFilterArgTokens(firstArg)) {
-          findings.push({
-            kind: 'delete_without_where',
-            statementIndex: stmtIdx,
-            statementPreview: preview,
-            target,
-            message: `${method}({}) on ${target ? `"${target}" ` : 'collection '}has an empty filter and will delete documents`,
-          })
+          findings.push(
+            createSafetyFinding(
+              'delete_without_where',
+              stmtIdx,
+              preview,
+              target,
+              target
+                ? 'shared.safety.mongoMethodDeleteTarget'
+                : 'shared.safety.mongoMethodDelete',
+              target ? { method, target } : { method }
+            )
+          )
         }
       } else if (method === 'updateMany' || method === 'replaceOne') {
         if (isEmptyFilterArgTokens(firstArg)) {
-          findings.push({
-            kind: 'update_without_where',
-            statementIndex: stmtIdx,
-            statementPreview: preview,
-            target,
-            message: `${method}({}) on ${target ? `"${target}" ` : 'collection '}has an empty filter and will modify documents`,
-          })
+          findings.push(
+            createSafetyFinding(
+              'update_without_where',
+              stmtIdx,
+              preview,
+              target,
+              target
+                ? 'shared.safety.mongoMethodUpdateTarget'
+                : 'shared.safety.mongoMethodUpdate',
+              target ? { method, target } : { method }
+            )
+          )
         }
       } else if (method === 'update') {
         const thirdArg = args[2]
@@ -1983,24 +2273,32 @@ function analyzeDangerousMongo(sql) {
           multiVal[0].kind === 'ident' &&
           multiVal[0].text === 'true'
         if (isMultiTrue && isEmptyFilterArgTokens(firstArg)) {
-          findings.push({
-            kind: 'update_without_where',
-            statementIndex: stmtIdx,
-            statementPreview: preview,
-            target,
-            message: `update({}, ..., { multi: true }) on ${target ? `"${target}" ` : 'collection '}will modify all documents`,
-          })
+          findings.push(
+            createSafetyFinding(
+              'update_without_where',
+              stmtIdx,
+              preview,
+              target,
+              target
+                ? 'shared.safety.mongoUpdateMultiTarget'
+                : 'shared.safety.mongoUpdateMulti',
+              target ? { target } : undefined
+            )
+          )
         }
       } else if (method === 'aggregate') {
         const stage = hasMongoAggregateWriteStageTokens(firstArg)
         if (stage) {
-          findings.push({
-            kind: stage === '$out' ? 'truncate' : 'update_without_where',
-            statementIndex: stmtIdx,
-            statementPreview: preview,
-            target,
-            message: `aggregate(${stage}) on ${target ? `"${target}" ` : 'collection '}will overwrite/merge documents into target collection`,
-          })
+          findings.push(
+            createSafetyFinding(
+              stage === '$out' ? 'truncate' : 'update_without_where',
+              stmtIdx,
+              preview,
+              target,
+              target ? 'shared.safety.mongoAggregateTarget' : 'shared.safety.mongoAggregate',
+              target ? { stage, target } : { stage }
+            )
+          )
         }
       } else if (method === 'bulkWrite') {
         for (const opTokens of splitMongoArrayTopLevelElements(firstArg)) {
@@ -2010,26 +2308,36 @@ function analyzeDangerousMongo(sql) {
             const spec = opProps.get(delKey)
             const specProps = spec ? parseMongoObjectTopLevelProps(spec) : null
             if (specProps && specProps.has('filter') && isEmptyFilterArgTokens(specProps.get('filter'))) {
-              findings.push({
-                kind: 'delete_without_where',
-                statementIndex: stmtIdx,
-                statementPreview: preview,
-                target,
-                message: `bulkWrite ${delKey} on ${target ? `"${target}" ` : 'collection '}has an empty filter {}`,
-              })
+              findings.push(
+                createSafetyFinding(
+                  'delete_without_where',
+                  stmtIdx,
+                  preview,
+                  target,
+                  target
+                    ? 'shared.safety.mongoBulkDeleteTarget'
+                    : 'shared.safety.mongoBulkDelete',
+                  target ? { op: delKey, target } : { op: delKey }
+                )
+              )
             }
           }
           for (const updKey of ['updateMany', 'updateOne', 'replaceOne']) {
             const spec = opProps.get(updKey)
             const specProps = spec ? parseMongoObjectTopLevelProps(spec) : null
             if (specProps && specProps.has('filter') && isEmptyFilterArgTokens(specProps.get('filter'))) {
-              findings.push({
-                kind: 'update_without_where',
-                statementIndex: stmtIdx,
-                statementPreview: preview,
-                target,
-                message: `bulkWrite ${updKey} on ${target ? `"${target}" ` : 'collection '}has an empty filter {}`,
-              })
+              findings.push(
+                createSafetyFinding(
+                  'update_without_where',
+                  stmtIdx,
+                  preview,
+                  target,
+                  target
+                    ? 'shared.safety.mongoBulkUpdateTarget'
+                    : 'shared.safety.mongoBulkUpdate',
+                  target ? { op: updKey, target } : { op: updKey }
+                )
+              )
             }
           }
         }
@@ -2197,13 +2505,13 @@ export function analyzeDangerousSql(sql, dialect) {
   if (dialect === 'redis') {
     if (isRedisDangerousCommand(sql)) {
       return [
-        {
-          kind: 'truncate',
-          statementIndex: 0,
-          statementPreview: sql.trim().slice(0, 80),
-          target: 'redis_database',
-          message: 'FLUSHDB / FLUSHALL will permanently delete all keys in the database',
-        },
+        createSafetyFinding(
+          'truncate',
+          0,
+          sql.trim().slice(0, 80),
+          'redis_database',
+          'shared.safety.redisFlush'
+        ),
       ]
     }
     return []
@@ -2356,12 +2664,28 @@ export const CLOUD_DB_HOST_SUFFIXES = [
   '.planetscale.com',
   '.upstash.io',
   '.turso.io',
+  '.libsql.io',
   '.clickhouse.cloud',
+  '.clickhouse.com',
+  '.altinity.cloud',
   '.clever-cloud.com',
   '.elephantsql.com',
   '.timescale.com',
   '.xata.sh',
   '.tembo.io',
+  '.elastic.cloud',
+  '.elastic-cloud.com',
+  '.found.io',
+  '.es.amazonaws.com',
+  '.aoss.amazonaws.com',
+  '.bonsaisearch.net',
+  '.qbox.io',
+  '.searchly.com',
+  '.snowflakecomputing.com',
+  '.snowflakecomputing.cn',
+  '.snowflakecomputing.mil',
+  '.databases.neo4j.io',
+  '.mongodb.net',
 ]
 
 export function isCloudDatabaseHost(hostname) {

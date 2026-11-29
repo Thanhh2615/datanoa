@@ -3,6 +3,7 @@
 // Zero-DOM, zero-dependency, manages independent SQL docs, cursors, and multi-result sets
 
 import type { AiExplainAnalysisResult, AiFixQueryResult, ColumnInfo, QueryResult } from '../protocol.js'
+import { t } from '../shared-i18n.js'
 import type { GridRuntimeSnapshot } from './grid.js'
 
 export interface SqlFixTargetRange {
@@ -137,25 +138,25 @@ export class ConsoleTabsManager {
     if (typeof initial === 'string') {
       const firstTab: SqlConsoleTabState = {
         id: generateTabId(),
-        title: 'Console 1',
+        title: t('studio.tabs.defaultTitle', { n: 1 }),
         sql: initial,
         activeResultSetIndex: 0,
       }
       this.tabs = [firstTab]
       this.activeTabId = firstTab.id
     } else if (initial && Array.isArray(initial.tabs) && initial.tabs.length > 0) {
-      this.tabs = initial.tabs.slice(0, MAX_PERSISTED_TABS).map((t, idx) => ({
-        id: t.id || generateTabId(),
-        title: t.title?.trim() || `Console ${idx + 1}`,
-        sql: typeof t.sql === 'string' ? t.sql.slice(0, MAX_PERSISTED_SQL_LENGTH) : '',
+      this.tabs = initial.tabs.slice(0, MAX_PERSISTED_TABS).map((tab, idx) => ({
+        id: tab.id || generateTabId(),
+        title: tab.title?.trim() || t('studio.tabs.defaultTitle', { n: idx + 1 }),
+        sql: typeof tab.sql === 'string' ? tab.sql.slice(0, MAX_PERSISTED_SQL_LENGTH) : '',
         activeResultSetIndex: 0,
       }))
-      const exists = this.tabs.some((t) => t.id === initial.activeTabId)
+      const exists = this.tabs.some((tab) => tab.id === initial.activeTabId)
       this.activeTabId = exists ? initial.activeTabId : this.tabs[0].id
     } else {
       const defaultTab: SqlConsoleTabState = {
         id: generateTabId(),
-        title: 'Console 1',
+        title: t('studio.tabs.defaultTitle', { n: 1 }),
         sql: '',
         activeResultSetIndex: 0,
       }
@@ -185,12 +186,12 @@ export class ConsoleTabsManager {
    * Generates next default title `Console N` that does not collide with existing titles.
    */
   private generateNextDefaultTitle(): string {
-    const existingTitles = new Set(this.tabs.map((t) => t.title.toLowerCase()))
+    const existingTitles = new Set(this.tabs.map((tab) => tab.title.toLowerCase()))
     let counter = 1
-    while (existingTitles.has(`console ${counter}`)) {
+    while (existingTitles.has(t('studio.tabs.defaultTitle', { n: counter }).toLowerCase())) {
       counter++
     }
-    return `Console ${counter}`
+    return t('studio.tabs.defaultTitle', { n: counter })
   }
 
   /**
@@ -274,7 +275,7 @@ export class ConsoleTabsManager {
     if (this.tabs.length === 1) {
       // Reset only remaining tab instead of removing it
       const onlyTab = this.tabs[0]
-      onlyTab.title = 'Console 1'
+      onlyTab.title = t('studio.tabs.defaultTitle', { n: 1 })
       onlyTab.sql = ''
       onlyTab.cursorOffset = 0
       onlyTab.lastResult = null

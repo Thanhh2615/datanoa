@@ -2,7 +2,9 @@
 
 import * as path from 'node:path'
 import type { ConnectionProfile, SshJumpHopSecret, SshJumpHostProfile } from '../../protocol'
+import { SUPPORTED_DRIVERS } from './connection-uri'
 import { getDefaultPortForDriver } from './engine-catalog'
+import { getByodDefaultPort, isByodDriverId } from '../driver-manager'
 
 export const MAX_SSH_JUMP_HOPS = 8
 export const SSH_HOP_ID_RE = /^[A-Za-z0-9_-]{1,64}$/
@@ -280,13 +282,36 @@ function canonicalDbTargetKey(profile: ConnectionProfile): string | null {
     return `${driver}|file|${fileNorm}`
   }
 
+  const defaultPort = isByodDriverId(driver)
+    ? getByodDefaultPort(driver)
+    : (SUPPORTED_DRIVERS as readonly string[]).includes(driver)
+      ? getDefaultPortForDriver(driver as ConnectionProfile['driver'])
+      : 0
+
   const rawUrl = typeof profile.url === 'string' ? profile.url.trim() : ''
   if (rawUrl) {
     if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(rawUrl)) {
       try {
         const u = new URL(rawUrl)
-        const port = u.port || String(getDefaultPortForDriver(profile.driver) || (u.protocol === 'https:' ? 443 : 80))
-        return `${driver}|${u.protocol.toLowerCase()}|${normalizeCanonicalHost(u.hostname)}|${port}`
+        const hostname = normalizeCanonicalHost(u.hostname)
+        if (!hostname) {
+          return `${driver}|raw|${rawUrl.toLowerCase()}`
+        }
+        const rawProto = u.protocol.toLowerCase()
+        const fallbackPort =
+          rawProto === 'https:'
+            ? 443
+            : rawProto === 'http:'
+              ? 80
+              : rawProto === 'clickhouses:'
+                ? 8443
+                : defaultPort
+        const port = u.port || String(fallbackPort)
+        const pathSuffix =
+          driver === 'elasticsearch' || driver === 'custom'
+            ? `|${u.pathname.replace(/\/+$/, '')}`
+            : ''
+        return `${driver}|${rawProto}|${hostname}|${port}${pathSuffix}`
       } catch {
         return `${driver}|raw|${rawUrl.toLowerCase()}`
       }
@@ -295,7 +320,6 @@ function canonicalDbTargetKey(profile: ConnectionProfile): string | null {
   }
 
   const host = normalizeCanonicalHost(profile.host) || 'localhost'
-  const defaultPort = getDefaultPortForDriver(profile.driver)
   const port =
     typeof profile.port === 'number' && Number.isInteger(profile.port) && profile.port > 0
       ? profile.port

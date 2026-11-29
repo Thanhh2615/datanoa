@@ -179,7 +179,9 @@ export const EDITOR_MODALS_STYLE = `
     flex: 1 1 auto;
     min-height: 0;
     overflow: hidden;
-    background: var(--bg);
+    background-color: var(--bg, var(--orca-background, #000000));
+    background-image: radial-gradient(color-mix(in srgb, var(--text, var(--orca-foreground, #e6e6e6)) 9%, transparent) 1px, transparent 1px);
+    background-size: 16px 16px;
     cursor: grab;
   }
 
@@ -1451,6 +1453,54 @@ export const EDITOR_MODALS_STYLE = `
 
   .datanoa-conn-hint {
     grid-column: 1 / -1;
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--muted);
+  }
+
+  .datanoa-conn-cap-note {
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+    gap: 4px;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-control);
+    background: var(--surface);
+    overflow-wrap: anywhere;
+  }
+
+  .datanoa-conn-cap-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .datanoa-conn-cap-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: var(--info);
+  }
+
+  .datanoa-conn-cap-note[data-tone="warn"] .datanoa-conn-cap-dot {
+    background: var(--warn);
+  }
+
+  .datanoa-conn-cap-note[data-tone="neutral"] .datanoa-conn-cap-dot {
+    background: var(--muted-dim);
+  }
+
+  .datanoa-conn-cap-title {
+    font-size: 11.5px;
+    font-weight: 600;
+    line-height: 1.35;
+    color: var(--text);
+  }
+
+  .datanoa-conn-cap-detail {
     font-size: 11px;
     line-height: 1.4;
     color: var(--muted);

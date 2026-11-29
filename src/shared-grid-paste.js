@@ -821,6 +821,8 @@ function sliceSurrogateSafe(str, maxLen) {
   return str.slice(0, maxLen)
 }
 
+const MAX_DIAGNOSTIC_SCAN_CHARS = 2000
+
 /**
  * Strips URI credentials, secrets, hostnames, IPs, and filesystem paths from an error string.
  */
@@ -828,6 +830,9 @@ export function sanitizeDiagnosticErrorText(rawError, options = {}) {
   const stripControlChars = Boolean(options?.stripControlChars)
   const ellipsis = Boolean(options?.ellipsis)
   let raw = String(rawError || '')
+  if (raw.length > MAX_DIAGNOSTIC_SCAN_CHARS) {
+    raw = sliceSurrogateSafe(raw, MAX_DIAGNOSTIC_SCAN_CHARS)
+  }
   if (stripControlChars) {
     raw = raw.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '')
   }
@@ -844,18 +849,60 @@ export function sanitizeDiagnosticErrorText(rawError, options = {}) {
       /(^|[\s,;({\[])(?:[A-Za-z0-9_.-]*_)?(?:password|passwd|pwd|passphrase|user|username|token|secret|auth_?token|api_?key|apikey|private_?key|credential)\s*[:=]\s*(?:"(?:\\.|[^"])*"|'(?:\\.|[^'])*'|\{(?:[^}]|\}\})*\}|[^\s,;'"<>}\])]+)/gi,
       '$1<redacted-secret>'
     )
+    .replace(
+      /\b(identified\s+by\s+)(?!<redacted-secret>)(?:'(?:''|[^'])*'|"(?:""|[^"])*"|[^\s;,()]+)/gi,
+      '$1<redacted-secret>'
+    )
+    .replace(
+      /\b((?:with|encrypted|unencrypted)\s+password\s+)(?!<redacted-secret>)(?:'(?:''|[^'])*'|"(?:""|[^"])*"|[^\s;,()]+)/gi,
+      '$1<redacted-secret>'
+    )
+    .replace(
+      /\b(set\s+password(?:\s+for\s+[^\s=]+)?\s*=\s*)(?!<redacted-secret>)(?:'(?:''|[^'])*'|"(?:""|[^"])*"|[^\s;,()]+)/gi,
+      '$1<redacted-secret>'
+    )
+    .replace(
+      /(^|[\s;'"(])(AUTH\s+)(?!<redacted-secret>|failed\b|error\b|required\b|invalid\b|denied\b|timeout\b|method\b|mechanism\b|mode\b|plugin\b|type\b|token\b|header\b)(?:"(?:\\.|[^"])*"|'(?:\\.|[^'])*'|[A-Za-z0-9._~+/!@#$%^&*=-]+(?:\s+(?!failed\b|error\b|required\b|called\b|returned\b)[A-Za-z0-9._~+/!@#$%^&*=-]+)?)/gi,
+      '$1$2<redacted-secret>'
+    )
     .replace(/\b(Bearer|Basic)\s+(?!<redacted-token>)[A-Za-z0-9._~+/=-]+/gi, '$1 <redacted-token>')
     .replace(
-      /(^|[\s'"(=,])[A-Za-z_][A-Za-z0-9_$#]*\/[^/\s'",;()]+@(?:\[?[A-Za-z0-9.-]+\]?)(?::\d{1,5})\/[A-Za-z0-9_.$#-]+/g,
+      /(^|[\s'"(=,])[A-Za-z_][A-Za-z0-9_$#]*\/[^/\s'",;()]+@(?:\/\/)?(?:\[?[A-Za-z0-9.:-]+\]?)(?::\d{1,5})?(?:\/[A-Za-z0-9_.$#-]+|:[A-Za-z0-9_.$#-]+)/g,
       '$1<redacted-endpoint>'
     )
 
   clean = redactWindowsPaths(clean)
     .replace(/\/(?:Users|home|var|tmp|etc|opt|private|mnt|srv)\/[^\s'"<>]+/g, '<redacted-path>')
+    .replace(
+      /\b((?:ssh|bastion|jump|tunnel|connect(?:ing)?\s+to|via|host)\s+)[A-Za-z0-9_.-]+@[A-Za-z0-9][A-Za-z0-9._-]*(?::\d{1,5})?/gi,
+      '$1<redacted-endpoint>'
+    )
     .replace(/[^\s@'"<>]+@[^\s@'"<>]+\.[^\s@'"<>]+/g, '<redacted-endpoint>')
+    .replace(
+      /\b(ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH)\s+(?!<redacted-)(?:[A-Za-z0-9][A-Za-z0-9._-]*)(?::\d{1,5})?/g,
+      '$1 <redacted-host>'
+    )
+    .replace(
+      /\b((?:ssh|bastion|jump)\s+(?:host|server|target|to)\s+|(?:hostname|host)\s*[:=]\s*)(?!<redacted-|localhost\b|127\.0\.0\.1\b)[A-Za-z0-9][A-Za-z0-9._-]*(?::\d{1,5})?/gi,
+      '$1<redacted-host>'
+    )
+    .replace(/\[?::ffff:(?:\d{1,3}\.){3}\d{1,3}\]?(?::\d{1,5})?/gi, '<redacted-ip>')
+    .replace(/\[(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}(?:%[A-Za-z0-9._-]+)?\](?::\d{1,5})?/g, '<redacted-ip>')
+    .replace(
+      /(?<![A-Za-z0-9_:])(?:(?:[0-9a-fA-F]{1,4}:){3,7}[0-9a-fA-F]{1,4}|(?:[0-9a-fA-F]{1,4}:){1,6}:(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4})*)?|::(?:[0-9a-fA-F]{1,4}:){0,6}[0-9a-fA-F]{1,4})(?![A-Za-z0-9_:])/g,
+      '<redacted-ip>'
+    )
     .replace(/\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b/g, '<redacted-ip>')
     .replace(
+      /\b[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+:\d{1,5}\b/g,
+      '<redacted-host>'
+    )
+    .replace(
       /\b[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\.(?:co|com|io|net|org|dev|tech|cloud|app|local|internal|lan)(?::\d+)?\b/gi,
+      '<redacted-host>'
+    )
+    .replace(
+      /\b[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+?\.(?!(?:js|ts|mjs|cjs|jsx|tsx|json|sql|css|html|xml|yml|yaml|txt|log|md|csv|tsv|db|sqlite|sqlite3|duckdb|pem|crt|cer|key|p12|pfx|exe|dll|so|dylib|jar|py|rb|go|rs|php|sh|bat|ps1|zip|gz|tar)\b)[a-z]{2,12}\b/g,
       '<redacted-host>'
     )
     .replace(/\s+/g, ' ')

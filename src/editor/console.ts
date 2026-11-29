@@ -56,6 +56,7 @@ import {
   triggerSqlLintEffect,
 } from '../shared-cm-sql-lint.js'
 import type { DatabaseDriverType } from '../protocol.js'
+import { getCodeMirrorPhrases, t, tp } from '../shared-i18n.js'
 import { bindCtrlWheelHorizontalScroll } from '../shared-wheel-scroll.js'
 import {
   createCmKeymapExtension,
@@ -500,138 +501,205 @@ export function buildLanguageExtension(dialect: SqlDialectType): Extension {
   }
 }
 
+export type SmartSqlCompletionKind = 'aggregate' | 'scalar' | 'oracle-table' | 'keyword'
+
 export interface SmartSqlCompletionItem {
   label: string
   type: 'keyword' | 'class' | 'property' | 'function' | 'text'
+  kind?: SmartSqlCompletionKind
   detail?: string
   boost?: number
   apply?: string
 }
 
-const SQL_KEYWORD_COMPLETIONS: ReadonlyArray<{ label: string; detail: string; boost: number }> = [
-  { label: 'SELECT', detail: 'SQL clause', boost: 40 },
-  { label: 'SELECT * FROM ', detail: 'SQL snippet', boost: 45 },
-  { label: 'FROM', detail: 'SQL clause', boost: 42 },
-  { label: 'WHERE', detail: 'SQL clause', boost: 42 },
-  { label: 'ORDER BY', detail: 'SQL clause', boost: 40 },
-  { label: 'GROUP BY', detail: 'SQL clause', boost: 38 },
-  { label: 'LIMIT', detail: 'SQL clause', boost: 40 },
-  { label: 'OFFSET', detail: 'SQL clause', boost: 35 },
-  { label: 'HAVING', detail: 'SQL clause', boost: 34 },
-  { label: 'LEFT JOIN', detail: 'SQL join', boost: 36 },
-  { label: 'INNER JOIN', detail: 'SQL join', boost: 36 },
-  { label: 'INSERT INTO', detail: 'SQL DML', boost: 34 },
-  { label: 'VALUES', detail: 'SQL DML', boost: 32 },
-  { label: 'UPDATE', detail: 'SQL DML', boost: 34 },
-  { label: 'SET', detail: 'SQL DML', boost: 34 },
-  { label: 'DELETE FROM', detail: 'SQL DML', boost: 32 },
-  { label: 'DISTINCT', detail: 'SQL keyword', boost: 30 },
-  { label: 'AND', detail: 'SQL operator', boost: 35 },
-  { label: 'OR', detail: 'SQL operator', boost: 34 },
-  { label: 'NOT', detail: 'SQL operator', boost: 30 },
-  { label: 'IS NULL', detail: 'SQL predicate', boost: 34 },
-  { label: 'IS NOT NULL', detail: 'SQL predicate', boost: 35 },
-  { label: 'LIKE', detail: 'SQL predicate', boost: 34 },
-  { label: 'IN', detail: 'SQL predicate', boost: 33 },
-  { label: 'BETWEEN', detail: 'SQL predicate', boost: 32 },
-  { label: 'ASC', detail: 'sort order', boost: 35 },
-  { label: 'DESC', detail: 'sort order', boost: 36 },
-  { label: 'COUNT(*)', detail: 'aggregate', boost: 38 },
-  { label: 'SUM()', detail: 'aggregate', boost: 34 },
-  { label: 'AVG()', detail: 'aggregate', boost: 34 },
-  { label: 'MIN()', detail: 'aggregate', boost: 34 },
-  { label: 'MAX()', detail: 'aggregate', boost: 34 },
-  { label: 'COALESCE()', detail: 'scalar fn', boost: 32 },
+interface SqlKeywordCompletionEntry {
+  label: string
+  detailKey:
+    | 'studio.cm.completion.sqlClause'
+    | 'studio.cm.completion.sqlSnippet'
+    | 'studio.cm.completion.sqlJoin'
+    | 'studio.cm.completion.sqlDml'
+    | 'studio.cm.completion.sqlKeyword'
+    | 'studio.cm.completion.sqlOperator'
+    | 'studio.cm.completion.sqlPredicate'
+    | 'studio.cm.completion.sortOrder'
+    | 'studio.cm.completion.aggregate'
+    | 'studio.cm.completion.scalarFn'
+    | 'studio.cm.completion.cursorScan'
+    | 'studio.cm.completion.stringRead'
+    | 'studio.cm.completion.stringWrite'
+    | 'studio.cm.completion.hashRead'
+    | 'studio.cm.completion.hashField'
+    | 'studio.cm.completion.hashWrite'
+    | 'studio.cm.completion.listRead'
+    | 'studio.cm.completion.listWrite'
+    | 'studio.cm.completion.setRead'
+    | 'studio.cm.completion.setWrite'
+    | 'studio.cm.completion.zsetRead'
+    | 'studio.cm.completion.keyExpiry'
+    | 'studio.cm.completion.keyType'
+    | 'studio.cm.completion.keyDelete'
+    | 'studio.cm.completion.keyPattern'
+    | 'studio.cm.completion.serverInfo'
+    | 'studio.cm.completion.keyCount'
+    | 'studio.cm.completion.tsqlLimit'
+    | 'studio.cm.completion.tsqlPaging'
+    | 'studio.cm.completion.tsqlHint'
+    | 'studio.cm.completion.tsqlJoin'
+    | 'studio.cm.completion.tsqlExec'
+    | 'studio.cm.completion.oraclePaging'
+    | 'studio.cm.completion.oracleTable'
+    | 'studio.cm.completion.oraclePseudo'
+    | 'studio.cm.completion.oracleTree'
+    | 'studio.cm.completion.oracleDate'
+    | 'studio.cm.completion.oracleTime'
+    | 'studio.cm.completion.oraclePlan'
+  boost: number
+  kind?: SmartSqlCompletionKind
+}
+
+const SQL_KEYWORD_COMPLETIONS: ReadonlyArray<SqlKeywordCompletionEntry> = [
+  { label: 'SELECT', detailKey: 'studio.cm.completion.sqlClause', boost: 40, kind: 'keyword' },
+  { label: 'SELECT * FROM ', detailKey: 'studio.cm.completion.sqlSnippet', boost: 45, kind: 'keyword' },
+  { label: 'FROM', detailKey: 'studio.cm.completion.sqlClause', boost: 42, kind: 'keyword' },
+  { label: 'WHERE', detailKey: 'studio.cm.completion.sqlClause', boost: 42, kind: 'keyword' },
+  { label: 'ORDER BY', detailKey: 'studio.cm.completion.sqlClause', boost: 40, kind: 'keyword' },
+  { label: 'GROUP BY', detailKey: 'studio.cm.completion.sqlClause', boost: 38, kind: 'keyword' },
+  { label: 'LIMIT', detailKey: 'studio.cm.completion.sqlClause', boost: 40, kind: 'keyword' },
+  { label: 'OFFSET', detailKey: 'studio.cm.completion.sqlClause', boost: 35, kind: 'keyword' },
+  { label: 'HAVING', detailKey: 'studio.cm.completion.sqlClause', boost: 34, kind: 'keyword' },
+  { label: 'LEFT JOIN', detailKey: 'studio.cm.completion.sqlJoin', boost: 36, kind: 'keyword' },
+  { label: 'INNER JOIN', detailKey: 'studio.cm.completion.sqlJoin', boost: 36, kind: 'keyword' },
+  { label: 'INSERT INTO', detailKey: 'studio.cm.completion.sqlDml', boost: 34, kind: 'keyword' },
+  { label: 'VALUES', detailKey: 'studio.cm.completion.sqlDml', boost: 32, kind: 'keyword' },
+  { label: 'UPDATE', detailKey: 'studio.cm.completion.sqlDml', boost: 34, kind: 'keyword' },
+  { label: 'SET', detailKey: 'studio.cm.completion.sqlDml', boost: 34, kind: 'keyword' },
+  { label: 'DELETE FROM', detailKey: 'studio.cm.completion.sqlDml', boost: 32, kind: 'keyword' },
+  { label: 'DISTINCT', detailKey: 'studio.cm.completion.sqlKeyword', boost: 30, kind: 'keyword' },
+  { label: 'AND', detailKey: 'studio.cm.completion.sqlOperator', boost: 35, kind: 'keyword' },
+  { label: 'OR', detailKey: 'studio.cm.completion.sqlOperator', boost: 34, kind: 'keyword' },
+  { label: 'NOT', detailKey: 'studio.cm.completion.sqlOperator', boost: 30, kind: 'keyword' },
+  { label: 'IS NULL', detailKey: 'studio.cm.completion.sqlPredicate', boost: 34, kind: 'keyword' },
+  { label: 'IS NOT NULL', detailKey: 'studio.cm.completion.sqlPredicate', boost: 35, kind: 'keyword' },
+  { label: 'LIKE', detailKey: 'studio.cm.completion.sqlPredicate', boost: 34, kind: 'keyword' },
+  { label: 'IN', detailKey: 'studio.cm.completion.sqlPredicate', boost: 33, kind: 'keyword' },
+  { label: 'BETWEEN', detailKey: 'studio.cm.completion.sqlPredicate', boost: 32, kind: 'keyword' },
+  { label: 'ASC', detailKey: 'studio.cm.completion.sortOrder', boost: 35, kind: 'keyword' },
+  { label: 'DESC', detailKey: 'studio.cm.completion.sortOrder', boost: 36, kind: 'keyword' },
+  { label: 'COUNT(*)', detailKey: 'studio.cm.completion.aggregate', boost: 38, kind: 'aggregate' },
+  { label: 'SUM()', detailKey: 'studio.cm.completion.aggregate', boost: 34, kind: 'aggregate' },
+  { label: 'AVG()', detailKey: 'studio.cm.completion.aggregate', boost: 34, kind: 'aggregate' },
+  { label: 'MIN()', detailKey: 'studio.cm.completion.aggregate', boost: 34, kind: 'aggregate' },
+  { label: 'MAX()', detailKey: 'studio.cm.completion.aggregate', boost: 34, kind: 'aggregate' },
+  { label: 'COALESCE()', detailKey: 'studio.cm.completion.scalarFn', boost: 32, kind: 'scalar' },
 ]
 
-const REDIS_COMMAND_COMPLETIONS: ReadonlyArray<{ label: string; detail: string; boost: number }> = [
-  { label: 'SCAN 0 MATCH * COUNT 50', detail: 'cursor scan', boost: 95 },
-  { label: 'GET', detail: 'string read', boost: 90 },
-  { label: 'SET', detail: 'string write', boost: 85 },
-  { label: 'HGETALL', detail: 'hash read', boost: 88 },
-  { label: 'HGET', detail: 'hash field', boost: 84 },
-  { label: 'HSET', detail: 'hash write', boost: 82 },
-  { label: 'LRANGE', detail: 'list read', boost: 84 },
-  { label: 'LPUSH', detail: 'list write', boost: 80 },
-  { label: 'SMEMBERS', detail: 'set read', boost: 84 },
-  { label: 'SADD', detail: 'set write', boost: 80 },
-  { label: 'ZRANGE', detail: 'zset read', boost: 84 },
-  { label: 'TTL', detail: 'key expiry', boost: 82 },
-  { label: 'TYPE', detail: 'key type', boost: 82 },
-  { label: 'DEL', detail: 'key delete', boost: 75 },
-  { label: 'KEYS *', detail: 'key pattern', boost: 78 },
-  { label: 'INFO', detail: 'server info', boost: 76 },
-  { label: 'DBSIZE', detail: 'key count', boost: 76 },
+const REDIS_COMMAND_COMPLETIONS: ReadonlyArray<SqlKeywordCompletionEntry> = [
+  { label: 'SCAN 0 MATCH * COUNT 50', detailKey: 'studio.cm.completion.cursorScan', boost: 95, kind: 'keyword' },
+  { label: 'GET', detailKey: 'studio.cm.completion.stringRead', boost: 90, kind: 'keyword' },
+  { label: 'SET', detailKey: 'studio.cm.completion.stringWrite', boost: 85, kind: 'keyword' },
+  { label: 'HGETALL', detailKey: 'studio.cm.completion.hashRead', boost: 88, kind: 'keyword' },
+  { label: 'HGET', detailKey: 'studio.cm.completion.hashField', boost: 84, kind: 'keyword' },
+  { label: 'HSET', detailKey: 'studio.cm.completion.hashWrite', boost: 82, kind: 'keyword' },
+  { label: 'LRANGE', detailKey: 'studio.cm.completion.listRead', boost: 84, kind: 'keyword' },
+  { label: 'LPUSH', detailKey: 'studio.cm.completion.listWrite', boost: 80, kind: 'keyword' },
+  { label: 'SMEMBERS', detailKey: 'studio.cm.completion.setRead', boost: 84, kind: 'keyword' },
+  { label: 'SADD', detailKey: 'studio.cm.completion.setWrite', boost: 80, kind: 'keyword' },
+  { label: 'ZRANGE', detailKey: 'studio.cm.completion.zsetRead', boost: 84, kind: 'keyword' },
+  { label: 'TTL', detailKey: 'studio.cm.completion.keyExpiry', boost: 82, kind: 'keyword' },
+  { label: 'TYPE', detailKey: 'studio.cm.completion.keyType', boost: 82, kind: 'keyword' },
+  { label: 'DEL', detailKey: 'studio.cm.completion.keyDelete', boost: 75, kind: 'keyword' },
+  { label: 'KEYS *', detailKey: 'studio.cm.completion.keyPattern', boost: 78, kind: 'keyword' },
+  { label: 'INFO', detailKey: 'studio.cm.completion.serverInfo', boost: 76, kind: 'keyword' },
+  { label: 'DBSIZE', detailKey: 'studio.cm.completion.keyCount', boost: 76, kind: 'keyword' },
 ]
 
-const MSSQL_EXTRA_COMPLETIONS: ReadonlyArray<{ label: string; detail: string; boost: number }> = [
-  { label: 'TOP 100', detail: 'T-SQL limit', boost: 46 },
-  { label: 'OFFSET 0 ROWS FETCH NEXT 50 ROWS ONLY', detail: 'T-SQL paging', boost: 40 },
-  { label: 'WITH (NOLOCK)', detail: 'T-SQL hint', boost: 34 },
-  { label: 'CROSS APPLY', detail: 'T-SQL join', boost: 36 },
-  { label: 'GETDATE()', detail: 'scalar fn', boost: 38 },
-  { label: 'SYSDATETIME()', detail: 'scalar fn', boost: 34 },
-  { label: 'NEWID()', detail: 'scalar fn', boost: 34 },
-  { label: 'ISNULL()', detail: 'scalar fn', boost: 38 },
-  { label: 'TRY_CAST()', detail: 'scalar fn', boost: 34 },
-  { label: 'STRING_AGG()', detail: 'aggregate', boost: 34 },
-  { label: 'EXEC', detail: 'T-SQL exec', boost: 32 },
+const MSSQL_EXTRA_COMPLETIONS: ReadonlyArray<SqlKeywordCompletionEntry> = [
+  { label: 'TOP 100', detailKey: 'studio.cm.completion.tsqlLimit', boost: 46, kind: 'keyword' },
+  { label: 'OFFSET 0 ROWS FETCH NEXT 50 ROWS ONLY', detailKey: 'studio.cm.completion.tsqlPaging', boost: 40, kind: 'keyword' },
+  { label: 'WITH (NOLOCK)', detailKey: 'studio.cm.completion.tsqlHint', boost: 34, kind: 'keyword' },
+  { label: 'CROSS APPLY', detailKey: 'studio.cm.completion.tsqlJoin', boost: 36, kind: 'keyword' },
+  { label: 'GETDATE()', detailKey: 'studio.cm.completion.scalarFn', boost: 38, kind: 'scalar' },
+  { label: 'SYSDATETIME()', detailKey: 'studio.cm.completion.scalarFn', boost: 34, kind: 'scalar' },
+  { label: 'NEWID()', detailKey: 'studio.cm.completion.scalarFn', boost: 34, kind: 'scalar' },
+  { label: 'ISNULL()', detailKey: 'studio.cm.completion.scalarFn', boost: 38, kind: 'scalar' },
+  { label: 'TRY_CAST()', detailKey: 'studio.cm.completion.scalarFn', boost: 34, kind: 'scalar' },
+  { label: 'STRING_AGG()', detailKey: 'studio.cm.completion.aggregate', boost: 34, kind: 'aggregate' },
+  { label: 'EXEC', detailKey: 'studio.cm.completion.tsqlExec', boost: 32, kind: 'keyword' },
 ]
 
-const ORACLE_EXTRA_COMPLETIONS: ReadonlyArray<{ label: string; detail: string; boost: number }> = [
-  { label: 'FETCH FIRST 100 ROWS ONLY', detail: 'Oracle paging', boost: 44 },
-  { label: 'DUAL', detail: 'Oracle table', boost: 40 },
-  { label: 'ROWNUM', detail: 'Oracle pseudo', boost: 38 },
-  { label: 'CONNECT BY PRIOR', detail: 'Oracle tree', boost: 34 },
-  { label: 'SYSDATE', detail: 'Oracle date', boost: 40 },
-  { label: 'SYSTIMESTAMP', detail: 'Oracle time', boost: 36 },
-  { label: 'NVL()', detail: 'scalar fn', boost: 40 },
-  { label: 'NVL2()', detail: 'scalar fn', boost: 36 },
-  { label: 'DECODE()', detail: 'scalar fn', boost: 36 },
-  { label: 'TO_DATE()', detail: 'scalar fn', boost: 36 },
-  { label: 'TO_CHAR()', detail: 'scalar fn', boost: 36 },
-  { label: 'LISTAGG()', detail: 'aggregate', boost: 34 },
-  { label: 'EXPLAIN PLAN FOR', detail: 'Oracle plan', boost: 34 },
+const ORACLE_EXTRA_COMPLETIONS: ReadonlyArray<SqlKeywordCompletionEntry> = [
+  { label: 'FETCH FIRST 100 ROWS ONLY', detailKey: 'studio.cm.completion.oraclePaging', boost: 44, kind: 'keyword' },
+  { label: 'DUAL', detailKey: 'studio.cm.completion.oracleTable', boost: 40, kind: 'oracle-table' },
+  { label: 'ROWNUM', detailKey: 'studio.cm.completion.oraclePseudo', boost: 38, kind: 'keyword' },
+  { label: 'CONNECT BY PRIOR', detailKey: 'studio.cm.completion.oracleTree', boost: 34, kind: 'keyword' },
+  { label: 'SYSDATE', detailKey: 'studio.cm.completion.oracleDate', boost: 40, kind: 'keyword' },
+  { label: 'SYSTIMESTAMP', detailKey: 'studio.cm.completion.oracleTime', boost: 36, kind: 'keyword' },
+  { label: 'NVL()', detailKey: 'studio.cm.completion.scalarFn', boost: 40, kind: 'scalar' },
+  { label: 'NVL2()', detailKey: 'studio.cm.completion.scalarFn', boost: 36, kind: 'scalar' },
+  { label: 'DECODE()', detailKey: 'studio.cm.completion.scalarFn', boost: 36, kind: 'scalar' },
+  { label: 'TO_DATE()', detailKey: 'studio.cm.completion.scalarFn', boost: 36, kind: 'scalar' },
+  { label: 'TO_CHAR()', detailKey: 'studio.cm.completion.scalarFn', boost: 36, kind: 'scalar' },
+  { label: 'LISTAGG()', detailKey: 'studio.cm.completion.aggregate', boost: 34, kind: 'aggregate' },
+  { label: 'EXPLAIN PLAN FOR', detailKey: 'studio.cm.completion.oraclePlan', boost: 34, kind: 'keyword' },
 ]
 
-const MONGODB_COMPLETIONS: ReadonlyArray<SmartSqlCompletionItem> = [
-  { label: 'db.getCollection("")', type: 'function', detail: 'MQL collection', boost: 95 },
-  { label: 'find({})', type: 'function', detail: 'MQL query', boost: 94 },
-  { label: 'findOne({})', type: 'function', detail: 'MQL query', boost: 92 },
-  { label: 'aggregate([])', type: 'function', detail: 'MQL pipeline', boost: 93 },
-  { label: 'countDocuments({})', type: 'function', detail: 'MQL count', boost: 90 },
-  { label: 'distinct("")', type: 'function', detail: 'MQL distinct', boost: 86 },
-  { label: 'insertOne({})', type: 'function', detail: 'MQL write', boost: 85 },
-  { label: 'insertMany([])', type: 'function', detail: 'MQL write', boost: 83 },
-  { label: 'updateOne({}, { $set: {} })', type: 'function', detail: 'MQL write', boost: 85 },
-  { label: 'updateMany({}, { $set: {} })', type: 'function', detail: 'MQL write', boost: 83 },
-  { label: 'deleteOne({})', type: 'function', detail: 'MQL delete', boost: 84 },
-  { label: 'deleteMany({})', type: 'function', detail: 'MQL delete', boost: 80 },
-  { label: 'explain("queryPlanner")', type: 'function', detail: 'MQL explain', boost: 86 },
-  { label: '$match', type: 'keyword', detail: 'MQL stage', boost: 92 },
-  { label: '$group', type: 'keyword', detail: 'MQL stage', boost: 91 },
-  { label: '$project', type: 'keyword', detail: 'MQL stage', boost: 90 },
-  { label: '$lookup', type: 'keyword', detail: 'MQL stage', boost: 89 },
-  { label: '$unwind', type: 'keyword', detail: 'MQL stage', boost: 88 },
-  { label: '$sort', type: 'keyword', detail: 'MQL stage', boost: 88 },
-  { label: '$limit', type: 'keyword', detail: 'MQL stage', boost: 87 },
-  { label: '$skip', type: 'keyword', detail: 'MQL stage', boost: 85 },
-  { label: '$addFields', type: 'keyword', detail: 'MQL stage', boost: 84 },
-  { label: '$set', type: 'keyword', detail: 'MQL operator', boost: 88 },
-  { label: '$eq', type: 'keyword', detail: 'MQL operator', boost: 86 },
-  { label: '$ne', type: 'keyword', detail: 'MQL operator', boost: 85 },
-  { label: '$gt', type: 'keyword', detail: 'MQL operator', boost: 86 },
-  { label: '$gte', type: 'keyword', detail: 'MQL operator', boost: 85 },
-  { label: '$lt', type: 'keyword', detail: 'MQL operator', boost: 85 },
-  { label: '$lte', type: 'keyword', detail: 'MQL operator', boost: 84 },
-  { label: '$in', type: 'keyword', detail: 'MQL operator', boost: 86 },
-  { label: '$nin', type: 'keyword', detail: 'MQL operator', boost: 84 },
-  { label: '$and', type: 'keyword', detail: 'MQL operator', boost: 85 },
-  { label: '$or', type: 'keyword', detail: 'MQL operator', boost: 85 },
-  { label: '$exists', type: 'keyword', detail: 'MQL operator', boost: 84 },
-  { label: '$regex', type: 'keyword', detail: 'MQL operator', boost: 84 },
-  { label: 'ObjectId()', type: 'function', detail: 'BSON helper', boost: 89 },
-  { label: 'ISODate()', type: 'function', detail: 'BSON helper', boost: 88 },
+interface MongoCompletionEntry {
+  label: string
+  type: 'keyword' | 'function'
+  detailKey:
+    | 'studio.cm.completion.mqlCollection'
+    | 'studio.cm.completion.mqlQuery'
+    | 'studio.cm.completion.mqlPipeline'
+    | 'studio.cm.completion.mqlCount'
+    | 'studio.cm.completion.mqlDistinct'
+    | 'studio.cm.completion.mqlWrite'
+    | 'studio.cm.completion.mqlDelete'
+    | 'studio.cm.completion.mqlExplain'
+    | 'studio.cm.completion.mqlStage'
+    | 'studio.cm.completion.mqlOperator'
+    | 'studio.cm.completion.bsonHelper'
+  boost: number
+}
+
+const MONGODB_COMPLETIONS: ReadonlyArray<MongoCompletionEntry> = [
+  { label: 'db.getCollection("")', type: 'function', detailKey: 'studio.cm.completion.mqlCollection', boost: 95 },
+  { label: 'find({})', type: 'function', detailKey: 'studio.cm.completion.mqlQuery', boost: 94 },
+  { label: 'findOne({})', type: 'function', detailKey: 'studio.cm.completion.mqlQuery', boost: 92 },
+  { label: 'aggregate([])', type: 'function', detailKey: 'studio.cm.completion.mqlPipeline', boost: 93 },
+  { label: 'countDocuments({})', type: 'function', detailKey: 'studio.cm.completion.mqlCount', boost: 90 },
+  { label: 'distinct("")', type: 'function', detailKey: 'studio.cm.completion.mqlDistinct', boost: 86 },
+  { label: 'insertOne({})', type: 'function', detailKey: 'studio.cm.completion.mqlWrite', boost: 85 },
+  { label: 'insertMany([])', type: 'function', detailKey: 'studio.cm.completion.mqlWrite', boost: 83 },
+  { label: 'updateOne({}, { $set: {} })', type: 'function', detailKey: 'studio.cm.completion.mqlWrite', boost: 85 },
+  { label: 'updateMany({}, { $set: {} })', type: 'function', detailKey: 'studio.cm.completion.mqlWrite', boost: 83 },
+  { label: 'deleteOne({})', type: 'function', detailKey: 'studio.cm.completion.mqlDelete', boost: 84 },
+  { label: 'deleteMany({})', type: 'function', detailKey: 'studio.cm.completion.mqlDelete', boost: 80 },
+  { label: 'explain("queryPlanner")', type: 'function', detailKey: 'studio.cm.completion.mqlExplain', boost: 86 },
+  { label: '$match', type: 'keyword', detailKey: 'studio.cm.completion.mqlStage', boost: 92 },
+  { label: '$group', type: 'keyword', detailKey: 'studio.cm.completion.mqlStage', boost: 91 },
+  { label: '$project', type: 'keyword', detailKey: 'studio.cm.completion.mqlStage', boost: 90 },
+  { label: '$lookup', type: 'keyword', detailKey: 'studio.cm.completion.mqlStage', boost: 89 },
+  { label: '$unwind', type: 'keyword', detailKey: 'studio.cm.completion.mqlStage', boost: 88 },
+  { label: '$sort', type: 'keyword', detailKey: 'studio.cm.completion.mqlStage', boost: 88 },
+  { label: '$limit', type: 'keyword', detailKey: 'studio.cm.completion.mqlStage', boost: 87 },
+  { label: '$skip', type: 'keyword', detailKey: 'studio.cm.completion.mqlStage', boost: 85 },
+  { label: '$addFields', type: 'keyword', detailKey: 'studio.cm.completion.mqlStage', boost: 84 },
+  { label: '$set', type: 'keyword', detailKey: 'studio.cm.completion.mqlOperator', boost: 88 },
+  { label: '$eq', type: 'keyword', detailKey: 'studio.cm.completion.mqlOperator', boost: 86 },
+  { label: '$ne', type: 'keyword', detailKey: 'studio.cm.completion.mqlOperator', boost: 85 },
+  { label: '$gt', type: 'keyword', detailKey: 'studio.cm.completion.mqlOperator', boost: 86 },
+  { label: '$gte', type: 'keyword', detailKey: 'studio.cm.completion.mqlOperator', boost: 85 },
+  { label: '$lt', type: 'keyword', detailKey: 'studio.cm.completion.mqlOperator', boost: 85 },
+  { label: '$lte', type: 'keyword', detailKey: 'studio.cm.completion.mqlOperator', boost: 84 },
+  { label: '$in', type: 'keyword', detailKey: 'studio.cm.completion.mqlOperator', boost: 86 },
+  { label: '$nin', type: 'keyword', detailKey: 'studio.cm.completion.mqlOperator', boost: 84 },
+  { label: '$and', type: 'keyword', detailKey: 'studio.cm.completion.mqlOperator', boost: 85 },
+  { label: '$or', type: 'keyword', detailKey: 'studio.cm.completion.mqlOperator', boost: 85 },
+  { label: '$exists', type: 'keyword', detailKey: 'studio.cm.completion.mqlOperator', boost: 84 },
+  { label: '$regex', type: 'keyword', detailKey: 'studio.cm.completion.mqlOperator', boost: 84 },
+  { label: 'ObjectId()', type: 'function', detailKey: 'studio.cm.completion.bsonHelper', boost: 89 },
+  { label: 'ISODate()', type: 'function', detailKey: 'studio.cm.completion.bsonHelper', boost: 88 },
 ]
 
 function computeMongoCompletions(
@@ -650,7 +718,7 @@ function computeMongoCompletions(
         label: 'getCollection',
         apply: 'getCollection("")',
         type: 'function',
-        detail: 'MongoDB collection',
+        detail: t('studio.cm.completion.mongoCollection'),
         boost: 99,
       })
     }
@@ -659,7 +727,7 @@ function computeMongoCompletions(
         options.push({
           label: colName,
           type: 'class',
-          detail: 'collection',
+          detail: t('studio.dangerTable.objCollectionLower'),
           boost: colName.toLowerCase().startsWith(prefix) ? 95 : 84,
         })
       }
@@ -674,14 +742,19 @@ function computeMongoCompletions(
   if (colMethodMatch) {
     const prefix = colMethodMatch[1].toLowerCase()
     const from = safePos - colMethodMatch[1].length
-    const options = MONGODB_COMPLETIONS.filter(
+    const options: SmartSqlCompletionItem[] = MONGODB_COMPLETIONS.filter(
       (item) =>
         item.type === 'function' &&
         !item.label.startsWith('db.') &&
         !item.label.startsWith('ObjectId') &&
         !item.label.startsWith('ISODate') &&
         (!prefix || item.label.toLowerCase().includes(prefix))
-    )
+    ).map((item) => ({
+      label: item.label,
+      type: item.type,
+      detail: t(item.detailKey),
+      boost: item.boost,
+    }))
     return options.length > 0 ? { from, options } : null
   }
 
@@ -699,7 +772,7 @@ function computeMongoCompletions(
       options.push({
         label: colName,
         type: 'class',
-        detail: 'collection',
+        detail: t('studio.dangerTable.objCollectionLower'),
         boost: colName.toLowerCase().startsWith(lowerWord) ? 94 : 80,
       })
     }
@@ -709,7 +782,7 @@ function computeMongoCompletions(
         options.push({
           label: field,
           type: 'property',
-          detail: `${colName} field`,
+          detail: t('studio.cm.completion.colField', { colName }),
           boost: field.toLowerCase().startsWith(lowerWord) ? 88 : 74,
         })
       }
@@ -718,7 +791,9 @@ function computeMongoCompletions(
   for (const item of MONGODB_COMPLETIONS) {
     if (!lowerWord || item.label.toLowerCase().includes(lowerWord)) {
       options.push({
-        ...item,
+        label: item.label,
+        type: item.type,
+        detail: t(item.detailKey),
         boost: item.label.toLowerCase().startsWith(lowerWord)
           ? item.boost ?? 85
           : (item.boost ?? 85) - 10,
@@ -779,7 +854,7 @@ export function computeSmartSqlCompletions(
         .map((col) => ({
           label: col,
           type: 'property',
-          detail: `${resolvedTable} col`,
+          detail: t('studio.cm.completion.tableCol', { tableName: resolvedTable }),
           boost: col.toLowerCase().startsWith(lowerPrefix) ? 99 : 88,
         }))
       return options.length > 0 ? { from, options } : null
@@ -798,7 +873,7 @@ export function computeSmartSqlCompletions(
     ).map((item) => ({
       label: item.label,
       type: 'keyword',
-      detail: item.detail,
+      detail: t(item.detailKey),
       boost: item.boost,
     }))
     return options.length > 0 ? { from, options } : null
@@ -869,7 +944,10 @@ export function computeSmartSqlCompletions(
     options.push({
       label: tableName,
       type: 'class',
-      detail: colCount > 0 ? `table (${colCount} cols)` : 'table',
+      detail:
+        colCount > 0
+          ? tp('studio.cm.completion.tableCols', colCount)
+          : t('studio.cm.completion.table'),
       boost: m.starts ? baseBoost : baseBoost - 12,
     })
     seenLabels.add(tblKey)
@@ -882,7 +960,8 @@ export function computeSmartSqlCompletions(
       options.push({
         label: 'DUAL',
         type: 'class',
-        detail: 'Oracle table',
+        kind: 'oracle-table',
+        detail: t('studio.cm.completion.oracleTable'),
         boost: dualMatch.starts ? baseBoost : baseBoost - 12,
       })
       seenLabels.add('tbl:dual')
@@ -908,7 +987,9 @@ export function computeSmartSqlCompletions(
           options.push({
             label: col,
             type: 'property',
-            detail: isPrimaryTable ? `${tableName} col` : `col (${tableName})`,
+            detail: isPrimaryTable
+              ? t('studio.cm.completion.tableCol', { tableName })
+              : t('studio.cm.completion.colOfTable', { tableName }),
             boost: m.starts ? baseBoost : baseBoost - 10,
           })
         }
@@ -928,13 +1009,15 @@ export function computeSmartSqlCompletions(
     for (const kw of [...SQL_KEYWORD_COMPLETIONS, ...dialectExtras]) {
       const m = matchesWord(kw.label)
       if (!m.ok) continue
-      const isFunc = kw.detail === 'aggregate' || kw.detail === 'scalar fn'
+      const isFunc = kw.kind === 'aggregate' || kw.kind === 'scalar'
+      const isOracleTable = kw.kind === 'oracle-table'
       const applyText = isLowerInput && !isFunc ? kw.label.toLowerCase() : kw.label
       options.push({
         label: kw.label,
         apply: applyText,
-        type: isFunc ? 'function' : kw.detail === 'Oracle table' ? 'class' : 'keyword',
-        detail: kw.detail,
+        ...(kw.kind !== undefined ? { kind: kw.kind } : {}),
+        type: isFunc ? 'function' : isOracleTable ? 'class' : 'keyword',
+        detail: t(kw.detailKey),
         boost: m.starts ? kw.boost : kw.boost - 12,
       })
     }
@@ -1169,6 +1252,7 @@ export class SqlConsoleController {
   private readonly typographyCompartment = new Compartment()
   private readonly themeModeCompartment = new Compartment()
   private readonly keymapCompartment = new Compartment()
+  private readonly phrasesCompartment = new Compartment()
   private currentDialect: SqlDialectType
   private currentSchema: Record<string, string[]> = {}
   private currentDefaultTable?: string
@@ -1273,6 +1357,7 @@ export class SqlConsoleController {
       this.typographyCompartment.of(buildTypographyExtension(this.currentTypography)),
       docChangeListener,
       this.themeModeCompartment.of(buildEditorThemeExtension(this.isDarkTheme)),
+      this.phrasesCompartment.of(EditorState.phrases.of(getCodeMirrorPhrases())),
       createCmSqlLintExtension({ getDialect: () => this.currentDialect }),
       ...(this.aiInline
         ? [createCmInlineAiExtension({ ...this.aiInline, getDialect: () => this.currentDialect })]
@@ -1487,6 +1572,21 @@ export class SqlConsoleController {
       })
       this.onVimModeChange?.(getVimModeSnapshot(this.view))
     }
+  }
+
+  /**
+   * Reconfigures CodeMirror 6 localized UI phrases dynamically on locale switch.
+   */
+  public setPhrases(locale?: Parameters<typeof getCodeMirrorPhrases>[0]): void {
+    if (!this.view) return
+    this.view.dispatch({
+      effects: [
+        this.phrasesCompartment.reconfigure(
+          EditorState.phrases.of(getCodeMirrorPhrases(locale))
+        ),
+        triggerSqlLintEffect.of(undefined),
+      ],
+    })
   }
 
   /**

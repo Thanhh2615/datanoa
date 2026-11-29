@@ -2,6 +2,7 @@
 // Cohesive Transaction Toolbar & Manual Transaction lifecycle controller for Datanoa Studio.
 
 import type { ConnectionProfile, TransactionState } from '../protocol.js'
+import { t } from '../shared-i18n.js'
 import { createSvgElement } from './db-icons.js'
 
 export interface TransactionToolbarHost {
@@ -103,7 +104,7 @@ export class TransactionToolbarController {
     this.txToggleBtn.type = 'button'
     this.txToggleBtn.className = 'datanoa-btn datanoa-tx-toggle-btn'
     this.txToggleBtn.setAttribute('aria-expanded', 'false')
-    this.txToggleBtn.title = 'Toggle transaction controls (Auto-Commit, BEGIN, COMMIT, ROLLBACK)'
+    this.txToggleBtn.title = t('studio.tx.toggleTitle')
 
     this.txToggleDotEl = document.createElement('span')
     this.txToggleDotEl.className = 'datanoa-tx-dot'
@@ -111,7 +112,7 @@ export class TransactionToolbarController {
 
     this.txToggleLabelEl = document.createElement('span')
     this.txToggleLabelEl.className = 'datanoa-tx-toggle-label'
-    this.txToggleLabelEl.textContent = 'TX'
+    this.txToggleLabelEl.textContent = t('studio.tx.txLabel')
 
     this.txToggleChevEl = document.createElement('span')
     this.txToggleChevEl.className = 'datanoa-tx-toggle-chev'
@@ -146,7 +147,7 @@ export class TransactionToolbarController {
     this.autoCommitBtn = document.createElement('button')
     this.autoCommitBtn.type = 'button'
     this.autoCommitBtn.className = 'datanoa-btn datanoa-tx-autocommit-btn'
-    this.autoCommitBtn.textContent = 'Auto-Commit'
+    this.autoCommitBtn.textContent = t('studio.tx.autoCommitBtn')
     this.addClickListener(this.autoCommitBtn, () => {
       void this.toggleAutoCommit()
     })
@@ -154,7 +155,7 @@ export class TransactionToolbarController {
     this.beginBtn = document.createElement('button')
     this.beginBtn.type = 'button'
     this.beginBtn.className = 'datanoa-btn datanoa-tx-begin-btn'
-    this.beginBtn.textContent = 'BEGIN'
+    this.beginBtn.textContent = 'BEGIN' // i18n-ignore: SQL transaction keyword
     this.addClickListener(this.beginBtn, () => {
       void this.begin()
     })
@@ -162,7 +163,7 @@ export class TransactionToolbarController {
     this.commitBtn = document.createElement('button')
     this.commitBtn.type = 'button'
     this.commitBtn.className = 'datanoa-btn datanoa-tx-commit-btn'
-    this.commitBtn.textContent = 'COMMIT'
+    this.commitBtn.textContent = 'COMMIT' // i18n-ignore: SQL transaction keyword
     this.addClickListener(this.commitBtn, () => {
       void this.commit()
     })
@@ -170,14 +171,14 @@ export class TransactionToolbarController {
     this.rollbackBtn = document.createElement('button')
     this.rollbackBtn.type = 'button'
     this.rollbackBtn.className = 'datanoa-btn datanoa-tx-rollback-btn'
-    this.rollbackBtn.textContent = 'ROLLBACK'
+    this.rollbackBtn.textContent = 'ROLLBACK' // i18n-ignore: SQL transaction keyword
     this.addClickListener(this.rollbackBtn, () => {
       void this.rollback()
     })
 
     this.badgeEl = document.createElement('span')
     this.badgeEl.className = 'datanoa-tx-badge'
-    this.badgeEl.textContent = 'TX open'
+    this.badgeEl.textContent = t('studio.tx.openLabel')
     this.badgeEl.style.display = 'none'
     this.badgeEl.setAttribute('role', 'status')
     this.badgeEl.setAttribute('aria-live', 'polite')
@@ -376,7 +377,7 @@ export class TransactionToolbarController {
     } catch {
       next = {
         ...DEFAULT_TX_STATE,
-        reason: 'Transaction status unavailable',
+        reason: t('studio.tx.statusUnavailable'),
       }
     }
     if (
@@ -398,6 +399,10 @@ export class TransactionToolbarController {
     this.updateToolbar()
   }
 
+  public applyLocale(): void {
+    this.updateToolbar()
+  }
+
   public updateToolbar(): void {
     if (
       !this.autoCommitBtn ||
@@ -412,18 +417,20 @@ export class TransactionToolbarController {
     const conn = this.host.getActiveConnection()
     const lockedReason =
       !connId || !conn
-        ? 'No active connection'
+        ? t('studio.tx.noActiveConnReason')
         : this.host.isReadOnly()
-          ? 'Read-Only connection'
+          ? t('studio.tx.readOnlyReason')
           : !this.state.supported
-            ? this.state.reason || 'Transactions are not supported by this driver'
+            ? this.state.reason || t('studio.tx.notSupportedReason')
             : this.host.isQueryRunning()
-              ? 'Query running...'
+              ? t('studio.tx.queryRunningReason')
               : this.busy
-                ? 'Transaction operation in progress...'
+                ? t('studio.tx.inProgressReason')
                 : ''
 
-    this.autoCommitBtn.textContent = this.state.autoCommit ? 'Auto-Commit' : 'Manual TX'
+    this.autoCommitBtn.textContent = this.state.autoCommit
+      ? t('studio.tx.autoCommitBtn')
+      : t('studio.tx.manualTxLabel')
     this.autoCommitBtn.classList.toggle('active', !this.state.autoCommit)
     this.autoCommitBtn.setAttribute('aria-pressed', String(!this.state.autoCommit))
     this.commitBtn.classList.toggle('datanoa-btn-primary', this.state.active)
@@ -435,15 +442,15 @@ export class TransactionToolbarController {
       this.txToggleBtn.classList.toggle('is-manual', isManual)
       this.txToggleBtn.classList.toggle('is-open', isOpen)
       this.txToggleLabelEl.textContent = isOpen
-        ? 'TX Open'
+        ? t('studio.tx.openBadge')
         : isManual
-          ? 'Manual TX'
-          : 'TX'
+          ? t('studio.tx.manualTxLabel')
+          : t('studio.tx.txLabel')
       this.txToggleBtn.title = lockedReason
-        ? `Transaction controls (${lockedReason})`
+        ? t('studio.tx.controlsLockedTitle', { reason: lockedReason })
         : this.isExpanded
-          ? 'Collapse transaction controls'
-          : 'Expand transaction controls'
+          ? t('studio.tx.collapseTitle')
+          : t('studio.tx.expandTitle')
     }
     this.syncDrawerState()
 
@@ -455,29 +462,37 @@ export class TransactionToolbarController {
     } else {
       this.autoCommitBtn.disabled = this.state.active
       this.autoCommitBtn.title = this.state.active
-        ? 'Commit or rollback active transaction first'
+        ? t('studio.tx.commitBlockedTitle')
         : this.state.autoCommit
-          ? 'Auto-commit is ON. Click for manual transaction mode'
-          : 'Manual transaction mode. Click to enable auto-commit'
+          ? t('studio.tx.autoCommitOnTitle')
+          : t('studio.tx.autoCommitOffTitle')
       this.beginBtn.disabled = this.state.active
-      this.beginBtn.title = this.state.active ? 'Transaction already open' : 'Begin transaction'
+      this.beginBtn.title = this.state.active
+        ? t('studio.tx.txAlreadyOpenTitle')
+        : t('studio.tx.beginTitle')
       this.commitBtn.disabled = !this.state.active
-      this.commitBtn.title = this.state.active ? 'Commit transaction' : 'No active transaction'
+      this.commitBtn.title = this.state.active
+        ? t('studio.tx.commitTitle')
+        : t('studio.tx.noActiveTxTitle')
       this.rollbackBtn.disabled = !this.state.active
-      this.rollbackBtn.title = this.state.active ? 'Rollback transaction' : 'No active transaction'
+      this.rollbackBtn.title = this.state.active
+        ? t('studio.tx.rollbackTitle')
+        : t('studio.tx.noActiveTxTitle')
     }
 
     this.badgeEl.style.display = this.state.active ? 'inline-flex' : 'none'
     if (this.state.active) {
       this.badgeEl.textContent =
-        this.state.statementCount > 0 ? `TX open · ${this.state.statementCount} stmt(s)` : 'TX open'
+        this.state.statementCount > 0
+          ? t('studio.tx.openCount', { count: this.state.statementCount })
+          : t('studio.tx.openLabel')
     }
   }
 
   private reportError(title: string, err: unknown): void {
     const msg = err instanceof Error ? err.message : String(err)
     this.host.showErrorBanner(title, msg)
-    this.host.updateStatus(`${title}: ${msg}`)
+    this.host.updateStatus(t('studio.tx.errorPrefix', { title, message: msg }))
   }
 
   public async toggleAutoCommit(): Promise<void> {
@@ -530,11 +545,11 @@ export class TransactionToolbarController {
       }
       this.state = next
       this.host.updateStatus(
-        next.autoCommit ? 'Auto-commit enabled' : 'Manual transaction mode enabled'
+        next.autoCommit ? t('studio.tx.autoCommitEnabled') : t('studio.tx.autoCommitDisabled')
       )
     } catch (err) {
       if (this.isCurrentMutation(token, gen, connId)) {
-        this.reportError('Transaction Error', err)
+        this.reportError(t('studio.tx.errorTitle'), err)
         this.releaseMutation(token)
         void this.refreshState(connId)
       }
@@ -600,10 +615,10 @@ export class TransactionToolbarController {
         return
       }
       this.state = state
-      this.host.updateStatus('Transaction started')
+      this.host.updateStatus(t('studio.tx.startedStatus'))
     } catch (err) {
       if (this.isCurrentMutation(token, gen, connId)) {
-        this.reportError('Transaction Error', err)
+        this.reportError(t('studio.tx.errorTitle'), err)
         this.releaseMutation(token)
         void this.refreshState(connId)
       }
@@ -637,14 +652,14 @@ export class TransactionToolbarController {
       if (!this.isCurrentMutation(token, gen, connId)) return
       this.state = next
       this.rememberTxToken(connId, next)
-      this.host.updateStatus('Transaction committed')
+      this.host.updateStatus(t('studio.tx.committedStatus'))
       const activeTable = this.host.getActiveTable()
       if (!this.host.isShowingSqlResult() && activeTable) {
         this.host.reloadTableData(connId, activeTable, this.host.getCurrentPage() || 1)
       }
     } catch (err) {
       if (this.isCurrentMutation(token, gen, connId)) {
-        this.reportError('Commit Failed', err)
+        this.reportError(t('studio.tx.commitFailedTitle'), err)
         this.releaseMutation(token)
         void this.refreshState(connId)
       }
@@ -674,14 +689,14 @@ export class TransactionToolbarController {
       if (!this.isCurrentMutation(token, gen, connId)) return
       this.state = next
       this.rememberTxToken(connId, next)
-      this.host.updateStatus('Transaction rolled back')
+      this.host.updateStatus(t('studio.tx.rolledBackStatus'))
       const activeTable = this.host.getActiveTable()
       if (!this.host.isShowingSqlResult() && activeTable) {
         this.host.reloadTableData(connId, activeTable, this.host.getCurrentPage() || 1)
       }
     } catch (err) {
       if (this.isCurrentMutation(token, gen, connId)) {
-        this.reportError('Rollback Failed', err)
+        this.reportError(t('studio.tx.rollbackFailedTitle'), err)
         this.releaseMutation(token)
         void this.refreshState(connId)
       }

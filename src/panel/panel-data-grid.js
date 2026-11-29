@@ -39,6 +39,7 @@ import {
   syncSelectTooltip,
   syncVirtualTableWindow,
 } from './panel-utils.js'
+import { formatNumber, t, tp } from '../shared-i18n.js'
 
 const ALL_HIGHLIGHT_CLASSES = Object.values(HIGHLIGHT_CSS_CLASSES)
 
@@ -290,8 +291,14 @@ export function createPanelDataGridController(ctx) {
     for (const o of objs) {
       const opt = document.createElement('option')
       opt.value = encodeTableSelectValue(o.schema, o.name)
+      const kindText =
+        o.kind === 'view'
+          ? t('panel.conn.kindView')
+          : o.kind === 'materialized_view'
+            ? t('panel.conn.kindMatView')
+            : o.kind || t('panel.conn.kindTable')
       opt.textContent =
-        multiSchema && o.schema ? `${o.schema}.${o.name} (${o.kind})` : `${o.name} (${o.kind})`
+        multiSchema && o.schema ? `${o.schema}.${o.name} (${kindText})` : `${o.name} (${kindText})`
       if (o.name === state.activeTable && (o.schema || '') === (state.activeSchema || '')) {
         opt.selected = true
       }
@@ -379,16 +386,13 @@ export function createPanelDataGridController(ctx) {
 
     if (isConnRo) {
       $('dataReadOnlyNotice').hidden = false
-      $('dataReadOnlyText').textContent =
-        'Read-Only connection — mutations (+ Row, − Row, Clone, Edit) are disabled.'
+      $('dataReadOnlyText').textContent = t('panel.data.roNoticeConn')
     } else if (isView) {
       $('dataReadOnlyNotice').hidden = false
-      $('dataReadOnlyText').textContent =
-        'View is read-only — row modifications (+ Row, − Row, Clone, Edit) are disabled.'
+      $('dataReadOnlyText').textContent = t('panel.data.roNoticeView')
     } else if (noPk) {
       $('dataReadOnlyNotice').hidden = false
-      $('dataReadOnlyText').textContent =
-        'Table has no primary key — row updates and deletes are disabled.'
+      $('dataReadOnlyText').textContent = t('panel.data.roNoticeNoPk')
     } else {
       $('dataReadOnlyNotice').hidden = true
     }
@@ -402,10 +406,12 @@ export function createPanelDataGridController(ctx) {
         driver: conn?.driver,
       })
       editStructBtn.title = isView
-        ? 'Views are read-only — inspect DDL in Structure tab'
+        ? t('panel.data.editTableViewTitle')
         : conn?.driver === 'mongodb'
-          ? 'MongoDB collections are schemaless — inspect inferred fields in Structure tab'
-          : 'Edit Table Structure (ALTER TABLE)'
+          ? t('panel.data.editTableMongoTitle')
+          : conn?.driver === 'redis'
+            ? t('panel.data.editTableRedisTitle')
+            : t('panel.data.editTableTitle')
     }
 
     const importBtn = $('importDataBtn')
@@ -414,28 +420,31 @@ export function createPanelDataGridController(ctx) {
       const isRedis = conn?.driver === 'redis'
       importBtn.disabled = busy || isConnRo || isView || isRedis || noActiveTable
       importBtn.title = isConnRo
-        ? 'Cannot import data on a Read-Only connection'
+        ? t('panel.data.importRoTitle')
         : isView
-          ? 'Cannot import rows into a view — select a table'
+          ? t('panel.data.importViewTitle')
           : isRedis
-            ? 'Import is not supported on Redis connections'
-            : 'Import CSV/JSON/TSV into this table in Full Studio'
+            ? t('panel.data.importRedisTitle')
+            : t('panel.data.importTitle')
     }
 
     $('addRowBtn').disabled = busy || isConnRo || isView || !pd
     const allMarkedDelete = rowCount > 0 && selectedRowKeys.every((k) => state.stagedDeletes.has(k))
     $('delRowBtn').textContent = allMarkedDelete
       ? rowCount > 1
-        ? `Undo − (${rowCount})`
-        : 'Undo −'
+        ? t('panel.data.undoDelRowsBtn', { count: formatNumber(rowCount) })
+        : t('panel.data.undoDelRowBtn')
       : rowCount > 1
-        ? `− ${rowCount} Rows`
-        : '− Row'
+        ? t('panel.data.delRowsBtn', { count: formatNumber(rowCount) })
+        : t('panel.data.delRowBtn')
     const anyExistingSelected = selectedRowKeys.some((k) => !k.startsWith('ins_'))
     $('delRowBtn').disabled =
       busy || isConnRo || isView || rowCount === 0 || (anyExistingSelected && noPk)
     $('cloneRowBtn').disabled = busy || isConnRo || isView || rowCount === 0
-    $('cloneRowBtn').textContent = rowCount > 1 ? `Clone (${rowCount})` : 'Clone'
+    $('cloneRowBtn').textContent =
+      rowCount > 1
+        ? t('panel.data.cloneCountBtn', { count: formatNumber(rowCount) })
+        : t('panel.data.cloneBtn')
     const hasCellSelection = Boolean(pd && state.selectedRowKey && state.selectedCol)
     const inspectBtn = $('inspectCellBtn')
     if (inspectBtn instanceof HTMLButtonElement) {
@@ -447,7 +456,9 @@ export function createPanelDataGridController(ctx) {
     }
     if (!submitting) {
       $('submitChangesBtn').disabled = busy || isConnRo || isView || count === 0
-      $('submitChangesBtn').textContent = `Submit [${count}]`
+      $('submitChangesBtn').textContent = t('panel.data.submitBtn', {
+        count: formatNumber(count),
+      })
     }
     $('revertChangesBtn').disabled = busy || count === 0
     renderDataSelectionStats()
@@ -593,7 +604,7 @@ export function createPanelDataGridController(ctx) {
     if (isSubmittingChanges() || state.dataLoading || isActiveDataObjectView()) return
     const conn = getActiveConn()
     if (conn?.readOnly) {
-      showBanner('Read-Only connection — cannot stage changes.', 'danger')
+      showBanner(t('panel.data.roStageBlocked'), 'danger')
       return
     }
     if (state.stagedDeletes.has(rowKey)) return
@@ -714,7 +725,13 @@ export function createPanelDataGridController(ctx) {
     } else {
       lastCopiedSnapshot = null
     }
-    void copyText(text, `Copied ${coords.length} cell(s) (${format.toUpperCase()})`)
+    void copyText(
+      text,
+      tp('panel.sql.copiedCells', coords.length, {
+        count: coords.length,
+        format: format.toUpperCase(),
+      })
+    )
   }
 
   async function readPanelClipboardForMenu() {
@@ -740,18 +757,42 @@ export function createPanelDataGridController(ctx) {
   }
 
   async function triggerPanelPasteNewRows() {
+    const connId = state.activeConnectionId
+    const tbl = state.activeTable
+    const sch = state.activeSchema
+    const pg = state.page
     const { clipText, hasPayload } = await readPanelClipboardForMenu()
+    if (
+      state.activeConnectionId !== connId ||
+      state.activeTable !== tbl ||
+      state.activeSchema !== sch ||
+      state.page !== pg
+    ) {
+      return
+    }
     if (!hasPayload) {
-      showBanner('Copy rows first (Ctrl+C), then click Paste as New Row(s)', 'neutral')
+      showBanner(t('panel.data.pasteNeedCopy'), 'neutral')
       return
     }
     pasteAsNewRowsInDataGrid(clipText)
   }
 
   async function triggerPanelPasteSmart() {
+    const connId = state.activeConnectionId
+    const tbl = state.activeTable
+    const sch = state.activeSchema
+    const pg = state.page
     const { clipText, hasPayload } = await readPanelClipboardForMenu()
+    if (
+      state.activeConnectionId !== connId ||
+      state.activeTable !== tbl ||
+      state.activeSchema !== sch ||
+      state.page !== pg
+    ) {
+      return
+    }
     if (!hasPayload) {
-      showBanner('Use Ctrl+V to paste directly into the grid', 'neutral')
+      showBanner(t('panel.data.pasteNeedShortcut'), 'neutral')
       return
     }
     pasteDelimitedIntoDataGrid(clipText, { forceNewRows: false })
@@ -903,13 +944,19 @@ export function createPanelDataGridController(ctx) {
         renderDataGrid()
         renderStagingBar()
         renderValueInspector()
-        const skippedNote = skippedReadOnly > 0 ? ` (${skippedReadOnly} read-only/PK skipped)` : ''
-        showBanner(`Pasted ${applied} cell(s) into staged edits${skippedNote}`, 'success')
-      } else if (skippedReadOnly > 0) {
+        const skippedNote =
+          skippedReadOnly > 0
+            ? t('panel.data.skippedRoNote', { count: formatNumber(skippedReadOnly) })
+            : ''
         showBanner(
-          'Selected cell(s) are read-only, deleted, or primary key — clear selection (Esc) or use Ctrl+Shift+V to paste as new rows',
-          'warn'
+          tp('panel.data.pastedCells', applied, {
+            count: formatNumber(applied),
+            skipped: skippedNote,
+          }),
+          'success'
         )
+      } else if (skippedReadOnly > 0) {
+        showBanner(t('panel.data.pasteBlockedWarn'), 'warn')
       }
       return true
     }
@@ -1013,27 +1060,38 @@ export function createPanelDataGridController(ctx) {
       const skippedNote =
         skippedReadOnly > 0
           ? !pd.canEdit
-            ? ` (${skippedReadOnly} existing cell(s) skipped — table has no PK)`
-            : ` (${skippedReadOnly} read-only/PK/deleted skipped)`
+            ? t('panel.data.skippedNoPkNote', { count: formatNumber(skippedReadOnly) })
+            : t('panel.data.skippedRoDeletedNote', { count: formatNumber(skippedReadOnly) })
           : ''
       if (applied > 0 && added > 0) {
         showBanner(
-          `Overwrote ${applied} cell(s) and inserted ${added} new row(s) (marked PASTE)${skippedNote} — review & click Submit`,
+          t('panel.data.pasteMixedSuccess', {
+            applied: formatNumber(applied),
+            added: formatNumber(added),
+            skipped: skippedNote,
+          }),
           'success'
         )
       } else if (added > 0) {
         showBanner(
-          `Pasted ${added} new row(s) (marked PASTE)${skippedNote} — review & click Submit`,
+          tp('panel.data.pasteNewSuccess', added, {
+            count: formatNumber(added),
+            skipped: skippedNote,
+          }),
           'success'
         )
       } else {
-        showBanner(`Pasted ${applied} cell(s) into staged edits${skippedNote}`, 'success')
+        showBanner(
+          tp('panel.data.pastedCells', applied, {
+            count: formatNumber(applied),
+            skipped: skippedNote,
+          }),
+          'success'
+        )
       }
     } else if (skippedReadOnly > 0) {
       showBanner(
-        !pd.canEdit
-          ? 'Table has no primary key — clear selection (Esc) or use Ctrl+Shift+V to paste as new rows.'
-          : 'Selected cell(s) are read-only, deleted, or primary key — clear selection (Esc) or use Ctrl+Shift+V to paste as new rows.',
+        t(!pd.canEdit ? 'panel.data.pasteNoPkWarn' : 'panel.data.pasteBlockedWarn'),
         'warn'
       )
     }
@@ -1082,9 +1140,12 @@ export function createPanelDataGridController(ctx) {
       renderDataGrid()
       renderStagingBar()
       renderValueInspector()
-      showBanner(`Updated ${updated} cell(s) in staged edits`, 'success')
+      showBanner(
+        tp('panel.data.updatedCells', updated, { count: formatNumber(updated) }),
+        'success'
+      )
     } else if (skippedNotNull > 0) {
-      showBanner('Selected column(s) are NOT NULL — cannot set NULL.', 'warn')
+      showBanner(t('panel.data.selectedColsNotNull'), 'warn')
     }
   }
 
@@ -1125,7 +1186,10 @@ export function createPanelDataGridController(ctx) {
       }
       renderStagingBar()
       renderValueInspector()
-      showBanner(`Cloned ${added} row(s) (marked CLONE) — review & click Submit`, 'success')
+      showBanner(
+        tp('panel.data.clonedRows', added, { count: formatNumber(added) }),
+        'success'
+      )
     }
   }
 
@@ -1251,7 +1315,7 @@ export function createPanelDataGridController(ctx) {
       set.delete(colKey)
     } else {
       if (pd.columns.length - set.size <= 1) {
-        showBanner('At least one column must remain visible.', 'neutral')
+        showBanner(t('panel.data.keepOneCol'), 'neutral')
         if ($('dataColsPopover') && !$('dataColsPopover').hidden) renderDataColsPopoverList()
         return
       }
@@ -1296,6 +1360,19 @@ export function createPanelDataGridController(ctx) {
     }
   }
 
+  function assignSafeRowProp(target, key, value) {
+    if (key === '__proto__') {
+      Object.defineProperty(target, key, {
+        value,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      })
+    } else {
+      target[key] = value
+    }
+  }
+
   function exportCurrentDataPage(format, asDownload, ext, mime) {
     const pd = state.pageData
     if (!pd || !pd.columns?.length) return
@@ -1304,17 +1381,19 @@ export function createPanelDataGridController(ctx) {
     const rows = allDisplayRows.map((entry) => {
       const out = {}
       for (const col of visCols) {
-        out[col.name] = getEffectiveCellValue(entry.rowKey, entry.data, col.name)
+        assignSafeRowProp(out, col.name, getEffectiveCellValue(entry.rowKey, entry.data, col.name))
       }
       return out
     })
     const sourceRows = allDisplayRows.map((entry) => {
       const out = {}
       for (const col of pd.columns) {
-        out[col.name] = getEffectiveCellValue(entry.rowKey, entry.data, col.name)
+        assignSafeRowProp(out, col.name, getEffectiveCellValue(entry.rowKey, entry.data, col.name))
       }
       return out
     })
+    const noPkUpdateCaution =
+      format === 'sql-update' && (!Array.isArray(pd.primaryKey) || pd.primaryKey.length === 0)
     const text = formatExportData({
       columns: visCols,
       rows,
@@ -1324,22 +1403,36 @@ export function createPanelDataGridController(ctx) {
       schema: state.activeSchema,
       driver: getActiveConn()?.driver || 'postgres',
       primaryKeys: pd.primaryKey,
+      sanitizeSpreadsheetFormulas: Boolean(asDownload),
     })
     if (asDownload) {
       const safeTbl = (state.activeTable || 'export').replace(/[^A-Za-z0-9_-]/g, '_')
       void downloadTextFile(`${safeTbl}_page${state.page}.${ext || 'txt'}`, text, mime).then(
         (status) => {
           if (status === 'cancelled') return
-          showBanner(
-            status === 'saved'
-              ? `Saved ${rows.length} rows (Current Page · ${format.toUpperCase()})`
-              : 'File download failed',
-            status === 'saved' ? 'success' : 'danger'
-          )
+          if (status === 'saved') {
+            const savedMsg = t('panel.data.savedRows', {
+              count: formatNumber(rows.length),
+              format: format.toUpperCase(),
+            })
+            showBanner(
+              noPkUpdateCaution ? `${savedMsg} — ${t('panel.data.roNoticeNoPk')}` : savedMsg,
+              noPkUpdateCaution ? 'warn' : 'success'
+            )
+          } else {
+            showBanner(t('panel.data.downloadFailed'), 'danger')
+          }
         }
       )
     } else {
-      void copyText(text, `Exported ${rows.length} rows (Current Page · ${format.toUpperCase()})`)
+      const exportedMsg = t('panel.data.exportedRows', {
+        count: formatNumber(rows.length),
+        format: format.toUpperCase(),
+      })
+      void copyText(
+        text,
+        noPkUpdateCaution ? `${exportedMsg} — ${t('panel.data.roNoticeNoPk')}` : exportedMsg
+      )
     }
   }
 
@@ -1778,10 +1871,10 @@ export function createPanelDataGridController(ctx) {
     td.textContent = ''
     if (entry.isInsert && val === undefined) {
       td.classList.add('cell-null')
-      td.textContent = col.isAutoIncrement ? '(auto)' : '(default)'
+      td.textContent = col.isAutoIncrement ? '(auto)' : '(default)' // i18n-ignore: Technical placeholder token for empty new cell
     } else if (val === null || val === undefined) {
       td.classList.add('cell-null')
-      td.textContent = 'NULL'
+      td.textContent = 'NULL' // i18n-ignore: SQL NULL literal
     } else {
       if (typeof val === 'number') td.classList.add('cell-num')
       td.textContent = typeof val === 'object' ? JSON.stringify(val) : String(val)
@@ -1792,7 +1885,10 @@ export function createPanelDataGridController(ctx) {
         const fkBadge = document.createElement('span')
         fkBadge.className = 'fk-link-badge'
         fkBadge.textContent = '↗'
-        fkBadge.title = `Go to ${fkInfo.referencedTable}.${fkInfo.referencedColumn}`
+        fkBadge.title = t('panel.ctx.goToFk', {
+          table: fkInfo.referencedTable,
+          col: fkInfo.referencedColumn,
+        })
         td.appendChild(fkBadge)
       }
     }
@@ -1801,10 +1897,10 @@ export function createPanelDataGridController(ctx) {
     }
     if (canEditCell) {
       td.title = fkInfo
-        ? `Click to select · Double-click to edit · Ctrl+Click to jump to ${fkInfo.referencedTable}`
-        : 'Click to select · Double-click to edit'
+        ? t('panel.data.cellSelectEditJumpTitle', { table: fkInfo.referencedTable })
+        : t('panel.data.cellSelectEditTitle')
     } else if (fkInfo) {
-      td.title = `Ctrl+Click to jump to ${fkInfo.referencedTable}`
+      td.title = t('panel.data.cellJumpTitle', { table: fkInfo.referencedTable })
     } else {
       td.title = ''
     }
@@ -1834,8 +1930,12 @@ export function createPanelDataGridController(ctx) {
       const badge = document.createElement('span')
       badge.className = 'panel-row-badge'
       badge.textContent =
-        entry.origin === 'clone' ? 'CLONE' : entry.origin === 'paste' ? 'PASTE' : 'NEW'
-      tdNum.title = `${badge.textContent} row (staged INSERT — click Submit to save)`
+        entry.origin === 'clone'
+          ? t('panel.data.rowBadgeClone')
+          : entry.origin === 'paste'
+            ? t('panel.data.rowBadgePaste')
+            : t('panel.data.rowBadgeNew')
+      tdNum.title = t('panel.data.rowStagedInsertTitle', { badge: badge.textContent })
       tdNum.appendChild(badge)
     } else {
       const existingNum = dataVirt.pageOffset + (rowIdx - dataVirt.stagedInsertCount) + 1
@@ -1937,7 +2037,9 @@ export function createPanelDataGridController(ctx) {
     if (showMore) {
       const moreTd = document.createElement('td')
       moreTd.className = 'cell-null'
-      moreTd.textContent = `... (${dataVirt.allRows.length - 100} more)`
+      moreTd.textContent = t('panel.data.moreRowsNotice', {
+        count: formatNumber(dataVirt.allRows.length - 100),
+      })
       tr.appendChild(moreTd)
     }
     if (rightSpan > 0) {
@@ -2386,7 +2488,9 @@ export function createPanelDataGridController(ctx) {
       )
     })
     if (hasOverflowCol) {
-      const moreText = `+${allRows.length - 100} more rows`
+      const moreText = t('panel.data.moreRowsBadge', {
+        count: formatNumber(allRows.length - 100),
+      })
       const moreIdx = cappedRows.length
       hr.appendChild(
         buildTransposeHeaderCell(
@@ -2598,8 +2702,8 @@ export function createPanelDataGridController(ctx) {
       const colGrip = document.createElement('button')
       colGrip.type = 'button'
       colGrip.className = 'th-col-grip'
-      colGrip.title = `Select column "${col.name}"`
-      colGrip.setAttribute('aria-label', `Select column ${col.name}`)
+      colGrip.title = t('panel.data.selectColTitle', { col: col.name })
+      colGrip.setAttribute('aria-label', t('panel.data.selectColAria', { col: col.name }))
       colGrip.textContent = '▾'
       colGrip.addEventListener('click', (e) => {
         e.preventDefault()
@@ -3067,7 +3171,7 @@ export function createPanelDataGridController(ctx) {
         thIdx.style.cursor = 'pointer'
         thIdx.style.left = '0px'
         thIdx.dataset.cornerSelect = '1'
-        thIdx.title = 'Click to Select All (Ctrl+A)'
+        thIdx.title = t('panel.data.selectAllTitle')
         const idxInner = document.createElement('div')
         idxInner.className = 'th-inner'
         const idxLabel = document.createElement('span')
@@ -3161,8 +3265,8 @@ export function createPanelDataGridController(ctx) {
         emptyTd.style.textAlign = 'center'
         emptyTd.style.padding = '18px 12px'
         emptyTd.textContent = state.whereClause
-          ? `No rows in "${state.activeTable || 'table'}" match the WHERE filter.`
-          : `Table "${state.activeTable || 'table'}" has no rows.`
+          ? t('panel.data.emptyWhere', { table: state.activeTable || t('panel.struct.kvTable') })
+          : t('panel.data.emptyTable', { table: state.activeTable || t('panel.struct.kvTable') })
         emptyTr.appendChild(emptyTd)
         tbody.appendChild(emptyTr)
         tbl.appendChild(tbody)
@@ -3226,7 +3330,12 @@ export function createPanelDataGridController(ctx) {
       1,
       Math.ceil(pd.totalRows / (pd.pageSize || state.pageSize || 100))
     )
-    $('dataPagerInfo').textContent = `${pd.totalRows} rows${pd.truncated ? ' (truncated)' : ''} · Page ${pd.page} / ${totalPages}`
+    $('dataPagerInfo').textContent = t('panel.data.pagerInfo', {
+      rows: formatNumber(pd.totalRows),
+      truncated: pd.truncated ? t('panel.data.pagerTruncatedSuffix') : '',
+      page: formatNumber(pd.page),
+      total: formatNumber(totalPages),
+    })
     $('prevPageBtn').disabled = pd.page <= 1
     $('nextPageBtn').disabled = pd.page >= totalPages
     if (state.transposed) {
@@ -3265,7 +3374,7 @@ export function createPanelDataGridController(ctx) {
       }
     if (!isDataCellEditable(entry, col, pd, Boolean(getActiveConn()?.readOnly))) return
     if (isBinaryPanelCellValue(currentVal)) {
-      showBanner(`Binary/BLOB cell "${col.name}" cannot be edited inline as text.`, 'warn')
+      showBanner(t('panel.data.binaryEditWarn', { col: col.name }), 'warn')
       return
     }
     const column = col.name
@@ -3548,7 +3657,12 @@ export function createPanelDataGridController(ctx) {
     const txt = inp.value || ''
     const lineCount = txt.length === 0 ? 1 : txt.split('\n').length
     if (countEl) {
-      countEl.textContent = `${txt.length} char${txt.length === 1 ? '' : 's'} · ${lineCount} line${lineCount === 1 ? '' : 's'}`
+      countEl.textContent = t('panel.inspector.metaCount', {
+        chars: formatNumber(txt.length),
+        charUnit: tp('panel.inspector.char', txt.length),
+        lines: formatNumber(lineCount),
+        lineUnit: tp('panel.inspector.line', lineCount),
+      })
     }
     const trimmed = txt.trim()
     const looksJson =
@@ -3567,7 +3681,7 @@ export function createPanelDataGridController(ctx) {
       if (jsonBadge) {
         jsonBadge.hidden = false
         jsonBadge.className = 'badge badge-ok'
-        jsonBadge.textContent = 'Valid JSON'
+        jsonBadge.textContent = t('panel.inspector.validJson')
       }
       if (fmtBtn) fmtBtn.disabled = false
       if (minBtn) minBtn.disabled = false
@@ -3575,7 +3689,7 @@ export function createPanelDataGridController(ctx) {
       if (jsonBadge) {
         jsonBadge.hidden = false
         jsonBadge.className = 'badge badge-danger'
-        jsonBadge.textContent = 'Invalid JSON'
+        jsonBadge.textContent = t('panel.inspector.invalidJson')
       }
       if (fmtBtn) fmtBtn.disabled = true
       if (minBtn) minBtn.disabled = true
@@ -3610,10 +3724,15 @@ export function createPanelDataGridController(ctx) {
       const maxAllowed = boxH && Number.isFinite(boxH) && boxH > 0 ? Math.max(148, Math.floor(boxH * 0.76)) : 560
       drawer.style.height = `${Math.max(148, Math.min(maxAllowed, targetPx))}px`
     }
-    $('valueInspectorTitle').textContent =
-      `${state.activeTable}.${state.selectedCol} (${col?.type || 'TEXT'})`
+    $('valueInspectorTitle').textContent = t('panel.inspector.colTitle', {
+      table: state.activeTable,
+      col: state.selectedCol,
+      type: col?.type || 'TEXT',
+    })
     $('valueInspectorBody').hidden = state.inspectorCollapsed
-    $('toggleInspectorBodyBtn').textContent = state.inspectorCollapsed ? 'Expand' : 'Collapse'
+    $('toggleInspectorBodyBtn').textContent = t(
+      state.inspectorCollapsed ? 'panel.inspector.expand' : 'panel.inspector.collapse'
+    )
 
     const inspectorInput = $('valueInspectorText')
     const nullBadge = $('inspectorNullBadge')
@@ -3621,17 +3740,17 @@ export function createPanelDataGridController(ctx) {
     let displayStr = ''
     if (entry.isInsert && val === undefined) {
       displayStr = ''
-      inspectorInput.placeholder = col?.isAutoIncrement ? '(auto)' : '(default)'
+      inspectorInput.placeholder = col?.isAutoIncrement ? '(auto)' : '(default)' // i18n-ignore: Technical placeholder token for empty staged cell
       if (nullBadge) {
         nullBadge.hidden = false
-        nullBadge.textContent = col?.isAutoIncrement ? 'AUTO' : 'DEFAULT'
+        nullBadge.textContent = col?.isAutoIncrement ? 'AUTO' : 'DEFAULT' // i18n-ignore: Technical badge token
       }
     } else if (val === null || val === undefined) {
       displayStr = ''
-      inspectorInput.placeholder = 'NULL (database null — type to set a value)'
+      inspectorInput.placeholder = t('panel.inspector.nullPlaceholder')
       if (nullBadge) {
         nullBadge.hidden = false
-        nullBadge.textContent = 'NULL'
+        nullBadge.textContent = 'NULL' // i18n-ignore: SQL NULL badge token
       }
     } else {
       if (nullBadge) nullBadge.hidden = true

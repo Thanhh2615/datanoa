@@ -18,8 +18,8 @@ import {
   createStudioNavTokenConsumer,
   fitResponseWithinOrcaIpcLimit,
   flushHostConfigBackupWrites,
+  normalizeOrcaWorkerError,
   openStudioDocumentInOrca,
-  scrubAndEnhanceWorkerError,
   type WorkerRegisterHandler,
 } from './worker-utils'
 
@@ -167,7 +167,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         const res = await handler(input as never, ctx)
         return fitResponseWithinOrcaIpcLimit(sanitizeJsonPayload(res)) as never
       } catch (err: unknown) {
-        throw scrubAndEnhanceWorkerError(err)
+        throw normalizeOrcaWorkerError(err)
       }
     })
   }) as WorkerRegisterHandler

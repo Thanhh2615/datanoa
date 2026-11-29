@@ -8,6 +8,7 @@ import type {
   SchemaObject,
   TableDetails,
 } from '../protocol.js'
+import { t } from '../shared-i18n.js'
 import {
   getDialectLexerRules,
   isIdentContChar,
@@ -479,6 +480,7 @@ function parseProjectionItems(
 const FORBIDDEN_TOP_LEVEL_KEYWORDS: ReadonlySet<string> = new Set([
   'DISTINCT',
   'JOIN',
+  'STRAIGHT_JOIN',
   'UNION',
   'INTERSECT',
   'EXCEPT',
@@ -522,31 +524,31 @@ export function analyzeEditableSelectQuery(
   } = params
 
   if (isReadOnly) {
-    return { editable: false, reason: 'Connection is read-only' }
+    return { editable: false, reason: t('studio.editability.readOnly') }
   }
 
   if (dialect === 'redis') {
-    return { editable: false, reason: 'Redis commands are not editable SQL tables' }
+    return { editable: false, reason: t('studio.editability.redisUnsupported') }
   }
   if (dialect === 'mongodb') {
-    return { editable: false, reason: 'MongoDB commands are not editable SQL tables' }
+    return { editable: false, reason: t('studio.editability.mongoUnsupported') }
   }
 
   if (!sql || typeof sql !== 'string' || !sql.trim()) {
-    return { editable: false, reason: 'SQL query is empty' }
+    return { editable: false, reason: t('studio.editability.emptyQuery') }
   }
 
   const stmts = splitSqlStatements(sql, dialect)
   if (stmts.length === 0) {
-    return { editable: false, reason: 'No executable statements found' }
+    return { editable: false, reason: t('studio.editability.noExecutable') }
   }
   if (stmts.length > 1) {
-    return { editable: false, reason: 'Multi-statement scripts cannot be edited inline' }
+    return { editable: false, reason: t('studio.editability.multiStatement') }
   }
 
   const tokens = tokenizeSqlStatement(stmts[0].text, dialect)
   if (tokens.length === 0) {
-    return { editable: false, reason: 'Empty statement' }
+    return { editable: false, reason: t('studio.editability.emptyStatement') }
   }
 
   // 1. First keyword verification
@@ -554,25 +556,25 @@ export function analyzeEditableSelectQuery(
   if (firstWord === 'WITH') {
     return {
       editable: false,
-      reason: 'Common Table Expressions (CTE) cannot be edited inline',
+      reason: t('studio.editability.cteUnsupported'),
     }
   }
   if (firstWord !== 'SELECT') {
     return {
       editable: false,
-      reason: 'Only SELECT queries can be edited inline',
+      reason: t('studio.editability.onlySelectEditable'),
     }
   }
 
   // 2. Reject forbidden top-level clauses (quoted identifiers are not keywords)
   for (let idx = 0; idx < tokens.length; idx++) {
-    const t = tokens[idx]
-    if (t.depth === 0 && t.type === 'word') {
-      const upper = t.text.toUpperCase()
+    const tok = tokens[idx]
+    if (tok.depth === 0 && tok.type === 'word') {
+      const upper = tok.text.toUpperCase()
       if (FORBIDDEN_TOP_LEVEL_KEYWORDS.has(upper)) {
         return {
           editable: false,
-          reason: `${upper} queries cannot be edited inline`,
+          reason: t('studio.editability.statementKindUnsupported', { kind: upper }),
         }
       }
       if (upper === 'GROUP') {
@@ -580,7 +582,7 @@ export function analyzeEditableSelectQuery(
         if (next && next.depth === 0 && next.text.toUpperCase() === 'BY') {
           return {
             editable: false,
-            reason: 'GROUP BY queries cannot be edited inline',
+            reason: t('studio.editability.groupByUnsupported'),
           }
         }
       }
@@ -589,7 +591,7 @@ export function analyzeEditableSelectQuery(
         if (next && next.text === '(') {
           return {
             editable: false,
-            reason: 'Window functions (OVER) cannot be edited inline',
+            reason: t('studio.editability.windowUnsupported'),
           }
         }
       }
@@ -610,16 +612,16 @@ export function analyzeEditableSelectQuery(
   }
 
   if (fromIdx === -1) {
-    return { editable: false, reason: 'Query has no FROM clause' }
+    return { editable: false, reason: t('studio.editability.noFromClause') }
   }
 
   // 3b. Reject aggregate and set-returning function calls anywhere in the SELECT projection
   const projStartIdx = skipSelectProjectionModifiers(tokens, 1, fromIdx, dialect)
   const projectionTokens = tokens.slice(projStartIdx, fromIdx)
   for (let idx = 0; idx < projectionTokens.length; idx++) {
-    const t = projectionTokens[idx]
-    if (t.type === 'word' && projectionTokens[idx + 1]?.text === '(') {
-      const upper = t.text.toUpperCase()
+    const tok = projectionTokens[idx]
+    if (tok.type === 'word' && projectionTokens[idx + 1]?.text === '(') {
+      const upper = tok.text.toUpperCase()
       if (SQL_AGGREGATE_FUNCTIONS.has(upper)) {
         return { editable: false, reason: 'aggregate_query' }
       }
@@ -632,20 +634,20 @@ export function analyzeEditableSelectQuery(
 
   let cursor = fromIdx + 1
   if (cursor >= tokens.length) {
-    return { editable: false, reason: 'Incomplete FROM clause' }
+    return { editable: false, reason: t('studio.editability.incompleteFrom') }
   }
 
   // Reject FROM ONLY <table> (table inheritance) or subqueries / SRFs in FROM clause
   if (tokens[cursor].type === 'word' && tokens[cursor].text.toUpperCase() === 'ONLY') {
     return {
       editable: false,
-      reason: 'FROM ONLY queries cannot be edited inline',
+      reason: t('studio.editability.fromOnlyUnsupported'),
     }
   }
   if (tokens[cursor].text === '(') {
     return {
       editable: false,
-      reason: 'Subqueries in FROM clause cannot be edited inline',
+      reason: t('studio.editability.subqueryUnsupported'),
     }
   }
   if (
@@ -666,7 +668,7 @@ export function analyzeEditableSelectQuery(
   if (cursor < tokens.length && tokens[cursor].text === '.') {
     cursor++ // consume '.'
     if (cursor >= tokens.length) {
-      return { editable: false, reason: 'Incomplete qualified table name after "."' }
+      return { editable: false, reason: t('studio.editability.incompleteTable') }
     }
     schema = firstPart
     table = tokens[cursor].text
@@ -674,7 +676,7 @@ export function analyzeEditableSelectQuery(
     if (cursor < tokens.length && tokens[cursor].text === '.') {
       return {
         editable: false,
-        reason: 'Cross-database 3-part table references cannot be edited inline',
+        reason: t('studio.editability.threePartUnsupported'),
       }
     }
   }
@@ -683,7 +685,7 @@ export function analyzeEditableSelectQuery(
   if (cursor < tokens.length && tokens[cursor].depth === 0 && tokens[cursor].text === '(') {
     return {
       editable: false,
-      reason: 'Table-valued functions cannot be edited inline',
+      reason: t('studio.editability.tvfUnsupported'),
     }
   }
 
@@ -706,7 +708,7 @@ export function analyzeEditableSelectQuery(
   if (cursor < tokens.length && tokens[cursor].depth === 0 && tokens[cursor].text === '(') {
     return {
       editable: false,
-      reason: 'Table column alias lists cannot be edited inline',
+      reason: t('studio.editability.aliasesUnsupported'),
     }
   }
 
@@ -718,17 +720,18 @@ export function analyzeEditableSelectQuery(
   ) {
     return {
       editable: false,
-      reason: 'Comma-separated multi-table FROM clauses cannot be edited inline',
+      reason: t('studio.editability.commaFromUnsupported'),
     }
   }
   if (
     cursor < tokens.length &&
     tokens[cursor].depth === 0 &&
-    tokens[cursor].text.toUpperCase() === 'JOIN'
+    (tokens[cursor].text.toUpperCase() === 'JOIN' ||
+      tokens[cursor].text.toUpperCase() === 'STRAIGHT_JOIN')
   ) {
     return {
       editable: false,
-      reason: 'JOIN queries cannot be edited inline',
+      reason: t('studio.editability.joinUnsupported'),
     }
   }
 
@@ -745,9 +748,18 @@ export function analyzeEditableSelectQuery(
     }
   }
 
-  // On PostgreSQL / CockroachDB, never guess 'public' when search_path could have resolved another schema.
-  // Only resolve an unqualified table when the loaded catalog uniquely identifies a single schema.
-  if ((dialect === 'postgres' || dialect === 'cockroachdb') && !schema) {
+  // On schema-bearing dialects, never guess a schema when multiple schemas contain the same table name.
+  // On PostgreSQL / CockroachDB, also fail closed if no unique schema can be resolved from catalog metadata.
+  const schemaBearingDialects: ReadonlySet<string> = new Set([
+    'postgres',
+    'cockroachdb',
+    'mssql',
+    'oracle',
+    'snowflake',
+    'bigquery',
+    'duckdb',
+  ])
+  if (schemaBearingDialects.has(dialect) && !schema) {
     const matchingSchemas = new Set(
       schemaObjects
         .filter((obj) => obj.name.toLowerCase() === table.toLowerCase() && Boolean(obj.schema))
@@ -755,7 +767,11 @@ export function analyzeEditableSelectQuery(
     )
     if (matchingSchemas.size === 1) {
       schema = Array.from(matchingSchemas)[0]
-    } else {
+    } else if (
+      matchingSchemas.size > 1 ||
+      dialect === 'postgres' ||
+      dialect === 'cockroachdb'
+    ) {
       return { editable: false, reason: 'ambiguous_schema' }
     }
   }
@@ -772,7 +788,7 @@ export function analyzeEditableSelectQuery(
     if (matchedObj && matchedObj.kind !== 'table') {
       return {
         editable: false,
-        reason: `Cannot edit ${matchedObj.kind} "${table}" inline`,
+        reason: t('studio.editability.cannotEditKind', { kind: matchedObj.kind, table }),
       }
     }
   }
@@ -791,20 +807,20 @@ export function analyzeEditableSelectQuery(
   if (tableDetails.kind && tableDetails.kind !== 'table') {
     return {
       editable: false,
-      reason: `Cannot edit ${tableDetails.kind} "${table}" inline`,
+      reason: t('studio.editability.cannotEditKind', { kind: tableDetails.kind, table }),
     }
   }
 
   if (!tableDetails.primaryKey || tableDetails.primaryKey.length === 0) {
     return {
       editable: false,
-      reason: `Table "${table}" has no primary key defined`,
+      reason: t('studio.editability.noPrimaryKey', { table }),
     }
   }
 
   // 9. Result columns verification
   if (!resultColumns || resultColumns.length === 0) {
-    return { editable: false, reason: 'Query returned no columns' }
+    return { editable: false, reason: t('studio.editability.noColumns') }
   }
 
   const seenColNames = new Set<string>()
@@ -813,7 +829,7 @@ export function analyzeEditableSelectQuery(
     if (seenColNames.has(lower)) {
       return {
         editable: false,
-        reason: `Query has duplicate column name "${col.name}"`,
+        reason: t('studio.editability.duplicateCol', { col: col.name }),
       }
     }
     seenColNames.add(lower)

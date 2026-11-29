@@ -3,6 +3,7 @@
 // combined EXPLAIN aggregation, and view-mode banner visibility.
 
 import type { QueryResult, QueryResultSet, StudioViewMode } from '../protocol.js'
+import { t, tp } from '../shared-i18n.js'
 import type { ResultBannerState, ResultSetTabRuntimeState } from './console-tabs.js'
 
 export type { StudioViewMode }
@@ -32,12 +33,13 @@ export function formatGridStatusMetrics(
   const cols = toNonNegInt(colCount)
   const staged = toNonNegInt(opts?.stagedCount)
   if (opts?.unit === 'affected') {
-    return `${rows} affected`
+    return t('studio.result.affectedCount', { count: rows })
   }
-  const rowLabel = `${rows} ${rows === 1 ? 'row' : 'rows'}`
-  const base = opts?.truncated ? `${rowLabel} (truncated)` : rowLabel
-  const withCols = cols > 0 ? `${base} · ${cols} ${cols === 1 ? 'col' : 'cols'}` : base
-  return staged > 0 ? `${withCols} (+${staged} staged)` : withCols
+  const rowLabel = tp('studio.result.rowsCount', rows)
+  const base = opts?.truncated ? t('studio.result.labelTruncated', { rowLabel }) : rowLabel
+  const withCols =
+    cols > 0 ? t('studio.result.withCols', { base, colsPhrase: tp('studio.result.colsCount', cols) }) : base
+  return staged > 0 ? t('studio.result.stagedCountNote', { base: withCols, count: staged }) : withCols
 }
 
 /**
@@ -120,13 +122,14 @@ export function buildBannerForResultSet(
       : fallbackDurationMs
   const preview = compactSqlPreview(statementSql || rs.sql || rs.sqlPreview || '')
   if (rs.isError) {
+    const failedFallback = t('studio.query.failed')
     return {
       kind: 'error',
-      title: mode === 'explain' ? 'EXPLAIN Error' : 'SQL Execution Error',
-      detail: rs.errorMessage || 'Query failed',
+      title: mode === 'explain' ? t('studio.query.explainErrorTitle') : t('studio.query.sqlErrorBannerTitle'),
+      detail: rs.errorMessage || failedFallback,
       dismissed: false,
       showBackToTable: true,
-      errorText: rs.errorMessage || 'Query failed',
+      errorText: rs.errorMessage || failedFallback,
       isExplain: mode === 'explain',
     }
   }
@@ -134,7 +137,10 @@ export function buildBannerForResultSet(
     const steps = rs.rowCount ?? rs.rows.length
     return {
       kind: 'success',
-      title: `EXPLAIN OK · ${steps} plan ${steps === 1 ? 'step' : 'steps'} in ${durationMs}ms`,
+      title: t('studio.result.explainBannerTitle', {
+        stepsPhrase: tp('studio.result.stepsCount', steps),
+        ms: durationMs,
+      }),
       detail: preview,
       dismissed: false,
       isExplain: true,
@@ -142,11 +148,15 @@ export function buildBannerForResultSet(
   }
   if (rs.isSelect) {
     const count = rs.rowCount ?? rs.rows.length
-    const rowLabel = `${count} ${count === 1 ? 'row' : 'rows'}`
-    const truncNote = rs.truncated ? ' (truncated)' : ''
+    const rowLabel = tp('studio.result.rowsCount', count)
+    const truncNote = rs.truncated ? t('studio.result.truncatedParens') : ''
     return {
       kind: 'success',
-      title: `Query OK · ${rowLabel} returned in ${durationMs}ms${truncNote}`,
+      title: t('studio.result.queryBannerTitle', {
+        rowLabel,
+        ms: durationMs,
+        truncNote,
+      }),
       detail: preview,
       dismissed: false,
     }
@@ -154,7 +164,10 @@ export function buildBannerForResultSet(
   const affected = rs.affectedRows ?? 0
   return {
     kind: 'success',
-    title: `Statement executed · ${affected} ${affected === 1 ? 'row' : 'rows'} affected in ${durationMs}ms`,
+    title: t('studio.result.stmtBannerTitle', {
+      rowsPhrase: tp('studio.result.rowsCount', affected),
+      ms: durationMs,
+    }),
     detail: preview,
     dismissed: false,
   }
@@ -179,24 +192,24 @@ export function buildInitialResultTabStates(
       rs.sqlPreview ||
       overallSql
     const rowCount = rs.rowCount ?? rs.rows.length
-    const rowLabel = `${rowCount} ${rowCount === 1 ? 'row' : 'rows'}`
+    const rowLabel = tp('studio.result.rowsCount', rowCount)
     const defaultTitle = rs.isError
       ? sets.length > 1
-        ? `Result ${idx + 1} · Error`
+        ? t('studio.result.errorBadge', { index: idx + 1 })
         : mode === 'explain'
-          ? 'EXPLAIN Error'
-          : 'SQL Error'
+          ? t('studio.query.explainErrorTitle')
+          : t('studio.query.sqlErrorTitle')
       : mode === 'explain'
         ? sets.length > 1
-          ? `Result ${idx + 1} · Plan (${rowCount} steps)`
-          : `Execution Plan · ${rowCount} steps`
+          ? t('studio.result.explainPlanTab', { index: idx + 1, count: rowCount })
+          : t('studio.result.explainPlanTitle', { count: rowCount })
         : !rs.isSelect
           ? sets.length > 1
-            ? `Result ${idx + 1} · ${rs.affectedRows ?? 0} affected`
-            : `Executed · ${rs.affectedRows ?? 0} affected`
+            ? t('studio.result.resultTabAffected', { index: idx + 1, count: rs.affectedRows ?? 0 })
+            : t('studio.result.executedAffected', { count: rs.affectedRows ?? 0 })
           : sets.length > 1
-            ? `Result ${idx + 1}`
-            : 'SQL Result'
+            ? t('studio.result.resultTabNamed', { index: idx + 1 })
+            : t('studio.result.sqlResultDefault')
 
     out[idx] = {
       resultSetIndex: idx,
@@ -213,21 +226,85 @@ export function buildInitialResultTabStates(
       currentCanEdit: false,
       gridSubbarTitle: defaultTitle,
       gridPageInfo: rs.isError
-        ? '0 rows'
+        ? t('studio.result.zeroRows')
         : !rs.isSelect
-          ? `${rs.affectedRows ?? 0} affected`
+          ? t('studio.result.affectedCount', { count: rs.affectedRows ?? 0 })
           : rs.truncated
-            ? `${rowLabel} (truncated)`
+            ? t('studio.result.labelTruncated', { rowLabel })
             : rowLabel,
       emptyMessage: rs.isError
-        ? `${mode === 'explain' ? 'EXPLAIN' : 'Query'} error: ${rs.errorMessage || 'Failed'}`
+        ? t('studio.result.errorInlineDetail', {
+            modeLabel:
+              mode === 'explain'
+                ? t('studio.result.errorModeExplain')
+                : t('studio.result.errorModeQuery'),
+            message: rs.errorMessage || t('studio.result.failedFallback'),
+          })
         : mode === 'explain'
-          ? 'No execution plan rows returned.'
+          ? t('studio.result.explainNoRows')
           : rs.isSelect
-            ? 'Query returned no rows.'
-            : `Statement executed successfully (${rs.affectedRows ?? 0} affected rows).`,
+            ? t('studio.result.queryNoRows')
+            : t('studio.result.stmtDetail', { count: rs.affectedRows ?? 0 }),
     }
   })
+  return out
+}
+
+/**
+ * Rebuilds locale-dependent labels and banners on existing result-tab runtime states while preserving user edits and UI flags.
+ */
+export function refreshResultStatesLocale(
+  res: QueryResult,
+  existingStates: Record<number, ResultSetTabRuntimeState>,
+  overallSql: string,
+  mode: 'query' | 'explain'
+): Record<number, ResultSetTabRuntimeState> {
+  const sets = getEffectiveResultSets(res, overallSql)
+  const fresh = buildInitialResultTabStates(
+    res,
+    [],
+    overallSql,
+    res.executionTimeMs || 0,
+    mode
+  )
+  const out: Record<number, ResultSetTabRuntimeState> = {}
+  for (const [key, freshState] of Object.entries(fresh)) {
+    const idx = Number(key)
+    const prev = existingStates[idx]
+    if (!prev) {
+      out[idx] = freshState
+      continue
+    }
+    const rs = sets[idx]
+    const baseStmt = prev.baseStatementSql || freshState.baseStatementSql
+    const rebuiltBanner = rs
+      ? buildBannerForResultSet(rs, baseStmt, res.executionTimeMs || 0, mode)
+      : freshState.banner
+    const mergedBanner: ResultBannerState | null = prev.banner && rebuiltBanner
+      ? {
+          ...rebuiltBanner,
+          dismissed: prev.banner.dismissed,
+          ...(prev.banner.failedSql !== undefined ? { failedSql: prev.banner.failedSql } : {}),
+          ...(prev.banner.fixTargetRange !== undefined
+            ? { fixTargetRange: prev.banner.fixTargetRange }
+            : {}),
+          ...(prev.banner.source !== undefined ? { source: prev.banner.source } : {}),
+          ...(prev.banner.connectionId !== undefined
+            ? { connectionId: prev.banner.connectionId }
+            : {}),
+          ...(prev.banner.tlsRemedy !== undefined ? { tlsRemedy: prev.banner.tlsRemedy } : {}),
+        }
+      : prev.banner
+    out[idx] = {
+      ...prev,
+      banner: mergedBanner,
+      gridSubbarTitle: prev.editableSqlTarget
+        ? prev.gridSubbarTitle
+        : freshState.gridSubbarTitle,
+      gridPageInfo: freshState.gridPageInfo,
+      emptyMessage: freshState.emptyMessage,
+    }
+  }
   return out
 }
 

@@ -2,6 +2,8 @@
 // Pure zero-foreignObject Visual EXPLAIN SVG layout, Copy SVG & external HTML popover data.
 // Zero Node built-ins, zero .ts imports.
 
+import { t, tp } from './shared-i18n.js'
+
 export const EXPLAIN_SVG_NODE_WIDTH = 196
 export const EXPLAIN_SVG_NODE_HEIGHT = 56
 export const EXPLAIN_SVG_NODE_HEIGHT_WITH_SUB = 68
@@ -23,8 +25,72 @@ export const DEFAULT_EXPLAIN_SVG_PALETTE = Object.freeze({
   neutral: '#71717a',
 })
 
+const EXPLAIN_SEVERITY_ALLOWLIST = new Set(['critical', 'high', 'moderate', 'low', 'neutral'])
+
+const EXPLAIN_WARNING_KEY_BY_CANONICAL = Object.freeze({
+  'Full Table Scan': 'shared.explain.warn.fullTableScan',
+  COLLSCAN: 'shared.explain.warn.collscan',
+  Filesort: 'shared.explain.warn.filesort',
+  'Nested Loop': 'shared.explain.warn.nestedLoop',
+  'Temp B-Tree': 'shared.explain.warn.tempBTree',
+  'Temporary Table': 'shared.explain.warn.temporaryTable',
+  'Disk Spill': 'shared.explain.warn.diskSpill',
+  'No Join Predicate': 'shared.explain.warn.noJoinPredicate',
+  'Row estimate off ≥100× (critical)': 'shared.explain.warn.rowEstimate100x',
+  'Row estimate off ≥10×': 'shared.explain.warn.rowEstimate10x',
+})
+
+export function translateExplainWarning(warning) {
+  const raw = String(warning ?? '')
+  return Object.hasOwn(EXPLAIN_WARNING_KEY_BY_CANONICAL, raw)
+    ? t(EXPLAIN_WARNING_KEY_BY_CANONICAL[raw])
+    : raw
+}
+
+export function translateExplainWarnings(warnings) {
+  return Array.isArray(warnings) ? warnings.map(translateExplainWarning) : []
+}
+
+export function normalizeExplainSeverity(severity) {
+  return typeof severity === 'string' && EXPLAIN_SEVERITY_ALLOWLIST.has(severity) ? severity : 'neutral'
+}
+
+function stripXmlIllegalScalars(text) {
+  const s = String(text ?? '')
+  if (!/[\x00-\x08\x0B\x0C\x0E-\x1F\uD800-\uDFFF\uFFFE\uFFFF]/.test(s)) {
+    return s
+  }
+  let out = ''
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i)
+    // Skip lone surrogates cleanly
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < s.length) {
+        const next = s.charCodeAt(i + 1)
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          out += s[i] + s[i + 1]
+          i++
+          continue
+        }
+      }
+      continue
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) continue
+    // XML 1.0 valid scalars: 0x9, 0xA, 0xD, >= 0x20 excluding 0xFFFE/0xFFFF
+    if (
+      code === 0x9 ||
+      code === 0xa ||
+      code === 0xd ||
+      (code >= 0x20 && code !== 0xfffe && code !== 0xffff)
+    ) {
+      out += s[i]
+    }
+  }
+  return out
+}
+
 function escapeXml(text) {
-  return String(text ?? '')
+  return stripXmlIllegalScalars(text)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -163,8 +229,10 @@ export function buildExplainNodePopoverData(node) {
   return {
     id: node.id,
     title: node.nodeType,
-    subtitle: [node.relation, node.indexName ? `via ${node.indexName}` : ''].filter(Boolean).join(' '),
-    severity: node.severity || 'neutral',
+    subtitle: [node.relation, node.indexName ? t('shared.explain.viaIndex', { index: node.indexName }) : '']
+      .filter(Boolean)
+      .join(' '),
+    severity: normalizeExplainSeverity(node.severity),
     warnings: Array.isArray(node.warnings) ? [...node.warnings] : [],
     metrics: {
       exclusiveCost: node.exclusiveCost ?? null,
@@ -216,6 +284,14 @@ export function renderExplainPlanSvg(plan, options) {
     warningCount: layout.nodes.reduce((n, item) => n + (item.node.warnings?.length ?? 0), 0),
   }
 
+  const safeBg = escapeXml(palette.bg)
+  const safeCardBg = escapeXml(palette.cardBg)
+  const safeCardBorder = escapeXml(palette.cardBorder)
+  const safeTextPrimary = escapeXml(palette.textPrimary)
+  const safeTextMuted = escapeXml(palette.textMuted)
+  const safeEdgeStroke = escapeXml(palette.edgeStroke)
+  const safeHigh = escapeXml(palette.high)
+
   const edgeSvg = layout.edges
     .map((e) => {
       const axL = round2(e.x1 - 3.5)
@@ -224,9 +300,9 @@ export function renderExplainPlanSvg(plan, options) {
       const ayBase = round2(e.y1 + 6)
       return [
         `<g class="datanoa-explain-edge">`,
-        `<path d="${e.pathD}" fill="none" stroke="${palette.edgeStroke}" stroke-width="1.25" stroke-linecap="round"/>`,
-        `<path d="M ${axL} ${ayBase} L ${e.x1} ${ayTip} L ${axR} ${ayBase}" fill="none" stroke="${palette.edgeStroke}" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>`,
-        `<circle cx="${e.x2}" cy="${e.y2}" r="2" fill="${palette.edgeStroke}"/>`,
+        `<path d="${e.pathD}" fill="none" stroke="${safeEdgeStroke}" stroke-width="1.25" stroke-linecap="round"/>`,
+        `<path d="M ${axL} ${ayBase} L ${e.x1} ${ayTip} L ${axR} ${ayBase}" fill="none" stroke="${safeEdgeStroke}" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>`,
+        `<circle cx="${e.x2}" cy="${e.y2}" r="2" fill="${safeEdgeStroke}"/>`,
         `</g>`,
       ].join('')
     })
@@ -234,14 +310,17 @@ export function renderExplainPlanSvg(plan, options) {
 
   const nodeSvg = layout.nodes
     .map(({ x, y, width, height, node }) => {
-      const sev = node.severity || 'neutral'
-      const accent = palette[sev] || palette.neutral
+      const sev = normalizeExplainSeverity(node.severity)
+      const accent = (Object.hasOwn(palette, sev) && palette[sev]) || palette.neutral
       const frac = node.timeFraction ?? node.costFraction
       const pctNum = typeof frac === 'number' && Number.isFinite(frac) ? Math.round(frac * 100) : null
       const pctStr = pctNum !== null ? `${pctNum}%` : ''
       const isHot = sev === 'critical' || sev === 'high' || sev === 'moderate'
       const dotColor = isHot ? accent : pctNum && pctNum > 0 ? accent : palette.neutral
       const pctColor = isHot ? accent : palette.textMuted
+      const safeAccent = escapeXml(accent)
+      const safeDotColor = escapeXml(dotColor)
+      const safePctColor = escapeXml(pctColor)
       const rawSub = getNodeSubtitle(node)
       const hasSub = rawSub.length > 0
       const title = escapeXml(truncateLabel(node.nodeType, pctStr ? 18 : 23))
@@ -250,8 +329,12 @@ export function renderExplainPlanSvg(plan, options) {
         truncateLabel(
           [
             node.exclusiveTimeMs != null ? `${round2(node.exclusiveTimeMs)}ms` : '',
-            node.totalCost != null ? `cost ${round2(node.totalCost)}` : '',
-            node.totalActualRows != null ? `rows ${Math.round(node.totalActualRows)}` : '',
+            node.totalCost != null
+              ? t('shared.explain.metricCostShort', { value: round2(node.totalCost) })
+              : '',
+            node.totalActualRows != null
+              ? t('shared.explain.metricRowsShort', { value: Math.round(node.totalActualRows) })
+              : '',
           ]
             .filter(Boolean)
             .join(' · '),
@@ -266,10 +349,10 @@ export function renderExplainPlanSvg(plan, options) {
       const warnCount = node.warnings?.length ?? 0
       const ariaLabel = escapeXml(
         [
-          node.nodeType || 'Plan node',
+          node.nodeType || t('shared.explain.planNode'),
           rawSub,
           pctStr,
-          warnCount > 0 ? `${warnCount} warning${warnCount === 1 ? '' : 's'}` : '',
+          warnCount > 0 ? tp('shared.explain.warningCount', warnCount, { count: warnCount }) : '',
         ]
           .filter(Boolean)
           .join(' · ')
@@ -277,24 +360,24 @@ export function renderExplainPlanSvg(plan, options) {
 
       return [
         `<g class="datanoa-explain-node" data-node-id="${escapeXml(node.id)}" data-severity="${escapeXml(sev)}" tabindex="0" role="button" aria-label="${ariaLabel}" transform="translate(${x},${y})">`,
-        `<rect class="datanoa-explain-node-card" x="0.5" y="0.5" width="${round2(width - 1)}" height="${round2(height - 1)}" rx="8" fill="${palette.cardBg}" stroke="${palette.cardBorder}" stroke-width="1"/>`,
-        `<circle cx="15" cy="16" r="3" fill="${dotColor}"/>`,
-        `<text x="24" y="20" fill="${palette.textPrimary}" font-family="'Geist',system-ui,-apple-system,sans-serif" font-size="12" font-weight="500">${title}</text>`,
+        `<rect class="datanoa-explain-node-card" x="0.5" y="0.5" width="${round2(width - 1)}" height="${round2(height - 1)}" rx="8" fill="${safeCardBg}" stroke="${safeCardBorder}" stroke-width="1"/>`,
+        `<circle cx="15" cy="16" r="3" fill="${safeDotColor}"/>`,
+        `<text x="24" y="20" fill="${safeTextPrimary}" font-family="'Geist',system-ui,-apple-system,sans-serif" font-size="12" font-weight="500">${title}</text>`,
         pctStr
-          ? `<text x="${width - 12}" y="20" text-anchor="end" fill="${pctColor}" font-family="'SF Mono',ui-monospace,monospace" font-size="11" font-weight="500">${escapeXml(pctStr)}</text>`
+          ? `<text x="${width - 12}" y="20" text-anchor="end" fill="${safePctColor}" font-family="'SF Mono',ui-monospace,monospace" font-size="11" font-weight="500">${escapeXml(pctStr)}</text>`
           : '',
         sub
-          ? `<text x="12" y="35" fill="${palette.textMuted}" font-family="'Geist',system-ui,-apple-system,sans-serif" font-size="11">${sub}</text>`
+          ? `<text x="12" y="35" fill="${safeTextMuted}" font-family="'Geist',system-ui,-apple-system,sans-serif" font-size="11">${sub}</text>`
           : '',
         metricLine
-          ? `<text x="12" y="${metricY}" fill="${palette.textMuted}" font-family="'SF Mono',ui-monospace,monospace" font-size="10.5">${metricLine}</text>`
+          ? `<text x="12" y="${metricY}" fill="${safeTextMuted}" font-family="'SF Mono',ui-monospace,monospace" font-size="10.5">${metricLine}</text>`
           : '',
         warnCount > 0
-          ? `<circle cx="${width - 15}" cy="${round2(metricY - 3.5)}" r="3.5" fill="${palette.high}"><title>${escapeXml(node.warnings.join(', '))}</title></circle>`
+          ? `<circle cx="${width - 15}" cy="${round2(metricY - 3.5)}" r="3.5" fill="${safeHigh}"><title>${escapeXml(translateExplainWarnings(node.warnings).join(', '))}</title></circle>`
           : '',
-        `<rect x="12" y="${barY}" width="${barTrackWidth}" height="3" rx="1.5" fill="${palette.cardBorder}" opacity="0.65"/>`,
+        `<rect x="12" y="${barY}" width="${barTrackWidth}" height="3" rx="1.5" fill="${safeCardBorder}" opacity="0.65"/>`,
         barWidth > 0
-          ? `<rect x="12" y="${barY}" width="${barWidth}" height="3" rx="1.5" fill="${accent}"/>`
+          ? `<rect x="12" y="${barY}" width="${barWidth}" height="3" rx="1.5" fill="${safeAccent}"/>`
           : '',
         `</g>`,
       ].join('')
@@ -303,7 +386,7 @@ export function renderExplainPlanSvg(plan, options) {
 
   const svg = [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${layout.width}" height="${layout.height}" viewBox="0 0 ${layout.width} ${layout.height}">`,
-    `<rect class="datanoa-explain-svg-bg" x="0" y="0" width="${layout.width}" height="${layout.height}" fill="${palette.bg}"/>`,
+    `<rect class="datanoa-explain-svg-bg" x="0" y="0" width="${layout.width}" height="${layout.height}" fill="${safeBg}"/>`,
     `<g class="datanoa-explain-edges">${edgeSvg}</g>`,
     `<g class="datanoa-explain-nodes">${nodeSvg}</g>`,
     `</svg>`,

@@ -450,6 +450,7 @@ interface ParsedExplainInfo {
   hasAnalyze: boolean
   hasWriteOption: boolean
   hasOraclePlanWrite: boolean
+  hasOracleIntoTarget: boolean
   remainder: string
 }
 
@@ -473,6 +474,8 @@ function parseExplainOptions(
   let hasAnalyze = false
   let hasWriteOption = false
   let hasOraclePlanWrite = false
+  let hasOracleIntoTarget = false
+  let sawPlanKeyword = false
   let allowParenOptions = true
 
   while (rest.length > 0) {
@@ -511,6 +514,9 @@ function parseExplainOptions(
         rest
       )
     if (stdOpt) {
+      if (/^PLAN$/i.test(stdOpt[0])) {
+        sawPlanKeyword = true
+      }
       allowParenOptions = false
       rest = rest.slice(stdOpt[0].length).trimStart()
       continue
@@ -520,6 +526,9 @@ function parseExplainOptions(
     const oracleSetOpt =
       /^SET\s+STATEMENT_ID\s*=\s*(?:''|[A-Za-z0-9_]+)?(?=\s*(?:\bINTO\b|\bFOR\b))/i.exec(rest)
     if (oracleSetOpt) {
+      if (dialect === 'oracle') {
+        hasOraclePlanWrite = true
+      }
       allowParenOptions = false
       rest = rest.slice(oracleSetOpt[0].length).trimStart()
       continue
@@ -528,6 +537,7 @@ function parseExplainOptions(
     const oracleIntoOpt = /^INTO\s+(?!OUTFILE\b|DUMPFILE\b)[\s\S]*?(?=\bFOR\b)/i.exec(rest)
     if (oracleIntoOpt) {
       hasOraclePlanWrite = true
+      hasOracleIntoTarget = true
       allowParenOptions = false
       rest = rest.slice(oracleIntoOpt[0].length).trimStart()
       continue
@@ -535,6 +545,9 @@ function parseExplainOptions(
 
     const oracleForOpt = /^FOR\b(?!\s+CONNECTION\b)/i.exec(rest)
     if (oracleForOpt) {
+      if (dialect === 'oracle' && sawPlanKeyword) {
+        hasOraclePlanWrite = true
+      }
       allowParenOptions = false
       rest = rest.slice(oracleForOpt[0].length).trimStart()
       continue
@@ -556,7 +569,62 @@ function parseExplainOptions(
     hasWriteOption = true
   }
 
-  return { hasAnalyze, hasWriteOption, hasOraclePlanWrite, remainder: rest }
+  return { hasAnalyze, hasWriteOption, hasOraclePlanWrite, hasOracleIntoTarget, remainder: rest }
+}
+
+function nextNonTrivialCharIsOpenParen(
+  sql: string,
+  startIdx: number,
+  rules: DialectLexerRule,
+  dialect?: DatabaseDriverType
+): boolean {
+  const len = sql.length
+  let i = startIdx
+  let execDepth = 0
+  while (i < len) {
+    const ch = sql[i]
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f') {
+      i++
+      continue
+    }
+    if (rules.lineCommentDash && ch === '-' && i + 1 < len && sql[i + 1] === '-') {
+      i = scanLineCommentEnd(sql, i)
+      continue
+    }
+    if (rules.lineCommentSlash && ch === '/' && i + 1 < len && sql[i + 1] === '/') {
+      i = scanLineCommentEnd(sql, i)
+      continue
+    }
+    if (rules.lineCommentHash && ch === '#') {
+      i = scanLineCommentEnd(sql, i - 1)
+      continue
+    }
+    if (execDepth > 0 && ch === '*' && i + 1 < len && sql[i + 1] === '/') {
+      execDepth--
+      i += 2
+      continue
+    }
+    if (ch === '/' && i + 1 < len && sql[i + 1] === '*') {
+      const execLen = matchMysqlExecCommentPrefix(sql, i, dialect)
+      if (execLen > 0) {
+        execDepth++
+        i += execLen
+        continue
+      }
+      i = scanBlockCommentEnd(sql, i, rules.nestedBlockComments)
+      continue
+    }
+    return ch === '('
+  }
+  return false
+}
+
+function isDangerousQuotedFunctionName(ident: string, dialect?: DatabaseDriverType): boolean {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(ident)) return false
+  const probe = `${ident}(`
+  if (SQL_OUTSIDE_REACH_AND_STATEFUL_FN_RE.test(probe)) return true
+  if (dialect === 'clickhouse' && CLICKHOUSE_OUTSIDE_REACH_FN_RE.test(probe)) return true
+  return false
 }
 
 function stripForReadOnlyAnalysis(
@@ -564,12 +632,153 @@ function stripForReadOnlyAnalysis(
   dialect?: DatabaseDriverType,
   backslashOverride?: boolean
 ): { text: string; hasUnclosedQuote: boolean; hasUnclosedComment: boolean } {
-  return stripCommentsAndLiteralsDetailed(sql, dialect, {
+  const base = stripCommentsAndLiteralsDetailed(sql, dialect, {
     preserveMysqlExecComments: true,
     literalPlaceholder: " '' ",
     identPlaceholder: ' x ',
     backslashOverride,
   })
+  if (
+    base.hasUnclosedQuote ||
+    base.hasUnclosedComment ||
+    (!sql.includes('"') && !sql.includes('`') && !sql.includes('['))
+  ) {
+    return base
+  }
+
+  const rules = getDialectLexerRules(dialect)
+  const allowBsSingle =
+    typeof backslashOverride === 'boolean' ? backslashOverride : rules.backslashEscapesSingleQuote
+  const allowBsDouble =
+    typeof backslashOverride === 'boolean'
+      ? backslashOverride && rules.backslashEscapesDoubleQuote
+      : rules.backslashEscapesDoubleQuote
+
+  let out = ''
+  let i = 0
+  let execCommentDepth = 0
+  const len = sql.length
+
+  while (i < len) {
+    const ch = sql[i]
+    if (rules.lineCommentDash && ch === '-' && i + 1 < len && sql[i + 1] === '-') {
+      out += ' '
+      i = scanLineCommentEnd(sql, i)
+      continue
+    }
+    if (rules.lineCommentSlash && ch === '/' && i + 1 < len && sql[i + 1] === '/') {
+      out += ' '
+      i = scanLineCommentEnd(sql, i)
+      continue
+    }
+    if (rules.lineCommentHash && ch === '#') {
+      out += ' '
+      i = scanLineCommentEnd(sql, i - 1)
+      continue
+    }
+    if (execCommentDepth > 0 && ch === '*' && i + 1 < len && sql[i + 1] === '/') {
+      out += ' '
+      execCommentDepth--
+      i += 2
+      continue
+    }
+    if (ch === '/' && i + 1 < len && sql[i + 1] === '*') {
+      const execLen = matchMysqlExecCommentPrefix(sql, i, dialect)
+      if (execLen > 0) {
+        out += ' '
+        execCommentDepth++
+        i += execLen
+        continue
+      }
+      out += ' '
+      i = scanBlockCommentEnd(sql, i, rules.nestedBlockComments)
+      continue
+    }
+    if (isPostgresEscapeStringStart(sql, i, dialect)) {
+      const seg = scanQuotedSegmentEnd(sql, i + 1, "'", true)
+      out += " '' "
+      i = seg.end
+      continue
+    }
+    const oracleQuote = scanOracleQuoteEnd(sql, i, dialect)
+    if (oracleQuote) {
+      out += " '' "
+      i = oracleQuote.end
+      continue
+    }
+    if (ch === "'") {
+      const seg = scanQuotedSegmentEnd(sql, i, "'", allowBsSingle)
+      out += " '' "
+      i = seg.end
+      continue
+    }
+    if (ch === '"' || (ch === '`' && rules.backtickIdentifiers)) {
+      const allowBackslash = ch === '"' ? allowBsDouble : false
+      const seg = scanQuotedSegmentEnd(sql, i, ch, allowBackslash)
+      const rawInner = sql.slice(i + 1, Math.max(i + 1, seg.end - 1))
+      const unquoted =
+        ch === '"'
+          ? allowBackslash
+            ? rawInner.replace(/\\(.)/g, '$1')
+            : rawInner.replace(/""/g, '"')
+          : rawInner.replace(/``/g, '`')
+      if (
+        isDangerousQuotedFunctionName(unquoted, dialect) &&
+        nextNonTrivialCharIsOpenParen(sql, seg.end, rules, dialect)
+      ) {
+        out += ` ${unquoted} `
+      } else {
+        out += ' x '
+      }
+      i = seg.end
+      continue
+    }
+    if (ch === '[' && rules.bracketIdentifiers !== 'none') {
+      const seg = scanBracketIdentEnd(sql, i, rules.bracketIdentifiers === 'doubling')
+      const rawInner = sql.slice(i + 1, Math.max(i + 1, seg.end - 1))
+      const unquoted =
+        rules.bracketIdentifiers === 'doubling' ? rawInner.replace(/\]\]/g, ']') : rawInner
+      if (
+        isDangerousQuotedFunctionName(unquoted, dialect) &&
+        nextNonTrivialCharIsOpenParen(sql, seg.end, rules, dialect)
+      ) {
+        out += ` ${unquoted} `
+      } else {
+        out += ' x '
+      }
+      i = seg.end
+      continue
+    }
+    if (rules.dollarQuoting && ch === '$') {
+      const tag = matchDollarQuoteTag(sql, i)
+      if (tag !== null) {
+        const closeIdx = sql.indexOf(tag, i + tag.length)
+        out += " '' "
+        i = closeIdx >= 0 ? closeIdx + tag.length : len
+        continue
+      }
+    }
+    out += ch
+    i++
+  }
+
+  return {
+    text: out,
+    hasUnclosedQuote: base.hasUnclosedQuote,
+    hasUnclosedComment: base.hasUnclosedComment,
+  }
+}
+
+/**
+ * Checks whether an Oracle EXPLAIN PLAN statement specifies a custom `INTO <table>` target.
+ */
+export function hasOracleExplainIntoTarget(sql: string): boolean {
+  const detail = stripForReadOnlyAnalysis(sql, 'oracle')
+  if (detail.hasUnclosedQuote || detail.hasUnclosedComment) return true
+  const clean = detail.text.replace(/^[\s(]+/, '').trim()
+  const firstMatch = /^EXPLAIN\b/i.exec(clean)
+  if (!firstMatch) return false
+  return parseExplainOptions(clean.slice(firstMatch[0].length), 'oracle').hasOracleIntoTarget
 }
 
 /**
@@ -669,6 +878,30 @@ function parseWithCteStatement(
   return { cteBodies, remainder: rest }
 }
 
+function findTopLevelSetOpIndex(text: string): number {
+  let depth = 0
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (ch === '(') {
+      depth++
+      continue
+    }
+    if (ch === ')') {
+      if (depth > 0) depth--
+      continue
+    }
+    if (depth === 0) {
+      const prev = i > 0 ? text[i - 1] : ' '
+      if (!/[A-Za-z0-9_$]/.test(prev)) {
+        if (/^(?:UNION|INTERSECT|EXCEPT|MINUS)\b/i.test(text.slice(i))) {
+          return i
+        }
+      }
+    }
+  }
+  return -1
+}
+
 function isCleanSingleStatementMutating(
   rawClean: string,
   failClosedOnUnknown = false,
@@ -700,6 +933,20 @@ function isCleanSingleStatementMutating(
       return !afterSetOp || isCleanSingleStatementMutating(afterSetOp, failClosedOnUnknown, dialect)
     }
     if (/^(?:ORDER\s+BY|LIMIT|OFFSET|FETCH)\b/i.test(after)) {
+      if (isSelectStatementMutating(after, dialect) || SQL_CTE_MUTATING_REGEX.test(after)) {
+        return true
+      }
+      const topSetOpIdx = findTopLevelSetOpIndex(after)
+      if (topSetOpIdx >= 0) {
+        const setOpTail = after.slice(topSetOpIdx)
+        const tailMatch =
+          /^(?:UNION(?:\s+(?:ALL|DISTINCT))?|INTERSECT(?:\s+(?:ALL|DISTINCT))?|EXCEPT(?:\s+(?:ALL|DISTINCT))?|MINUS)\b\s*/i.exec(
+            setOpTail
+          )
+        if (!tailMatch) return true
+        const afterTail = setOpTail.slice(tailMatch[0].length).trim()
+        return !afterTail || isCleanSingleStatementMutating(afterTail, failClosedOnUnknown, dialect)
+      }
       return false
     }
     return true
@@ -716,14 +963,19 @@ function isCleanSingleStatementMutating(
     return true
   }
   if (verb === 'SHOW' || verb === 'DESCRIBE' || verb === 'DESC') {
-    return /\bINTO\s+(?:OUTFILE|DUMPFILE)\b/i.test(clean)
+    return (
+      /\bINTO\s+(?:OUTFILE|DUMPFILE)\b/i.test(clean) ||
+      SQL_OUTSIDE_REACH_AND_STATEFUL_FN_RE.test(clean) ||
+      (dialect === 'clickhouse' && CLICKHOUSE_OUTSIDE_REACH_FN_RE.test(clean))
+    )
   }
   if (verb === 'VALUES' || verb === 'TABLE') {
     return (
       /\bINTO\s+(?:OUTFILE|DUMPFILE)\b/i.test(clean) ||
       /\bFOR\s+(?:NO\s+KEY\s+)?UPDATE\b/i.test(clean) ||
       /\bNEXT\s+VALUE\s+FOR\b/i.test(clean) ||
-      SQL_OUTSIDE_REACH_AND_STATEFUL_FN_RE.test(clean)
+      SQL_OUTSIDE_REACH_AND_STATEFUL_FN_RE.test(clean) ||
+      (dialect === 'clickhouse' && CLICKHOUSE_OUTSIDE_REACH_FN_RE.test(clean))
     )
   }
   if (verb === 'SELECT') {

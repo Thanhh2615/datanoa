@@ -89,8 +89,8 @@ export interface CollapsibleSelectAdapter {
   closeOnRefresh: boolean
   fallbackQuerySelected: boolean
   setActionAriaLabel: boolean
-  expandTitle: string
-  collapseTitle: string
+  expandTitle: string | (() => string)
+  collapseTitle: string | (() => string)
   beforeEnhance?: (selectEl: HTMLSelectElement | null, options?: CollapsibleSelectOptions) => void
   setLeadIconVisible: (el: HTMLSpanElement, visible: boolean) => void
   renderTriggerChevron: (span: HTMLSpanElement) => void

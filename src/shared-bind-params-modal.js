@@ -8,6 +8,7 @@ import {
   extractSqlParameters,
 } from './shared-sql-params.js'
 import { bindCtrlWheelHorizontalScroll } from './shared-wheel-scroll.js'
+import { t, tp } from './shared-i18n.js'
 
 export const BIND_PARAM_TYPE_OPTIONS = Object.freeze([
   'auto',
@@ -19,10 +20,31 @@ export const BIND_PARAM_TYPE_OPTIONS = Object.freeze([
   'raw',
 ])
 
+const BIND_PARAM_TYPE_LABEL_KEYS = Object.freeze({
+  auto: 'shared.bindParams.type.auto',
+  text: 'shared.bindParams.type.text',
+  number: 'shared.bindParams.type.number',
+  boolean: 'shared.bindParams.type.boolean',
+  null: 'shared.bindParams.type.null',
+  json: 'shared.bindParams.type.json',
+  raw: 'shared.bindParams.type.raw',
+})
+
 const STYLE_ELEMENT_ID = 'datanoa-bind-params-modal-styles'
-const VALUE_PLACEHOLDER = 'Value (e.g. 42, active)'
 const FOCUSABLE_SELECTOR =
   'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
+
+function formatBindParamError(err) {
+  if (
+    err &&
+    typeof err === 'object' &&
+    typeof err.code === 'string' &&
+    err.code.startsWith('shared.bindParams.')
+  ) {
+    return t(err.code, err.params)
+  }
+  return err instanceof Error ? err.message : t('shared.bindParams.invalidValue')
+}
 
 function ensureStylesInjected() {
   if (typeof document === 'undefined' || !document.head) return
@@ -96,6 +118,7 @@ function ensureStylesInjected() {
 }
 .datanoa-bind-params-modal .datanoa-bind-param-toggles {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   margin-left: 6px;
@@ -209,13 +232,19 @@ function validateAndNormalizeInputForBind(uiInput) {
   if (type === 'json') {
     const trimmed = value.trim()
     if (!trimmed) {
-      throw new Error('Invalid JSON parameter value: empty string')
+      const emptyErr = new Error(t('shared.bindParams.error.emptyJson'))
+      emptyErr.code = 'shared.bindParams.error.emptyJson'
+      throw emptyErr
     }
     try {
       JSON.parse(trimmed)
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'invalid JSON'
-      throw new Error(`Invalid JSON parameter value: ${msg}`)
+      const detail =
+        err instanceof Error ? err.message : t('shared.bindParams.error.invalidJsonDetailFallback')
+      const parseErr = new Error(t('shared.bindParams.error.invalidJson', { detail }))
+      parseErr.code = 'shared.bindParams.error.invalidJson'
+      parseErr.params = { detail }
+      throw parseErr
     }
     return { value: trimmed, type: 'text' }
   }
@@ -305,7 +334,9 @@ export function openSharedBindParamsModal(options) {
     const titleSpan = document.createElement('span')
     titleSpan.textContent =
       options?.title ||
-      (action === 'explain' ? 'Bind Parameters for EXPLAIN' : 'Bind SQL Parameters')
+      (action === 'explain'
+        ? t('shared.bindParams.titleExplain')
+        : t('shared.bindParams.titleRun'))
 
     const badgeGroup = document.createElement('div')
     badgeGroup.className = 'datanoa-ddl-actions'
@@ -316,7 +347,9 @@ export function openSharedBindParamsModal(options) {
 
     const countBadge = document.createElement('span')
     countBadge.className = 'datanoa-badge'
-    countBadge.textContent = `${params.length} ${params.length === 1 ? 'param' : 'params'}`
+    countBadge.textContent = tp('shared.bindParams.paramCount', params.length, {
+      count: params.length,
+    })
 
     badgeGroup.appendChild(dialectBadge)
     badgeGroup.appendChild(countBadge)
@@ -347,10 +380,15 @@ export function openSharedBindParamsModal(options) {
 
     const thead = document.createElement('thead')
     const thr = document.createElement('tr')
-    for (const h of ['Parameter', 'Type', 'Value', 'Count']) {
+    for (const col of [
+      { key: 'shared.bindParams.col.parameter', isCount: false },
+      { key: 'shared.bindParams.col.type', isCount: false },
+      { key: 'shared.bindParams.col.value', isCount: false },
+      { key: 'shared.bindParams.col.count', isCount: true },
+    ]) {
       const th = document.createElement('th')
-      th.textContent = h
-      if (h === 'Count') th.style.textAlign = 'center'
+      th.textContent = t(col.key)
+      if (col.isCount) th.style.textAlign = 'center'
       thr.appendChild(th)
     }
     thead.appendChild(thr)
@@ -386,13 +424,14 @@ export function openSharedBindParamsModal(options) {
       const tdType = document.createElement('td')
       const typeSelect = document.createElement('select')
       typeSelect.className = 'datanoa-filter-input'
-      typeSelect.style.width = '90px'
+      typeSelect.style.minWidth = '90px'
+      typeSelect.style.width = 'auto'
       typeSelect.style.padding = '3px 6px'
-      typeSelect.setAttribute('aria-label', `Parameter ${p.key} type`)
+      typeSelect.setAttribute('aria-label', t('shared.bindParams.typeAria', { key: p.key }))
       for (const optVal of BIND_PARAM_TYPE_OPTIONS) {
         const opt = document.createElement('option')
         opt.value = optVal
-        opt.textContent = optVal
+        opt.textContent = t(BIND_PARAM_TYPE_LABEL_KEYS[optVal])
         if (optVal === initial.type) {
           opt.selected = true
         }
@@ -409,10 +448,10 @@ export function openSharedBindParamsModal(options) {
       nullCheckbox.type = 'checkbox'
       nullCheckbox.className = 'datanoa-param-null-checkbox'
       nullCheckbox.checked = initialIsNull
-      nullCheckbox.setAttribute('aria-label', `Parameter ${p.key} is NULL`)
-      nullCheckbox.title = 'Bind NULL'
+      nullCheckbox.setAttribute('aria-label', t('shared.bindParams.isNullAria', { key: p.key }))
+      nullCheckbox.title = t('shared.bindParams.bindNullTitle')
       nullLabel.appendChild(nullCheckbox)
-      nullLabel.appendChild(document.createTextNode('NULL'))
+      nullLabel.appendChild(document.createTextNode('NULL')) // i18n-ignore: SQL NULL keyword
       togglesWrap.appendChild(nullLabel)
 
       const rawLabel = document.createElement('label')
@@ -421,10 +460,10 @@ export function openSharedBindParamsModal(options) {
       rawCheckbox.type = 'checkbox'
       rawCheckbox.className = 'datanoa-param-raw-checkbox'
       rawCheckbox.checked = initialKeepRaw
-      rawCheckbox.setAttribute('aria-label', `Keep ${p.key} raw`)
-      rawCheckbox.title = 'Keep placeholder raw (do not substitute)'
+      rawCheckbox.setAttribute('aria-label', t('shared.bindParams.keepRawAria', { key: p.key }))
+      rawCheckbox.title = t('shared.bindParams.keepRawTitle')
       rawLabel.appendChild(rawCheckbox)
-      rawLabel.appendChild(document.createTextNode('Keep raw'))
+      rawLabel.appendChild(document.createTextNode(t('shared.bindParams.keepRawLabel')))
       togglesWrap.appendChild(rawLabel)
 
       tdType.appendChild(togglesWrap)
@@ -436,12 +475,12 @@ export function openSharedBindParamsModal(options) {
       valInput.type = 'text'
       valInput.className = 'datanoa-filter-input'
       valInput.style.width = '100%'
-      valInput.setAttribute('aria-label', `Parameter ${p.key} value`)
+      valInput.setAttribute('aria-label', t('shared.bindParams.valueAria', { key: p.key }))
       valInput.placeholder = initialIsNull
-        ? '(null)'
+        ? t('shared.bindParams.nullPlaceholder')
         : initialKeepRaw
-          ? `(kept raw: ${p.raw || p.key})`
-          : VALUE_PLACEHOLDER
+          ? t('shared.bindParams.keptRawPlaceholder', { raw: p.raw || p.key })
+          : t('shared.bindParams.valuePlaceholder')
       valInput.value = initialIsNull ? '' : initial.value
       valInput.disabled = initialIsNull || initialKeepRaw
       tdVal.appendChild(valInput)
@@ -480,7 +519,7 @@ export function openSharedBindParamsModal(options) {
     previewLabel.style.fontWeight = '600'
     previewLabel.style.opacity = '0.75'
     previewLabel.style.marginBottom = '2px'
-    previewLabel.textContent = 'Bound SQL Preview'
+    previewLabel.textContent = t('shared.bindParams.previewLabel')
     body.appendChild(previewLabel)
 
     const previewPre = document.createElement('pre')
@@ -504,21 +543,24 @@ export function openSharedBindParamsModal(options) {
     rememberCheckbox.type = 'checkbox'
     rememberCheckbox.className = 'datanoa-param-remember-checkbox'
     rememberCheckbox.checked = options?.rememberInRam !== false
-    rememberCheckbox.setAttribute('aria-label', 'Remember parameter values in RAM for this session')
+    rememberCheckbox.setAttribute('aria-label', t('shared.bindParams.rememberAria'))
     rememberLabel.appendChild(rememberCheckbox)
-    rememberLabel.appendChild(document.createTextNode('Remember in RAM'))
+    rememberLabel.appendChild(document.createTextNode(t('shared.bindParams.rememberLabel')))
     actions.appendChild(rememberLabel)
 
     const cancelBtn = document.createElement('button')
     cancelBtn.type = 'button'
     cancelBtn.className = 'datanoa-btn'
-    cancelBtn.textContent = 'Cancel'
+    cancelBtn.textContent = t('common.cancel')
 
     const submitBtn = document.createElement('button')
     submitBtn.type = 'button'
     submitBtn.className = 'datanoa-btn datanoa-btn-primary'
     submitBtn.textContent =
-      options?.submitLabel || (action === 'explain' ? 'Explain Query' : 'Run Query')
+      options?.submitLabel ||
+      (action === 'explain'
+        ? t('shared.bindParams.explainAction')
+        : t('shared.bindParams.runAction'))
 
     actions.appendChild(cancelBtn)
     actions.appendChild(submitBtn)
@@ -534,7 +576,7 @@ export function openSharedBindParamsModal(options) {
         item.rawCheckbox.checked = false
         item.valInput.value = ''
         item.valInput.disabled = true
-        item.valInput.placeholder = '(null)'
+        item.valInput.placeholder = t('shared.bindParams.nullPlaceholder')
         return
       }
       item.nullCheckbox.checked = false
@@ -544,8 +586,8 @@ export function openSharedBindParamsModal(options) {
       item.valInput.disabled = item.rawCheckbox.checked
       item.valInput.value = item.lastNonSpecialValue
       item.valInput.placeholder = item.rawCheckbox.checked
-        ? `(kept raw: ${item.param.raw || item.param.key})`
-        : VALUE_PLACEHOLDER
+        ? t('shared.bindParams.keptRawPlaceholder', { raw: item.param.raw || item.param.key })
+        : t('shared.bindParams.valuePlaceholder')
     }
 
     const applyKeepRawState = (item, keepRaw) => {
@@ -557,7 +599,9 @@ export function openSharedBindParamsModal(options) {
         item.nullCheckbox.checked = false
         item.typeSelect.value = 'raw'
         item.valInput.disabled = true
-        item.valInput.placeholder = `(kept raw: ${item.param.raw || item.param.key})`
+        item.valInput.placeholder = t('shared.bindParams.keptRawPlaceholder', {
+          raw: item.param.raw || item.param.key,
+        })
         return
       }
       item.rawCheckbox.checked = false
@@ -565,7 +609,9 @@ export function openSharedBindParamsModal(options) {
         item.typeSelect.value = item.lastNonSpecialType || 'auto'
       }
       item.valInput.disabled = item.nullCheckbox.checked
-      item.valInput.placeholder = item.nullCheckbox.checked ? '(null)' : VALUE_PLACEHOLDER
+      item.valInput.placeholder = item.nullCheckbox.checked
+        ? t('shared.bindParams.nullPlaceholder')
+        : t('shared.bindParams.valuePlaceholder')
     }
 
     let lastBoundSql = ''
@@ -598,8 +644,11 @@ export function openSharedBindParamsModal(options) {
           item.valInput.style.borderColor = 'var(--danger)'
           errBox.textContent =
             err instanceof Error
-              ? `${item.param.key}: ${err.message}`
-              : `${item.param.key}: Invalid value`
+              ? t('shared.bindParams.paramError', {
+                  key: item.param.key,
+                  message: formatBindParamError(err),
+                })
+              : t('shared.bindParams.paramInvalidValue', { key: item.param.key })
           errBox.style.display = 'block'
         }
       }
@@ -611,8 +660,8 @@ export function openSharedBindParamsModal(options) {
         } catch (err) {
           isValid = false
           lastBoundSql = ''
-          previewPre.textContent = '-- Invalid parameter value'
-          errBox.textContent = err instanceof Error ? err.message : 'Invalid parameter value'
+          previewPre.textContent = t('shared.bindParams.invalidPreviewComment')
+          errBox.textContent = formatBindParamError(err)
           errBox.style.display = 'block'
         }
       }
@@ -731,7 +780,7 @@ export function openSharedBindParamsModal(options) {
     }
 
     modal.addEventListener('keydown', (e) => {
-      if (e.key !== 'Enter' || submitBtn.disabled) return
+      if (e.isComposing || e.key !== 'Enter' || submitBtn.disabled) return
       const tag = e.target?.tagName?.toLowerCase()
       if (tag !== 'input' && tag !== 'select') return
       e.preventDefault()

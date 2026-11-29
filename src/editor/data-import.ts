@@ -4,7 +4,8 @@
 import type { ColumnInfo, DatabaseDriverType } from '../protocol.js'
 import { buildInsertStatement } from '../drivers/common/update-builder.js'
 import { parseJsonPreservingBigInts } from '../shared-grid-paste.js'
-import { coerceCellInputValue } from './grid-formatters.js'
+import { t } from '../shared-i18n.js'
+import { assignSafeRecordProp, coerceCellInputValue } from './grid-formatters.js'
 
 export { parseJsonPreservingBigInts }
 
@@ -172,9 +173,7 @@ export function decodeImportBytes(
       }
     } catch {
       if (encoding === 'utf-8') {
-        throw new Error(
-          'File is not valid UTF-8. Select Windows-1252, ISO-8859-1, or Shift_JIS encoding instead.'
-        )
+        throw new Error(t('studio.dataImport.invalidUtf8'))
       }
       targetEncoding = 'windows-1252'
     }
@@ -413,7 +412,7 @@ export function parseDelimitedImportText(text: string, delimiter: ImportDelimite
     if (ch === delimiter) {
       currentRow.push(field)
       if (currentRow.length > MAX_IMPORT_COLUMNS) {
-        throw new Error(`Delimited import exceeds maximum supported column count (${MAX_IMPORT_COLUMNS}).`)
+        throw new Error(t('studio.dataImport.delimitedMaxCols', { max: MAX_IMPORT_COLUMNS }))
       }
       field = ''
       atFieldStart = true
@@ -501,7 +500,7 @@ function parseJsonValueToDataset(
   }
 
   if (!Array.isArray(parsed)) {
-    throw new Error('JSON import expects an array of objects, an array of arrays, or a single JSON object.')
+    throw new Error(t('studio.dataImport.jsonRootType'))
   }
 
   if (parsed.length === 0) {
@@ -540,10 +539,10 @@ function parseJsonValueToDataset(
     }
   }
   if (objectRecords.length === 0) {
-    throw new Error('JSON array does not contain object or array rows.')
+    throw new Error(t('studio.dataImport.jsonNoObjectRows'))
   }
   if (skippedNonObjects > 0) {
-    warnings.push(`Skipped ${skippedNonObjects} non-object item(s) in JSON array.`)
+    warnings.push(t('studio.dataImport.skippedJsonNonObject', { count: skippedNonObjects }))
   }
   const { headers, rows } = extractRowsFromRecords(objectRecords)
   return { headers, rows, warnings, hasNamedHeaders: true }
@@ -578,7 +577,7 @@ export function parseImportText(
       parsed = parseImportJsonPreservingNumbers(clean)
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err)
-      throw new Error(`Invalid JSON syntax: ${msg}`)
+      throw new Error(t('studio.dataImport.invalidJson', { message: msg }))
     }
     const { headers, rows, warnings, hasNamedHeaders } = parseJsonValueToDataset(
       parsed,
@@ -605,7 +604,7 @@ export function parseImportText(
         parsedItems.push(parseImportJsonPreservingNumbers(line))
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err)
-        throw new Error(`Invalid NDJSON at line ${idx + 1}: ${msg}`)
+        throw new Error(t('studio.dataImport.invalidNdjson', { line: idx + 1, message: msg }))
       }
     }
     const { headers, rows, warnings, hasNamedHeaders } = parseJsonValueToDataset(
@@ -659,7 +658,7 @@ export function parseImportText(
   }
 
   if (jaggedCount > 0) {
-    warnings.push(`${jaggedCount} row(s) had fewer or more columns than the header and were padded.`)
+    warnings.push(t('studio.dataImport.jaggedRowsWarning', { count: jaggedCount }))
   }
 
   return {
@@ -825,11 +824,11 @@ export function validateImportMapping(
     if (!entry.targetColumn) continue
     const targetInfo = colByName.get(entry.targetColumn)
     if (!targetInfo) {
-      errors.push(`Target column "${entry.targetColumn}" does not exist in table.`)
+      errors.push(t('studio.dataImport.missingTargetCol', { col: entry.targetColumn }))
       continue
     }
     if (targetInfo.isGenerated === true) {
-      errors.push(`Cannot import into generated column "${entry.targetColumn}".`)
+      errors.push(t('studio.dataImport.generatedColumn', { col: entry.targetColumn }))
       continue
     }
     const prevCount = mappedTargets.get(entry.targetColumn) ?? 0
@@ -838,27 +837,23 @@ export function validateImportMapping(
 
   for (const [targetName, count] of mappedTargets.entries()) {
     if (count > 1) {
-      errors.push(`Duplicate mapping: column "${targetName}" is mapped ${count} times.`)
+      errors.push(t('studio.dataImport.duplicateMapping', { col: targetName, count }))
     }
   }
 
   const mappedCount = mappedTargets.size
   if (mappedCount === 0) {
-    errors.push('Map at least one source column to a target table column.')
+    errors.push(t('studio.dataImport.mapAtLeastOne'))
   }
 
   for (const col of targetColumns) {
     const isMapped = mappedTargets.has(col.name)
     if (isMapped && col.isAutoIncrement) {
-      warnings.push(
-        `Auto-increment column "${col.name}" is mapped — set it to (Skip) if the database should assign IDs.`
-      )
+      warnings.push(t('studio.dataImport.autoIncWarning', { col: col.name }))
     }
     const hasDefault = col.defaultValue !== null && col.defaultValue !== undefined && col.defaultValue !== ''
     if (!isMapped && !col.nullable && !col.isAutoIncrement && !col.isGenerated && !hasDefault) {
-      warnings.push(
-        `Required NOT NULL column "${col.name}" has no default and is unmapped.`
-      )
+      warnings.push(t('studio.dataImport.requiredNotNullWarning', { col: col.name }))
     }
   }
 
@@ -995,7 +990,11 @@ export function buildMappedImportRecords(
     for (const entry of activeMappings) {
       const targetCol = colByName.get(entry.targetColumn)
       const rawVal = entry.sourceIndex < srcRow.length ? srcRow[entry.sourceIndex] : undefined
-      record[entry.targetColumn] = coerceImportCellValue(rawVal, targetCol, effectiveOptions)
+      assignSafeRecordProp(
+        record,
+        entry.targetColumn,
+        coerceImportCellValue(rawVal, targetCol, effectiveOptions)
+      )
     }
     rows.push(record)
   }
@@ -1016,7 +1015,7 @@ export function buildImportPreviewSql(
   }
 ): string {
   if (records.length === 0) {
-    return '-- No rows ready to import.'
+    return t('studio.dataImport.noRowsPreview')
   }
   const maxStatements = Math.max(1, Math.min(20, options.maxStatements ?? 3))
   const sample = records.slice(0, maxStatements)
@@ -1030,7 +1029,7 @@ export function buildImportPreviewSql(
       }).previewSql
   )
   if (records.length > sample.length) {
-    lines.push(`-- ... and ${records.length - sample.length} more row(s)`)
+    lines.push(t('studio.dataImport.previewMoreRows', { count: records.length - sample.length }))
   }
   return lines.join('\n')
 }
@@ -1083,7 +1082,11 @@ export function chunkRowsByJsonByteLimit<T>(
     const singleRowEnvelopeBytes = envelopeOverheadBytes + rowBytes
     if (singleRowEnvelopeBytes > hardEnvelopeLimit) {
       throw new Error(
-        `Row #${i + 1} serialized COPY JSON-RPC payload (${singleRowEnvelopeBytes} B) exceeds the 512 KiB (${hardEnvelopeLimit} B) limit.`
+        t('studio.dataImport.copyRowLimitError', {
+          rowNum: i + 1,
+          bytes: singleRowEnvelopeBytes,
+          limit: hardEnvelopeLimit,
+        })
       )
     }
 

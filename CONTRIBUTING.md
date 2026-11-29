@@ -43,7 +43,7 @@ cd datanoa
 # 2. Install dependencies
 npm install
 
-# 3. Bundle vendor drivers & parsers (iconv-lite, pg, mysql2, mongodb, mssql, oracledb, ssh2, CodeMirror 6, node-sql-parser) into vendor/ (< 1 MiB & CSP audit)
+# 3. Bundle vendor drivers & parsers into vendor/ and compile locales/*.json into src/locales/ via build/compile-locales.mjs (< 1 MiB & CSP audit)
 npm run build
 
 # 4. Run the full verification pipeline (build + size + typecheck + validate + check)
@@ -70,8 +70,10 @@ datanoa/
 │   └── icon.png                          # 256x256 plugin icon
 ├── build/
 │   ├── bundle-drivers.mjs                # esbuild bundler + pinned version/patch guards + < 1 MiB & CSP static auditor
-│   └── check-package-size.mjs            # Package payload & vendor size budget guard
+│   ├── check-package-size.mjs            # Package payload, vendor & locale size budget guard
+│   └── compile-locales.mjs               # 9-locale parity/CSP validator & ESM compiler (locales/ -> src/locales/)
 ├── images/                               # 960x600 cover & 1280x800/1600x1000 (16:10) screenshots
+├── locales/                              # Source UTF-8 JSON catalogs across 9 locales (excluded from release archives via .gitattributes)
 ├── vendor/
 │   ├── big-integer.js / big-integer.d.ts     # Shared ESM big-integer bundle (used by sql-parser bundles)
 │   ├── iconv-lite.js                         # Shared ESM iconv-lite bundle (used by mysql2 & mssql)
@@ -103,6 +105,8 @@ datanoa/
 │   ├── shared-constants.ts               # Shared version, timeout, chunk & storage constants
 │   ├── shared-db-icons.js                # Shared DB engine, folder & workspace SVG icons (Studio & Side Panel)
 │   ├── shared-db-icons.d.ts              # TypeScript declaration for shared-db-icons.js
+│   ├── shared-driver-capabilities.js     # Shared driver capability matrix (SSL, read-only, schema & dialect flags)
+│   ├── shared-driver-capabilities.d.ts   # TypeScript declaration for shared-driver-capabilities.js
 │   ├── shared-er-diagram.js              # Shared ER graph builder, FK cardinality inference & M:N junction collapse
 │   ├── shared-er-diagram.d.ts            # TypeScript declaration for shared-er-diagram.js
 │   ├── shared-er-exporters.js            # Shared Mermaid (.mmd), Graphviz (.gv), pure SVG & PNG ER exporters
@@ -119,6 +123,10 @@ datanoa/
 │   ├── shared-file-picker.d.ts           # TypeScript declaration for shared-file-picker.js
 │   ├── shared-grid-paste.js              # Shared delimited clipboard, lossless BIGINT JSON formatter, paste planner & error sanitizer
 │   ├── shared-grid-paste.d.ts            # TypeScript declaration for shared-grid-paste.js
+│   ├── shared-i18n.js                    # Shared isomorphic i18n runtime (t, tp, Intl formatters, CM6 phrases, auto cascade)
+│   ├── shared-i18n.d.ts                  # Auto-generated TypeScript I18nKey & I18nPluralBaseKey union declarations
+│   ├── shared-language-picker.js         # Shared accessible in-app Language Switcher menu (Auto + 9 autonyms)
+│   ├── shared-language-picker.d.ts       # TypeScript declaration for shared-language-picker.js
 │   ├── shared-row-height-index.js        # Shared 256-row chunked lazy prefix-sum index for wrapped multi-line grid cells
 │   ├── shared-row-height-index.d.ts      # TypeScript declaration for shared-row-height-index.js
 │   ├── shared-sql-core.js                # Shared SQL lexer, splitter, active statement isolation, target range remapping, formatter, DDL guard & validators
@@ -139,6 +147,7 @@ datanoa/
 │   │   ├── geist-font.js                 # Embedded WOFF2 data URI for Studio & Side Panel
 │   │   ├── geist-font.d.ts               # TypeScript declaration for geist-font.js
 │   │   └── logo.ts                       # Embedded 64x64 logo data URI
+│   ├── locales/                          # Compiled per-locale ESM bundles (<lang>.js + en.d.ts, < 1 MiB & CSP-clean)
 │   ├── drivers/
 │   │   ├── index.ts                      # Built-in driver registry
 │   │   ├── lazy-loader.ts                # On-demand dynamic importer for built-in drivers (fast cold-boot)
@@ -256,11 +265,17 @@ datanoa/
 └── vitest.config.ts                      # Local gitignored Vitest & v8 coverage configuration
 ```
 
+### Internationalization (i18n) Architecture
+
+- **Catalogs (`locales/<lang>/{common,shared,panel,studio}.json`):** Source UTF-8 catalogs across 9 locales (`en`, `vi`, `ja`, `zh`, `ko`, `es`, `fr`, `de`, `pt`), compiled by `build/compile-locales.mjs` into per-locale CSP-clean ESM bundles (`src/locales/<lang>.js`, loaded lazily except `en.js`).
+- **Runtime (`src/shared-i18n.{js,d.ts}`):** Provides `t()`, `tp()`, `formatNumber()`, `formatRelativeTime()`, `applyI18nToDom()`, `getCodeMirrorPhrases()`, and the `auto -> uiLanguage -> window.orca.locale -> navigator.language -> en` fallback cascade.
+- **UI Switcher (`src/shared-language-picker.{js,d.ts}`):** Shared accessible menu component (`Auto` + 9 native autonyms) wired into Fullscreen Studio (`.datanoa-lang-btn`) and Docked Side Panel (`#languageBtn`) plus both Command Palettes, persisting `uiLanguage` via `orca.settings`.
+
 ---
 
 ## Verification Pipeline & Test Suites
 
-Datanoa validates bundle limits/CSP rules (including a 25,000,000-byte total workspace payload budget and `< 1 MiB` per vendor file), strict TypeScript types, Orca manifest/frame loading, and Vitest test coverage via:
+Datanoa validates bundle limits/CSP rules (including a 25,000,000-byte total workspace payload budget and `< 1 MiB` per `vendor/` and `src/locales/` file), strict TypeScript types, Orca manifest/frame loading, and Vitest test coverage via:
 
 ```bash
 # Run full static & bundle verification (build + size + typecheck + validate + check)
@@ -290,7 +305,7 @@ npm run check
 Before opening a Pull Request, please ensure your changes satisfy all repository invariants:
 
 1. **Strict TypeScript Hygiene:** Zero `: any`, zero `as any`, and zero `!` non-null assertions across `src/` and `vendor/*.d.ts`.
-2. **CSP & Bundle Limits:** No `eval(`, no `new Function(`, no obfuscated/escaped non-ASCII runs in worker bundles, zero `<foreignObject>` in SVG output, zero `.ts` imports or `node:` built-ins in `src/shared-*.js` and `src/panel/*.js`, and every file under `vendor/` must remain strictly `< 1 MiB`.
+2. **CSP & Bundle Limits:** No `eval(`, no `new Function(`, no obfuscated/escaped non-ASCII runs in worker or compiled `src/locales/` bundles, zero `<foreignObject>` in SVG output, zero `.ts` imports or `node:` built-ins in `src/shared-*.js` and `src/panel/*.js`, and every file under `vendor/` and `src/locales/` must remain strictly `< 1 MiB`.
 3. **Dark & Light Theme Parity:** Always use `--orca-*` CSS custom properties with clean dark fallbacks (`#000000`) and verify dark mode, `html.light`, and `body.light`. Never override `:root` `--orca-*` host tokens.
 4. **Secret Redaction:** Never log or persist database passwords, bearer tokens, per-hop SSH secrets, or unmasked connection URIs outside `orca.secrets`.
 5. **Verification Gate:** Run `npm run verify` and `npm test` and confirm `0` errors across build, size (`<= 25 MB`), typecheck, `orca plugin validate`, `orca plugin check`, and all test suites.

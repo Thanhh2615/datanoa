@@ -149,7 +149,7 @@ export function resolveDriverEndpoint(
       : undefined
   const rawOverride = typeof overrideServername === 'string' ? overrideServername.trim() : ''
   const rawProfileSni = typeof profile.tlsServername === 'string' ? profile.tlsServername.trim() : ''
-  const tlsServername = rawOverride || rawProfileSni || undefined
+  const tlsServername = rawProfileSni || rawOverride || undefined
   return {
     host,
     ...(port !== undefined ? { port } : {}),
@@ -178,9 +178,19 @@ export async function resolveEffectiveTlsOptions(
   const hasCustomCerts = Boolean(caPath || certPath || keyPath)
   const hasExplicitRejectUnauthorized =
     profile.sslRejectUnauthorized !== undefined && profile.ssl !== false
+  const rawProfileSni =
+    typeof profile.tlsServername === 'string' ? profile.tlsServername.trim() : ''
+  const hasExplicitProfileSni = profile.ssl !== false && rawProfileSni.length > 0
   const endpointSni = resolveDriverEndpoint(profile, originalServername).tlsServername ?? ''
 
-  if (!hasCustomCerts && !explicitMode && !hasExplicitRejectUnauthorized && !endpointSni) return undefined
+  if (
+    !hasCustomCerts &&
+    !explicitMode &&
+    !hasExplicitRejectUnauthorized &&
+    !hasExplicitProfileSni
+  ) {
+    return undefined
+  }
 
   if (profile.sslMode === 'require' && caPath && profile.sslRejectUnauthorized !== true) {
     const err = new Error(

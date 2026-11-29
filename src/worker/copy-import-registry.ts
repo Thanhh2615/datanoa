@@ -67,7 +67,7 @@ export class CopyImportRegistry {
     entry.idleTimer = setTimeout(() => {
       entry.idleTimer = null
       if (entry.closed) return
-      void this.abort(entry.importId, 'COPY stream idle timeout exceeded (>30s)').catch(() => {})
+      void this.abortInternal(entry, 'COPY stream idle timeout exceeded (>30s)').catch(() => {})
     }, this.idleTimeoutMs)
     if (typeof entry.idleTimer.unref === 'function') {
       entry.idleTimer.unref()
@@ -117,7 +117,7 @@ export class CopyImportRegistry {
     if (!entry || entry.closed) {
       throw createHostError('invalid_params', `COPY import session '${importId}' not found or closed`)
     }
-    if (entry.panelId && panelId && entry.panelId !== panelId) {
+    if (entry.panelId && entry.panelId !== panelId) {
       throw createHostError(
         'forbidden',
         'Cannot access a COPY import stream opened by another editor panel.'
@@ -199,31 +199,34 @@ export class CopyImportRegistry {
     })
   }
 
-  async abort(importId: string, reason?: string, panelId?: string): Promise<boolean> {
-    const entry = this.importsById.get(importId)
-    if (!entry) return false
-    if (entry.panelId && panelId && entry.panelId !== panelId) {
-      throw createHostError(
-        'forbidden',
-        'Cannot abort a COPY import stream opened by another editor panel.'
-      )
-    }
+  private async abortInternal(entry: CopyImportEntry, reason?: string): Promise<boolean> {
     this.cleanupEntry(entry)
     await entry.handle.abort(reason).catch(() => {})
     return true
   }
 
+  async abort(importId: string, reason?: string, panelId?: string): Promise<boolean> {
+    const entry = this.importsById.get(importId)
+    if (!entry) return false
+    if (entry.panelId && entry.panelId !== panelId) {
+      throw createHostError(
+        'forbidden',
+        'Cannot abort a COPY import stream opened by another editor panel.'
+      )
+    }
+    return await this.abortInternal(entry, reason)
+  }
+
   async abortByConnection(connectionId: string, reason = 'Session closed'): Promise<void> {
     const importId = this.activeImportByConn.get(connectionId)
     if (!importId) return
-    await this.abort(importId, reason)
+    const entry = this.importsById.get(importId)
+    if (!entry) return
+    await this.abortInternal(entry, reason)
   }
 
   async dispose(): Promise<void> {
     const entries = Array.from(this.importsById.values())
-    for (const entry of entries) {
-      this.cleanupEntry(entry)
-    }
-    await Promise.all(entries.map((entry) => entry.handle.abort('Worker deactivated').catch(() => {})))
+    await Promise.all(entries.map((entry) => this.abortInternal(entry, 'Worker deactivated')))
   }
 }

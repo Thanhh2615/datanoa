@@ -2479,16 +2479,29 @@ export class MongoSession implements IDatabaseSession {
     }
 
     return await this.runScrubbed('Failed to fetch MongoDB page', 'QUERY_ERROR', async () => {
-      const coll = this.client.db(targetDb).collection(params.table)
-      const sessionOpts = params.bypassTransaction
-        ? undefined
-        : await this.ensureTxSessionOptionsIfManual()
-      const totalRows = await coll.countDocuments(filter, sessionOpts)
-      let cursor = coll.find(filter, sessionOpts)
-      if (Object.keys(sort).length > 0) {
-        cursor = cursor.sort(sort)
+      const runFetch = async (
+        sessionOpts?: Record<string, unknown>
+      ): Promise<{ totalRows: number; rawDocs: Record<string, unknown>[] }> => {
+        const coll = this.client.db(targetDb).collection(params.table)
+        const totalRows = await coll.countDocuments(filter, sessionOpts)
+        let cursor = coll.find(filter, sessionOpts)
+        if (Object.keys(sort).length > 0) {
+          cursor = cursor.sort(sort)
+        }
+        const rawDocs = await cursor.skip(skip).limit(pageSize).toArray()
+        return { totalRows, rawDocs }
       }
-      const rawDocs = await cursor.skip(skip).limit(pageSize).toArray()
+      const useTxLock =
+        !params.bypassTransaction && (!this.autoCommit || this.activeTxSession !== null)
+      const { totalRows, rawDocs } = useTxLock
+        ? await this.runExclusiveTxOp(async () => {
+            if (!this.autoCommit && this.activeTxSession === null) {
+              await this.beginTransactionLocked()
+            }
+            const sessionOpts = this.activeTxSession ? { session: this.activeTxSession } : undefined
+            return await runFetch(sessionOpts)
+          })
+        : await runFetch(undefined)
       const serializedRows = rawDocs.map((doc) => serializeMongoDocument(doc))
 
       // Merge any keys present in this page that were missing from initial schema sample
@@ -4457,6 +4470,27 @@ function unwrapMongoOptions(
   return resolved
 }
 
+const VALID_MONGO_STRING_INDEX_SPECS: ReadonlySet<string> = new Set([
+  'text',
+  '2dsphere',
+  '2d',
+  'hashed',
+])
+
+function toMongoIndexSpec(
+  indexSpec: Record<string, unknown>
+): Record<string, 1 | -1 | 'text' | '2dsphere' | '2d' | 'hashed'> {
+  const out: Record<string, 1 | -1 | 'text' | '2dsphere' | '2d' | 'hashed'> = {}
+  for (const [k, v] of Object.entries(indexSpec)) {
+    if (typeof v === 'string' && VALID_MONGO_STRING_INDEX_SPECS.has(v)) {
+      out[k] = v as 'text' | '2dsphere' | '2d' | 'hashed'
+    } else {
+      out[k] = Number(v) < 0 ? -1 : 1
+    }
+  }
+  return out
+}
+
 function toMongoSortDirections(sort: Record<string, unknown>): Record<string, 1 | -1> {
   const out: Record<string, 1 | -1> = {}
   for (const [k, v] of Object.entries(sort)) {
@@ -4529,7 +4563,7 @@ function wrapMongoCollection(coll: Collection<Document>): MongoCollectionLike {
     findOneAndDelete: (filter, options) =>
       coll.findOneAndDelete(filter, unwrapMongoOptions(options) ?? {}),
     createIndex: (indexSpec, options) =>
-      coll.createIndex(toMongoSortDirections(indexSpec), unwrapMongoOptions(options)),
+      coll.createIndex(toMongoIndexSpec(indexSpec), unwrapMongoOptions(options)),
     dropIndex: (indexName, options) => coll.dropIndex(indexName, unwrapMongoOptions(options)),
     dropIndexes: (options) => coll.dropIndexes(unwrapMongoOptions(options)),
     drop: (options) => coll.drop(unwrapMongoOptions(options)),

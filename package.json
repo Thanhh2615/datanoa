@@ -28,7 +28,8 @@
     "node": ">=22"
   },
   "scripts": {
-    "build": "node build/bundle-drivers.mjs",
+    "build:locales": "node build/compile-locales.mjs",
+    "build": "node build/bundle-drivers.mjs && node build/compile-locales.mjs",
     "size": "node build/check-package-size.mjs",
     "types": "orca plugin types .",
     "typecheck": "npm run types && tsc --noEmit",

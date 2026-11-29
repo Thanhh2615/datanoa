@@ -2,6 +2,8 @@
 // Shared in-app file and folder picker modal used by both Fullscreen Studio and Docked Side Panel.
 // Zero OS shell calls: lists directories through the worker's pure node:fs `fs.listDir` handler.
 
+import { t, tp } from './shared-i18n.js'
+
 const SVG_NS = 'http://www.w3.org/2000/svg'
 const FOLDER_PATHS = [
   'M2 4.5A1.5 1.5 0 0 1 3.5 3h2.8l1.2 1.5h5A1.5 1.5 0 0 1 14 6v5.5A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5z',
@@ -70,7 +72,7 @@ function buildPickerShell(title, mode, cls) {
   const closeBtn = document.createElement('button')
   closeBtn.type = 'button'
   closeBtn.className = cls.btnSm
-  closeBtn.textContent = 'Close'
+  closeBtn.textContent = t('common.close')
   head.append(titleEl, closeBtn)
 
   const rootsBar = document.createElement('div')
@@ -81,24 +83,30 @@ function buildPickerShell(title, mode, cls) {
   const upBtn = document.createElement('button')
   upBtn.type = 'button'
   upBtn.className = cls.upBtn
-  upBtn.title = 'Parent folder'
-  upBtn.append(createLineSvg(UP_PATHS), Object.assign(document.createElement('span'), { textContent: 'Up' }))
+  upBtn.title = t('shared.filePicker.upTitle')
+  upBtn.append(
+    createLineSvg(UP_PATHS),
+    Object.assign(document.createElement('span'), { textContent: t('shared.filePicker.upLabel') })
+  )
   const pathInput = document.createElement('input')
   pathInput.type = 'text'
   pathInput.className = cls.pathInput
-  pathInput.placeholder = 'Enter folder path'
-  pathInput.setAttribute('aria-label', 'Current folder path')
+  pathInput.placeholder = t('shared.filePicker.pathPlaceholder')
+  pathInput.setAttribute('aria-label', t('shared.filePicker.pathAria'))
   const goBtn = document.createElement('button')
   goBtn.type = 'button'
   goBtn.className = cls.btnSm
-  goBtn.textContent = 'Go'
+  goBtn.textContent = t('shared.filePicker.go')
   navRow.append(upBtn, pathInput, goBtn)
 
   const filterInput = document.createElement('input')
   filterInput.type = 'text'
   filterInput.className = cls.filterInput
-  filterInput.placeholder = mode === 'folder' ? 'Filter folders' : 'Filter files and folders'
-  filterInput.setAttribute('aria-label', 'Filter entries')
+  filterInput.placeholder =
+    mode === 'folder'
+      ? t('shared.filePicker.filterFoldersPlaceholder')
+      : t('shared.filePicker.filterAllPlaceholder')
+  filterInput.setAttribute('aria-label', t('shared.filePicker.filterAria'))
 
   const listEl = document.createElement('div')
   listEl.className = cls.list
@@ -116,11 +124,12 @@ function buildPickerShell(title, mode, cls) {
   const cancelBtn = document.createElement('button')
   cancelBtn.type = 'button'
   cancelBtn.className = cls.btnSm
-  cancelBtn.textContent = 'Cancel'
+  cancelBtn.textContent = t('common.cancel')
   const confirmBtn = document.createElement('button')
   confirmBtn.type = 'button'
   confirmBtn.className = cls.btnPrimarySm
-  confirmBtn.textContent = mode === 'folder' ? 'Select folder' : 'Select file'
+  confirmBtn.textContent =
+    mode === 'folder' ? t('shared.filePicker.selectFolder') : t('shared.filePicker.selectFile')
   actionsEl.append(cancelBtn, confirmBtn)
   foot.append(previewEl, actionsEl)
 
@@ -153,7 +162,9 @@ function buildPickerShell(title, mode, cls) {
 
 export function openSharedFilePickerModal(config) {
   const mode = config.mode === 'folder' ? 'folder' : 'file'
-  const title = config.title || (mode === 'folder' ? 'Select folder' : 'Select file')
+  const title =
+    config.title ||
+    (mode === 'folder' ? t('shared.filePicker.selectFolder') : t('shared.filePicker.selectFile'))
   const extensions = Array.isArray(config.extensions) ? config.extensions : undefined
   const maxRoots = typeof config.maxRoots === 'number' ? config.maxRoots : 10
   const cls = config.classes
@@ -192,7 +203,12 @@ export function openSharedFilePickerModal(config) {
     const syncConfirm = () => {
       const chosen = resolveChoice()
       dom.previewEl.textContent =
-        chosen || (isLoadingDir ? 'Loading...' : mode === 'file' ? 'Select a file to continue' : '')
+        chosen ||
+        (isLoadingDir
+          ? t('common.loading')
+          : mode === 'file'
+            ? t('shared.filePicker.selectFileToContinue')
+            : '')
       dom.previewEl.title = chosen || ''
       dom.confirmBtn.disabled = isLoadingDir || !chosen
     }
@@ -216,16 +232,16 @@ export function openSharedFilePickerModal(config) {
       if (selectedEntry && !visibleEntries.some((e) => e.path === selectedEntry.path)) {
         selectedEntry = null
       }
-      dom.listEl.innerHTML = ''
+      dom.listEl.textContent = ''
       rowEls = []
       if (visibleEntries.length === 0) {
         const empty = document.createElement('div')
         empty.className = cls.empty
         empty.textContent = q
-          ? 'No matching entries'
+          ? t('shared.filePicker.noMatchingEntries')
           : mode === 'folder'
-            ? 'No subfolders in this directory'
-            : 'No matching files in this directory'
+            ? t('shared.filePicker.noSubfolders')
+            : t('shared.filePicker.noMatchingFiles')
         dom.listEl.appendChild(empty)
         syncConfirm()
         return
@@ -251,7 +267,8 @@ export function openSharedFilePickerModal(config) {
 
         const metaEl = document.createElement('span')
         metaEl.className = cls.meta
-        metaEl.textContent = entry.kind === 'dir' ? 'Folder' : formatPickerBytes(entry.size)
+        metaEl.textContent =
+          entry.kind === 'dir' ? t('shared.filePicker.folderMeta') : formatPickerBytes(entry.size)
 
         row.append(iconBox, nameEl, metaEl)
         row.addEventListener('click', () => {
@@ -270,7 +287,7 @@ export function openSharedFilePickerModal(config) {
     }
 
     const renderRoots = (roots) => {
-      dom.rootsBar.innerHTML = ''
+      dom.rootsBar.textContent = ''
       const curKey = normalizeRootKey(currentDir)
       for (const rootPath of (roots || []).slice(0, maxRoots)) {
         const btn = document.createElement('button')
@@ -286,7 +303,7 @@ export function openSharedFilePickerModal(config) {
     const loadDir = async (dir, strictDir = false) => {
       const seq = ++loadSeq
       isLoadingDir = true
-      dom.statusEl.textContent = 'Loading...'
+      dom.statusEl.textContent = t('common.loading')
       dom.statusEl.className = cls.status
       selectedEntry = null
       syncConfirm()
@@ -304,7 +321,7 @@ export function openSharedFilePickerModal(config) {
           if (Array.isArray(res?.roots) && dom.rootsBar.childElementCount === 0) {
             renderRoots(res.roots)
           }
-          dom.statusEl.textContent = res?.error || 'Cannot open directory'
+          dom.statusEl.textContent = res?.error || t('shared.filePicker.cannotOpenDir')
           dom.statusEl.className = `${cls.status} is-error`
           syncConfirm()
           return
@@ -318,8 +335,8 @@ export function openSharedFilePickerModal(config) {
         dom.filterInput.value = ''
         renderEntries()
         const countLabel = res.truncated
-          ? `${allEntries.length}+ items (showing first ${allEntries.length})`
-          : `${allEntries.length} item${allEntries.length === 1 ? '' : 's'}`
+          ? t('shared.filePicker.itemCountTruncated', { count: allEntries.length })
+          : tp('shared.filePicker.itemCount', allEntries.length, { count: allEntries.length })
         dom.statusEl.textContent = countLabel
       } catch (err) {
         if (closed || seq !== loadSeq) return

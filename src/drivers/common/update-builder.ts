@@ -440,7 +440,12 @@ export function projectDeleteRowsToPrimaryKeys(
       const pkObj: Record<string, unknown> = {}
       for (const pk of primaryKey) {
         if (Object.prototype.hasOwnProperty.call(row, pk)) {
-          pkObj[pk] = row[pk]
+          Object.defineProperty(pkObj, pk, {
+            value: row[pk],
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          })
         }
       }
       if (Object.keys(pkObj).length === primaryKey.length) {
@@ -454,7 +459,12 @@ export function projectDeleteRowsToPrimaryKeys(
         (v === null || typeof v !== 'object') &&
         !(typeof v === 'string' && BLOB_PLACEHOLDER_REGEX.test(v.trim()))
       ) {
-        fallbackObj[k] = v
+        Object.defineProperty(fallbackObj, k, {
+          value: v,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        })
       }
     }
     return fallbackObj

@@ -186,7 +186,17 @@ export type WorkerRequest =
 workerPort.on('message', (msg: WorkerRequest) => {
   try {
     if (msg.type === 'init') {
-      const location = msg.filePath && msg.filePath !== ':memory:' ? msg.filePath : ':memory:'
+      const rawPath = typeof msg.filePath === 'string' ? msg.filePath : ''
+      if (
+        rawPath &&
+        rawPath !== ':memory:' &&
+        (/[\u0000-\u001f\u007f]/.test(rawPath) || /^[/\\]{2}/.test(rawPath.trim()))
+      ) {
+        throw new Error(
+          'SQLite file path must not contain control characters or target remote UNC/SMB or device paths.'
+        )
+      }
+      const location = rawPath && rawPath !== ':memory:' ? rawPath : ':memory:'
       foreignKeysEnabled = msg.enableForeignKeyConstraints ?? true
       db = new DatabaseSync(location, {
         readOnly: !!msg.readOnly,

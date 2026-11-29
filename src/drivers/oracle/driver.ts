@@ -57,6 +57,7 @@ import {
   introspectOracleTableDetails,
   TableDetailsCache,
 } from '../common/schema'
+import { hasOracleExplainIntoTarget } from '../common/sql-lexer'
 import {
   compactSql,
   containsDdlStatement,
@@ -262,6 +263,9 @@ function isOracleLobLike(val: unknown): val is OracleLobLike {
 async function serializeOracleCell(value: unknown): Promise<unknown> {
   if (value === null || value === undefined) return null
   if (typeof value === 'bigint') return value.toString()
+  if (typeof value === 'string') {
+    return value.length > 1024 * 1024 ? value.slice(0, 1024 * 1024) : value
+  }
   if (value instanceof Date) return value.toISOString()
   if (Buffer.isBuffer(value)) {
     const bounded = value.byteLength > 1024 * 1024 ? value.subarray(0, 1024 * 1024) : value
@@ -814,6 +818,23 @@ export async function buildOracleConnectionConfig(
     }
   }
 
+  const oracleTnsIdentRe = /^[A-Za-z0-9_.$#-]{1,128}$/
+  const oracleTnsHostForbiddenRe = /[\s()=/\\\u0000-\u001f\u007f]/
+  if (urlSid && !oracleTnsIdentRe.test(urlSid)) {
+    throw new DatabaseDriverError(
+      'Invalid Oracle SID: contains disallowed TNS descriptor or control characters.',
+      'invalid_params',
+      'oracle'
+    )
+  }
+  if (urlService && !oracleTnsIdentRe.test(urlService)) {
+    throw new DatabaseDriverError(
+      'Invalid Oracle service name: contains disallowed TNS descriptor or control characters.',
+      'invalid_params',
+      'oracle'
+    )
+  }
+
   let urlSslServerCertDn: string | undefined
   if (rawUrlCertDn) {
     if (!isValidOracleServerCertDn(rawUrlCertDn)) {
@@ -849,11 +870,25 @@ export async function buildOracleConnectionConfig(
     connectString = wantsTls && !host.startsWith('tcps://') ? `tcps://${host}` : host
   } else {
     const resolvedHost = host || 'localhost'
+    if (oracleTnsHostForbiddenRe.test(resolvedHost)) {
+      throw new DatabaseDriverError(
+        'Invalid Oracle host: contains disallowed TNS descriptor or control characters.',
+        'invalid_params',
+        'oracle'
+      )
+    }
     const resolvedPort = port || (wantsTls ? 2484 : 1521)
     if (urlSid) {
       connectString = `(DESCRIPTION=(ADDRESS=(PROTOCOL=${wantsTls ? 'TCPS' : 'TCP'})(HOST=${resolvedHost})(PORT=${resolvedPort}))(CONNECT_DATA=(SID=${urlSid})))`
     } else {
       const resolvedService = urlService || profileDb || 'FREEPDB1'
+      if (!oracleTnsIdentRe.test(resolvedService)) {
+        throw new DatabaseDriverError(
+          'Invalid Oracle service name: contains disallowed TNS descriptor or control characters.',
+          'invalid_params',
+          'oracle'
+        )
+      }
       usedDatabaseAsService =
         !urlService &&
         Boolean(profileDb) &&
@@ -943,6 +978,7 @@ export class OracleSession implements IDatabaseSession {
   private readonly conn: OracleConnectionLike
   readonly profile: ConnectionProfile
   private readonly defaultSchema: string
+  private readonly currentSchema?: string
   private readonly connectAttrs?: ConnectionAttributes
   private readonly tableDetailsCache = new TableDetailsCache()
   private readonly activeQueries = new Map<string, ActiveOracleQuery>()
@@ -959,11 +995,12 @@ export class OracleSession implements IDatabaseSession {
   constructor(
     conn: OracleConnectionLike,
     profile: ConnectionProfile,
-    options?: { defaultSchema?: string; connectAttrs?: ConnectionAttributes }
+    options?: { defaultSchema?: string; currentSchema?: string; connectAttrs?: ConnectionAttributes }
   ) {
     this.conn = conn
     this.profile = profile
     this.connectAttrs = options?.connectAttrs
+    this.currentSchema = options?.currentSchema
     this.defaultSchema = normalizeOracleSchemaIdentifier(
       options?.defaultSchema || profile.user,
       'SYSTEM'
@@ -1373,7 +1410,10 @@ export class OracleSession implements IDatabaseSession {
 
     const parsedHeader = parseOracleExplainPlanHeader(singleSql)
     const guardSql = parsedHeader.isExplainPlan ? singleSql : `EXPLAIN PLAN FOR ${singleSql}`
-    if (this.profile.readOnly && isMutatingStatement(guardSql, 'oracle')) {
+    if (
+      this.profile.readOnly &&
+      (hasOracleExplainIntoTarget(guardSql) || isExplainTargetMutating(guardSql, 'oracle'))
+    ) {
       this.assertWritable()
     }
 
@@ -1644,28 +1684,41 @@ export class OracleSession implements IDatabaseSession {
     }
 
     if (params.bypassTransaction && this.txActive && this.connectAttrs) {
-      const bypassConn = (await oracledb.getConnection(
-        this.connectAttrs
-      )) as unknown as OracleConnectionLike
-      try {
-        const bypassExec = async (
-          sql: string,
-          bindParams?: unknown[]
-        ): Promise<Record<string, unknown>[]> => {
-          const res = await bypassConn.execute(
-            stripTrailingSemicolon(sql),
-            toOracleBindObject(bindParams),
-            { outFormat: getOracleOutFormatObject(), autoCommit: true }
-          )
-          const rows = Array.isArray(res.rows) ? (res.rows as Record<string, unknown>[]) : []
-          const serialized: Record<string, unknown>[] = []
-          for (const r of rows) serialized.push(await serializeOracleRowRecord(r))
-          return serialized
+      return await this.runScrubbed(async () => {
+        const attrs = this.connectAttrs
+        if (!attrs) {
+          throw new DatabaseDriverError('Missing Oracle connection attributes', 'ORACLE_ERROR', 'oracle')
         }
-        return await runWithExecutor(bypassExec)
-      } finally {
-        await bypassConn.close().catch(() => {})
-      }
+        const bypassConn = (await oracledb.getConnection(
+          attrs
+        )) as unknown as OracleConnectionLike
+        try {
+          if (this.currentSchema) {
+            await bypassConn.execute(
+              `ALTER SESSION SET CURRENT_SCHEMA = ${sanitizeCurrentSchemaIdentifier(this.currentSchema)}`,
+              {},
+              { autoCommit: true }
+            )
+          }
+          const bypassExec = async (
+            sql: string,
+            bindParams?: unknown[]
+          ): Promise<Record<string, unknown>[]> => {
+            const res = await bypassConn.execute(
+              stripTrailingSemicolon(sql),
+              toOracleBindObject(bindParams),
+              { outFormat: getOracleOutFormatObject(), autoCommit: true }
+            )
+            const rows = Array.isArray(res.rows) ? (res.rows as Record<string, unknown>[]) : []
+            const serialized: Record<string, unknown>[] = []
+            for (const r of rows) serialized.push(await serializeOracleRowRecord(r))
+            return serialized
+          }
+          return await runWithExecutor(bypassExec)
+        } finally {
+          await bypassConn.close().catch(() => {})
+        }
+      })
     }
 
     return this.runExclusiveOp(async () => {
@@ -2252,6 +2305,7 @@ export class OracleDriver implements IDatabaseDriver {
 
       return new OracleSession(conn as unknown as OracleConnectionLike, profile, {
         defaultSchema: built.defaultSchema,
+        currentSchema: built.currentSchema,
         connectAttrs: built.attrs,
       })
     } catch (err: unknown) {

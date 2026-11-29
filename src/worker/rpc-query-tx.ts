@@ -40,6 +40,7 @@ import {
 } from '../drivers/common/mssql-sql'
 import { isOracleImplicitCommitStatement, splitOracleStatements } from '../drivers/common/oracle-sql'
 import {
+  hasOracleExplainIntoTarget,
   isMysqlAutoCommitOffStatement,
   isMysqlImplicitCommitStatement,
   SQL_STANDALONE_ROLLBACK_RE,
@@ -603,7 +604,83 @@ const BUILTIN_DRIVER_SET: ReadonlySet<string> = new Set([
 const BYOD_READONLY_SQL_START_RE = /^(?:SELECT|WITH|SHOW|DESCRIBE|DESC|EXPLAIN|VALUES|PRAGMA)\b/i
 const BYOD_MUTATING_KEYWORD_RE =
   /\b(?:INSERT|UPDATE|DELETE|MERGE|DROP|ALTER|CREATE|TRUNCATE|REPLACE|UPSERT|COPY|ATTACH|DETACH|PUT|GET|BATCH|CALL|EXEC|EXECUTE|GRANT|REVOKE|VACUUM|REINDEX|LOAD|SET|REMOVE|LOAD\s+CSV|FOREACH|DBMS_|UTL_)\b/i
-const BYOD_CYPHER_MUTATING_RE = /\b(?:CREATE|MERGE|DELETE|DETACH|SET|REMOVE|DROP|LOAD\s+CSV|FOREACH)\b/i
+const BYOD_CYPHER_MUTATING_RE =
+  /\b(?:CREATE|MERGE|DELETE|DETACH|SET|REMOVE|DROP|ALTER|GRANT|REVOKE|DENY|TERMINATE|LOAD\s+CSV|FOREACH)\b/i
+const ES_READONLY_TOP_LEVEL_KEYS: ReadonlySet<string> = new Set([
+  'index',
+  'from',
+  'size',
+  'query',
+  'sort',
+  '_source',
+  'aggs',
+  'aggregations',
+  'fields',
+  'method',
+])
+
+function stripCypherCommentsAndLiterals(cypher: string): { text: string; hasUnclosed: boolean } {
+  let out = ''
+  let i = 0
+  const len = cypher.length
+  while (i < len) {
+    const ch = cypher[i]
+    if (ch === '/' && i + 1 < len && cypher[i + 1] === '/') {
+      out += ' '
+      i += 2
+      while (i < len && cypher[i] !== '\n' && cypher[i] !== '\r') i++
+      continue
+    }
+    if (ch === '/' && i + 1 < len && cypher[i + 1] === '*') {
+      const endIdx = cypher.indexOf('*/', i + 2)
+      if (endIdx < 0) return { text: out, hasUnclosed: true }
+      out += ' '
+      i = endIdx + 2
+      continue
+    }
+    if (ch === "'" || ch === '"') {
+      i++
+      let closed = false
+      while (i < len) {
+        if (cypher[i] === '\\' && i + 1 < len) {
+          i += 2
+          continue
+        }
+        if (cypher[i] === ch) {
+          i++
+          closed = true
+          break
+        }
+        i++
+      }
+      if (!closed) return { text: out, hasUnclosed: true }
+      out += " '' "
+      continue
+    }
+    if (ch === '`') {
+      i++
+      let closed = false
+      while (i < len) {
+        if (cypher[i] === '`') {
+          if (i + 1 < len && cypher[i + 1] === '`') {
+            i += 2
+            continue
+          }
+          i++
+          closed = true
+          break
+        }
+        i++
+      }
+      if (!closed) return { text: out, hasUnclosed: true }
+      out += ' x '
+      continue
+    }
+    out += ch
+    i++
+  }
+  return { text: out, hasUnclosed: false }
+}
 
 /**
  * Fail-closed read-only gate executed in the worker BEFORE dispatching any query to a
@@ -614,8 +691,23 @@ export function isByodStatementReadOnlyBlocked(statement: string, driver: string
   if (!trimmed) return true
   const normalizedDriver = driver.trim().toLowerCase()
   if (normalizedDriver === 'neo4j') {
-    const stripped = stripCommentsAndLiterals(trimmed, 'postgres')
-    return BYOD_CYPHER_MUTATING_RE.test(stripped) || !/^(?:MATCH|OPTIONAL\s+MATCH|RETURN|WITH|UNWIND|EXPLAIN|PROFILE|SHOW|CALL\s+db\.labels\b)/i.test(stripped.trim())
+    const lexed = stripCypherCommentsAndLiterals(trimmed)
+    if (lexed.hasUnclosed) return true
+    const stripped = lexed.text.trim()
+    if (!stripped) return true
+    if (BYOD_CYPHER_MUTATING_RE.test(stripped)) return true
+    const callMatches = stripped.match(/\bCALL\b/gi)
+    if (callMatches) {
+      if (
+        callMatches.length > 1 ||
+        !/^CALL\s+db\.labels\s*\(\s*\)(?:\s+YIELD\b[\s\S]*)?$/i.test(stripped)
+      ) {
+        return true
+      }
+    }
+    return !/^(?:MATCH|OPTIONAL\s+MATCH|RETURN|WITH|UNWIND|EXPLAIN|PROFILE|SHOW|CALL\s+db\.labels\b)/i.test(
+      stripped
+    )
   }
   if (normalizedDriver === 'elasticsearch') {
     if (trimmed.startsWith('{')) {
@@ -623,14 +715,14 @@ export function isByodStatementReadOnlyBlocked(statement: string, driver: string
         const parsed: unknown = JSON.parse(trimmed)
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return true
         const rec = parsed as Record<string, unknown>
+        for (const key of Object.keys(rec)) {
+          if (!ES_READONLY_TOP_LEVEL_KEYS.has(key)) {
+            return true
+          }
+        }
         if (
-          'doc' in rec ||
-          'script' in rec ||
-          'delete' in rec ||
-          'update' in rec ||
-          'upsert' in rec ||
-          rec.index_op === 'write' ||
-          (typeof rec.method === 'string' && !/^(?:GET|HEAD)$/i.test(rec.method))
+          'method' in rec &&
+          (typeof rec.method !== 'string' || !/^(?:GET|HEAD)$/i.test(rec.method.trim()))
         ) {
           return true
         }
@@ -748,7 +840,7 @@ export function buildExplainPlanForStatement(
     const explainSql = /^EXPLAIN\s+PLAN\b/i.test(singleLeading)
       ? singleSql
       : `EXPLAIN PLAN FOR ${singleSql}`
-    if (readOnly && isMutatingStatement(explainSql, driver)) {
+    if (readOnly && (hasOracleExplainIntoTarget(explainSql) || isExplainTargetMutating(explainSql, driver))) {
       throw createHostError('not_permitted', READ_ONLY_MUTATION_ERROR)
     }
     return { rawStmt: rawText.trim(), explainSql }
@@ -954,7 +1046,6 @@ export function registerQueryAndTxHandlers({
     } catch (err: unknown) {
       throw scrubThrownError(err)
     }
-    copyImportRegistry?.assertNoActiveImport(input.connectionId)
     if (signal.aborted || tracker.consumePreCancelledQuery(queryId)) {
       throw createHostError('cancelled', 'Query execution was cancelled')
     }
@@ -978,6 +1069,10 @@ export function registerQueryAndTxHandlers({
       let serializedResult: QueryResult | undefined
 
       await tx.withLock(profile.id, async () => {
+        copyImportRegistry?.assertNoActiveImport(input.connectionId)
+        if (signal.aborted || tracker.consumePreCancelledQuery(queryId)) {
+          throw createHostError('cancelled', 'Query execution was cancelled')
+        }
         const preState = readSessionTxState(session)
         const wasActive = Boolean(preState.active)
         const owner = tx.syncForSession(profile.id, session, preState)
@@ -1017,6 +1112,10 @@ export function registerQueryAndTxHandlers({
       if (ranSerialized && serializedResult !== undefined) {
         res = serializedResult
       } else {
+        copyImportRegistry?.assertNoActiveImport(input.connectionId)
+        if (signal.aborted || tracker.consumePreCancelledQuery(queryId)) {
+          throw createHostError('cancelled', 'Query execution was cancelled')
+        }
         executionStarted = true
         try {
           res = await executeSessionQuery(
@@ -1354,6 +1453,10 @@ export function registerQueryAndTxHandlers({
       let ranSerialized = false
       let serializedResult: QueryResult | undefined
       await tx.withLock(profile.id, async () => {
+        copyImportRegistry?.assertNoActiveImport(input.connectionId)
+        if (explainController.signal.aborted || tracker.consumePreCancelledQuery(explainQueryId)) {
+          throw createHostError('cancelled', 'Explain execution was cancelled')
+        }
         const preState = readSessionTxState(session)
         const wasActive = Boolean(preState.active)
         const owner = tx.syncForSession(profile.id, session, preState)
@@ -1378,6 +1481,10 @@ export function registerQueryAndTxHandlers({
 
       if (ranSerialized && serializedResult !== undefined) {
         return serializedResult
+      }
+      copyImportRegistry?.assertNoActiveImport(input.connectionId)
+      if (explainController.signal.aborted || tracker.consumePreCancelledQuery(explainQueryId)) {
+        throw createHostError('cancelled', 'Explain execution was cancelled')
       }
       return await executeExplainPlans()
     } catch (err: unknown) {
@@ -1412,21 +1519,46 @@ export function registerQueryAndTxHandlers({
 
   registerHandler('queries.saved.list', async () => {
     await savedQueriesQueue.waitIdle()
-    let entries = readSavedQueries(await orca.storage.get(SAVED_QUERIES_STORAGE_KEY))
-    if (entries.length === 0 && isLiveDesktopHost) {
+    const rawStored = await orca.storage.get(SAVED_QUERIES_STORAGE_KEY)
+    let entries = readSavedQueries(rawStored)
+    if (!Array.isArray(rawStored) && isLiveDesktopHost) {
       entries = await savedQueriesQueue.run(async () => {
-        const latest = readSavedQueries(await orca.storage.get(SAVED_QUERIES_STORAGE_KEY))
-        if (latest.length > 0) return latest
+        const latestRaw = await orca.storage.get(SAVED_QUERIES_STORAGE_KEY)
+        if (Array.isArray(latestRaw)) {
+          return readSavedQueries(latestRaw)
+        }
         const backup = await readHostConfigBackup()
-        const restored = readSavedQueries(backup?.savedQueries)
-        if (restored.length > 0) {
+        const rawRestored = readSavedQueries(backup?.savedQueries)
+        const validatedRestored: typeof rawRestored = []
+        for (const item of rawRestored) {
+          try {
+            const clean = sanitizeSavedQueryInput({
+              name: item.name,
+              sql: item.sql,
+              description: item.description,
+              dialect: item.dialect,
+              tags: item.tags,
+            })
+            validatedRestored.push({
+              ...item,
+              name: clean.name,
+              sql: clean.sql,
+              description: clean.description,
+              dialect: clean.dialect,
+              tags: clean.tags,
+            })
+          } catch {
+            // Drop backup entries that fail validation or contain embedded credentials
+          }
+        }
+        if (validatedRestored.length > 0) {
           await orca.storage.set(
             SAVED_QUERIES_STORAGE_KEY,
-            sanitizeJsonPayload(restored) as unknown as JsonValue
+            sanitizeJsonPayload(validatedRestored) as unknown as JsonValue
           )
-          return restored
+          return validatedRestored
         }
-        return latest
+        return []
       })
     }
     return { entries: entries.slice(0, MAX_SAVED_QUERIES) }
@@ -1555,6 +1687,7 @@ export function registerQueryAndTxHandlers({
     const connId = input.connectionId
     const panelId = tx.requirePanelId(ctx)
     return await tx.withLock(connId, async () => {
+      copyImportRegistry?.assertNoActiveImport(connId)
       await assertMutableConnection(sessionManager, connId)
       const session = await sessionManager.getSession(connId)
       const owner = tx.syncForSession(connId, session, readSessionTxState(session))
@@ -1594,8 +1727,8 @@ export function registerQueryAndTxHandlers({
     }
     const connId = input.connectionId
     const panelId = tx.requirePanelId(ctx)
-    copyImportRegistry?.assertNoActiveImport(connId)
     return await tx.withLock(connId, async () => {
+      copyImportRegistry?.assertNoActiveImport(connId)
       await assertMutableConnection(sessionManager, connId)
       const session = await sessionManager.getSession(connId)
       const owner = tx.syncForSession(connId, session, readSessionTxState(session))
@@ -1616,8 +1749,8 @@ export function registerQueryAndTxHandlers({
     }
     const connId = input.connectionId
     const panelId = input.onlyIfOwner === true ? tx.getPanelId(ctx) : tx.requirePanelId(ctx)
-    copyImportRegistry?.assertNoActiveImport(connId)
     return await tx.withLock(connId, async () => {
+      copyImportRegistry?.assertNoActiveImport(connId)
       await assertMutableConnection(sessionManager, connId)
       const session = await sessionManager.getSession(connId)
       const currentState = readSessionTxState(session)
@@ -1659,6 +1792,7 @@ export function registerQueryAndTxHandlers({
     const connId = input.connectionId
     const panelId = tx.requirePanelId(ctx)
     return await tx.withLock(connId, async () => {
+      copyImportRegistry?.assertNoActiveImport(connId)
       await assertMutableConnection(sessionManager, connId)
       const session = await sessionManager.getSession(connId)
       const owner = tx.syncForSession(connId, session, readSessionTxState(session))

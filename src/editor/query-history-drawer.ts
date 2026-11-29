@@ -2,6 +2,7 @@
 // Query History Drawer controller: async fetch, search filtering, insert & copy actions.
 
 import type { QueryHistoryEntry } from '../protocol.js'
+import { t } from '../shared-i18n.js'
 import { copyTextFallback, formatRelativeTimestamp } from './db-icons.js'
 
 export interface QueryHistoryDrawerHost {
@@ -90,8 +91,8 @@ export class QueryHistoryDrawerController {
       empty.className = 'datanoa-cell-null'
       empty.style.padding = '10px 12px'
       empty.textContent = q
-        ? `No query history matches "${q}".`
-        : 'No executed queries in history yet.'
+        ? t('studio.history.emptyMatch', { query: q })
+        : t('studio.history.empty')
       listEl.appendChild(empty)
       return
     }
@@ -113,8 +114,12 @@ export class QueryHistoryDrawerController {
       const metaSpan = document.createElement('span')
       metaSpan.className = 'datanoa-history-meta'
       const baseMeta = entry.isError
-        ? `${entry.connectionName} · ERROR`
-        : `${entry.connectionName} · ${entry.durationMs}ms · ${entry.rowCount} rows`
+        ? t('studio.history.metaError', { conn: entry.connectionName })
+        : t('studio.history.metaOk', {
+            conn: entry.connectionName,
+            durationMs: entry.durationMs,
+            rows: entry.rowCount,
+          })
       const fullMeta = relTime ? `${baseMeta} · ${relTime}` : baseMeta
       metaSpan.textContent = fullMeta
       metaSpan.title = fullMeta
@@ -125,21 +130,24 @@ export class QueryHistoryDrawerController {
       const insertBtn = document.createElement('button')
       insertBtn.type = 'button'
       insertBtn.className = 'datanoa-btn datanoa-btn-sm'
-      insertBtn.textContent = 'Insert'
+      insertBtn.textContent = t('studio.history.insertBtn')
       insertBtn.addEventListener('click', (e) => {
         e.stopPropagation()
         this.host.insertSqlText(entry.sql)
-        this.host.updateStatus('Inserted history query into SQL Console')
+        this.host.updateStatus(t('studio.history.insertedSql'))
       })
 
       const copyBtn = document.createElement('button')
       copyBtn.type = 'button'
       copyBtn.className = 'datanoa-btn datanoa-btn-sm'
-      copyBtn.textContent = 'Copy'
+      copyBtn.textContent = t('common.copy')
       copyBtn.addEventListener('click', (e) => {
         e.stopPropagation()
-        copyTextFallback(entry.sql, copyBtn)
-        this.host.updateStatus('Copied history SQL to clipboard')
+        void copyTextFallback(entry.sql, copyBtn).then((copied) => {
+          if (copied) {
+            this.host.updateStatus(t('studio.history.copiedSql'))
+          }
+        })
       })
 
       actions.appendChild(insertBtn)
@@ -168,7 +176,7 @@ export class QueryHistoryDrawerController {
     spinner.className = 'datanoa-spinner'
     spinner.setAttribute('aria-hidden', 'true')
     const txt = document.createElement('span')
-    txt.textContent = 'Loading query history...'
+    txt.textContent = t('studio.history.loading')
     loadingEl.appendChild(spinner)
     loadingEl.appendChild(txt)
     listEl.appendChild(loadingEl)
@@ -190,7 +198,7 @@ export class QueryHistoryDrawerController {
         const errEl = document.createElement('div')
         errEl.style.padding = '10px 12px'
         errEl.style.color = 'var(--danger)'
-        errEl.textContent = `Failed to load query history: ${msg}`
+        errEl.textContent = t('studio.history.loadFailed', { message: msg })
         latestList.appendChild(errEl)
       }
     }

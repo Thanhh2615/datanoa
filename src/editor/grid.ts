@@ -34,6 +34,7 @@ import {
 } from '../shared-table-display.js'
 
 const HIGHLIGHT_TONE_CLASSES = Object.values(HIGHLIGHT_CSS_CLASSES)
+import { t, tp } from '../shared-i18n.js'
 import {
   formatDataExport,
   buildQuickFilterPredicate,
@@ -371,7 +372,7 @@ export class VirtualDataGrid {
     userTyped: boolean
   } | null = null
 
-  private emptyMessage = 'No rows to display.'
+  private emptyMessage = t('studio.grid.noRows')
   private rafHandle: number | null = null
   private timers = new Set<ReturnType<typeof setTimeout>>()
   private scrollListener: (() => void) | null = null
@@ -1127,9 +1128,16 @@ export class VirtualDataGrid {
     }
   }
 
-  public setEmptyMessage(message: string): void {
-    this.emptyMessage = message || 'No rows to display.'
-    if (!/^Loading\b/i.test(this.emptyMessage)) {
+  public setEmptyMessage(
+    message: string,
+    options?: { loading?: boolean | 'preserve' }
+  ): void {
+    this.emptyMessage = message || t('studio.grid.noRows')
+    if (options?.loading === 'preserve') {
+      // Preserve existing loading state regardless of localized message text
+    } else if (options?.loading !== undefined) {
+      this.isLoading = Boolean(options.loading)
+    } else {
       this.isLoading = false
     }
     this.invalidateDataCache()
@@ -1139,6 +1147,15 @@ export class VirtualDataGrid {
       this.renderHeader()
       this.renderVisibleRows()
     }
+  }
+
+  public applyLocale(): void {
+    this.invalidateDataCache()
+    this.resetHeaderPool()
+    if (!this.tbodyEl) return
+    this.resetRowPoolMountState()
+    this.renderHeader()
+    this.renderVisibleRows()
   }
 
   private capturePreservedStagedDeltas(nextHeaders: readonly string[], nextPrimaryKey: readonly string[]) {
@@ -1674,7 +1691,7 @@ export class VirtualDataGrid {
         const hiddenSet = this.getResolvedHiddenKeySet()
         const remaining = occKeys.filter((k) => k !== key && !hiddenSet.has(k))
         if (remaining.length === 0) {
-          this.onNotify?.('At least one column must remain visible')
+          this.onNotify?.(t('studio.grid.atLeastOneCol'))
           return
         }
       }
@@ -1943,7 +1960,10 @@ export class VirtualDataGrid {
     this.notifyAllSelectionListeners()
   }
 
-  public exportSelection(format: SelectionExportFormat): string {
+  public exportSelection(
+    format: SelectionExportFormat,
+    options?: { sanitizeSpreadsheetFormulas?: boolean }
+  ): string {
     const model = this.model
     if (!model) return ''
     const visibleRows = this.getFilteredRowIndices()
@@ -1969,6 +1989,7 @@ export class VirtualDataGrid {
       format,
       tableName: this.tableName,
       dialect: this.dialect,
+      sanitizeSpreadsheetFormulas: Boolean(options?.sanitizeSpreadsheetFormulas),
     })
   }
 
@@ -3186,8 +3207,8 @@ export class VirtualDataGrid {
         const summary = this.getSelectionSummary()
         this.onNotify?.(
           summary.cellCount > 1
-            ? `Copied ${summary.cellCount} cells to clipboard`
-            : 'Copied selection to clipboard'
+            ? tp('studio.grid.copiedCellsStatus', summary.cellCount)
+            : t('studio.grid.copiedSelection')
         )
       }
       return
@@ -3262,7 +3283,7 @@ export class VirtualDataGrid {
           if (rowState?.kind === 'existing' && this.isCellEditable(rowIndex, colIndex)) {
             const header = this.model.headers[colIndex]
             if (!this.isColumnNullable(colIndex)) {
-              this.onNotify?.(`Column "${header}" is NOT NULL — cannot set NULL.`)
+              this.onNotify?.(t('studio.grid.colNotNull', { column: header }))
               return
             }
             const rawValue = getCellValue(this.model.rows[rowIndex], colIndex, header)
@@ -3274,7 +3295,7 @@ export class VirtualDataGrid {
       }
       const updated = this.bulkSetCellsValue(null)
       if (updated > 0) {
-        this.onNotify?.(`Set ${updated} cell${updated === 1 ? '' : 's'} to NULL`)
+        this.onNotify?.(tp('studio.grid.setNullCount', updated))
       }
       return
     }
@@ -3391,24 +3412,29 @@ export class VirtualDataGrid {
   }): void {
     const { updatedCells, insertedRows, skippedReadOnly } = outcome
     const skippedNote =
-      skippedReadOnly > 0 ? ` (${skippedReadOnly} read-only/PK skipped)` : ''
+      skippedReadOnly > 0 ? t('studio.grid.pasteSkippedReadOnly', { count: skippedReadOnly }) : ''
     if (updatedCells > 0 && insertedRows > 0) {
+      const updatedPhrase = tp('studio.grid.cellCountPhrase', updatedCells)
+      const insertedPhrase = tp('studio.grid.newRowCountPhrase', insertedRows)
       this.onNotify?.(
-        `Overwrote ${updatedCells} cell${updatedCells === 1 ? '' : 's'} and inserted ${insertedRows} new row${insertedRows === 1 ? '' : 's'} (marked PASTE)${skippedNote} — review & click Submit`
+        t('studio.grid.pastedOverflowStatus', {
+          updatedPhrase,
+          insertedPhrase,
+          skippedNote,
+        })
       )
     } else if (insertedRows > 0) {
-      this.onNotify?.(
-        `Pasted ${insertedRows} new row${insertedRows === 1 ? '' : 's'} (marked PASTE)${skippedNote} — review & click Submit`
-      )
+      this.onNotify?.(tp('studio.grid.pastedRowsStatus', insertedRows, { skippedNote }))
     } else if (updatedCells > 0) {
-      const submitHint = !this.batchMode ? ' into staged edits — click Submit to save' : ''
+      const submitHint = !this.batchMode ? t('studio.grid.pasteSubmitHint') : ''
       this.onNotify?.(
-        `Pasted ${updatedCells} cell${updatedCells === 1 ? '' : 's'}${submitHint}${skippedNote}`
+        tp('studio.grid.pastedCellsStatus', updatedCells, {
+          submitHint,
+          skippedNote,
+        })
       )
     } else if (skippedReadOnly > 0) {
-      this.onNotify?.(
-        'Selected cell(s) are read-only, deleted, or primary key — clear selection (Esc) or use Ctrl+Shift+V to paste as new rows'
-      )
+      this.onNotify?.(t('studio.grid.pasteReadOnlyBlocked'))
     }
   }
 
@@ -3529,7 +3555,7 @@ export class VirtualDataGrid {
     const filterBtn = document.createElement('button')
     filterBtn.type = 'button'
     filterBtn.className = 'datanoa-col-filter-btn'
-    filterBtn.setAttribute('aria-label', `Filter column ${header}`)
+    filterBtn.setAttribute('aria-label', t('studio.grid.colFilterAria', { header }))
     filterBtn.appendChild(createColFilterSvg())
     filterBtn.addEventListener('mousedown', (e) => {
       e.stopPropagation()
@@ -3544,8 +3570,8 @@ export class VirtualDataGrid {
     const selectBtn = document.createElement('button')
     selectBtn.type = 'button'
     selectBtn.className = 'datanoa-col-select-btn'
-    selectBtn.title = `Select column "${header}"`
-    selectBtn.setAttribute('aria-label', `Select column ${header}`)
+    selectBtn.title = t('studio.grid.colSelectTitle', { header })
+    selectBtn.setAttribute('aria-label', t('studio.grid.colSelectAria', { header }))
     selectBtn.appendChild(createColSelectSvg())
     selectBtn.addEventListener('mousedown', (e) => {
       e.stopPropagation()
@@ -3682,7 +3708,7 @@ export class VirtualDataGrid {
       if (model.headers.length === 0 || indices.length === 0) {
         this.clearColgroup()
         const thField = this.buildTransposedHeaderCell(
-          'Field',
+          t('studio.grid.transposedField'),
           -1,
           this.transposedFieldWidth,
           'datanoa-th-row-label',
@@ -3721,7 +3747,7 @@ export class VirtualDataGrid {
 
       tr.appendChild(
         this.buildTransposedHeaderCell(
-          'Field',
+          t('studio.grid.transposedField'),
           -1,
           this.transposedFieldWidth,
           'datanoa-th-row-label'
@@ -3731,10 +3757,14 @@ export class VirtualDataGrid {
       for (const rowIdx of cappedIndices) {
         const state = this.rowStates[rowIdx]
         const suffix =
-          state?.kind === 'inserted' ? ' (+)' : state?.deleted ? ' (DEL)' : ''
+          state?.kind === 'inserted'
+            ? ' (+)' // i18n-ignore: compact inserted row symbol
+            : state?.deleted
+              ? t('studio.grid.deletedRowSuffix')
+              : ''
         tr.appendChild(
           this.buildTransposedHeaderCell(
-            `Row ${rowIdx + 1}${suffix}`,
+            t('studio.grid.rowNumTitle', { rowNum: rowIdx + 1, suffix }),
             rowIdx,
             this.getTransposedRowWidth(rowIdx),
             'datanoa-th-transpose-row'
@@ -3744,7 +3774,7 @@ export class VirtualDataGrid {
       if (indices.length > 100) {
         tr.appendChild(
           this.buildTransposedHeaderCell(
-            `+${indices.length - 100} more rows`,
+            t('studio.grid.moreRowsBadge', { count: indices.length - 100 }),
             TRANSPOSED_MORE_COL_INDEX,
             this.transposedMoreWidth,
             'datanoa-th-transpose-row'
@@ -3794,7 +3824,7 @@ export class VirtualDataGrid {
 
       const thIdx = document.createElement('th')
       thIdx.className = 'datanoa-th datanoa-th-rownum'
-      thIdx.title = 'Click to select all visible cells (Ctrl+A)'
+      thIdx.title = t('studio.grid.selectAllCornerTitle')
       const idxInner = document.createElement('div')
       idxInner.className = 'datanoa-th-inner'
       const idxLabel = document.createElement('span')
@@ -3879,7 +3909,7 @@ export class VirtualDataGrid {
         if (!entry.pinIcon) {
           const pinIcon = document.createElement('span')
           pinIcon.className = 'datanoa-th-pin-icon'
-          pinIcon.title = 'Pinned column'
+          pinIcon.title = t('studio.grid.pinnedColumnTitle')
           pinIcon.appendChild(createPinSvg())
           entry.pinIcon = pinIcon
         }
@@ -3893,8 +3923,8 @@ export class VirtualDataGrid {
       const hasColFilter = activeFilterCols !== null && activeFilterCols.has(header)
       filterBtn.classList.toggle('active', hasColFilter)
       const nextFilterTitle = hasColFilter
-        ? `Filter active on "${header}" — click to edit`
-        : `Filter column "${header}"`
+        ? t('studio.grid.colFilterActiveTitle', { header })
+        : t('studio.grid.colFilterTitle', { header })
       if (filterBtn.title !== nextFilterTitle) {
         filterBtn.title = nextFilterTitle
       }
@@ -3983,7 +4013,7 @@ export class VirtualDataGrid {
   private computeTransposedAutoFitWidth(model: GridModel, colIndex: number): number {
     const visibleCols = this.getVisibleColumnIndices()
     if (colIndex === -1) {
-      let maxChars = 'Field'.length + 1
+      let maxChars = t('studio.grid.transposedField').length + 1
       for (const modelColIdx of visibleCols) {
         const header = model.headers[modelColIdx] ?? ''
         const isPk = model.primaryKey.includes(header)
@@ -3996,16 +4026,21 @@ export class VirtualDataGrid {
     if (colIndex === TRANSPOSED_MORE_COL_INDEX) {
       const moreCount = Math.max(1, this.getFilteredRowIndices().length - 100)
       const maxChars = Math.max(
-        `+${moreCount} more rows`.length,
-        `... (${moreCount} more)`.length
+        t('studio.grid.moreRowsBadge', { count: moreCount }).length,
+        t('studio.grid.moreRowsTitle', { count: moreCount }).length
       )
       return Math.max(90, Math.min(360, Math.round(maxChars * 7.5 + 24)))
     }
     const rowIdx = colIndex
     const rowData = model.rows[rowIdx]
     const state = this.rowStates[rowIdx]
-    const suffix = state?.kind === 'inserted' ? ' (+)' : state?.deleted ? ' (DEL)' : ''
-    let maxChars = `Row ${rowIdx + 1}${suffix}`.length + 2
+    const suffix =
+      state?.kind === 'inserted'
+        ? ' (+)' // i18n-ignore: compact inserted row symbol
+        : state?.deleted
+          ? t('studio.grid.deletedRowSuffix')
+          : ''
+    let maxChars = t('studio.grid.rowNumTitle', { rowNum: rowIdx + 1, suffix }).length + 2
     for (const modelColIdx of visibleCols) {
       const header = model.headers[modelColIdx] ?? ''
       const colDef = model.columns[modelColIdx]
@@ -4013,7 +4048,7 @@ export class VirtualDataGrid {
       const raw = rowData ? getCellValue(rowData, modelColIdx, header) : undefined
       const text =
         state?.kind === 'inserted' && raw === undefined && !state.dirtyCols.has(header)
-          ? '(default)'
+          ? t('studio.grid.defaultBadgeDefault')
           : formatCellValue(raw, colType).text
       maxChars = Math.max(maxChars, Math.min(text.length, 80))
     }
@@ -4057,7 +4092,7 @@ export class VirtualDataGrid {
         const raw = getCellValue(model.rows[rowIdx], colIndex, header)
         let text: string
         if (state?.kind === 'inserted' && raw === undefined && !state.dirtyCols.has(header)) {
-          text = '(default)'
+          text = t('studio.grid.defaultBadgeDefault')
         } else {
           text = formatCellValue(raw, colType).text
         }
@@ -4286,9 +4321,9 @@ export class VirtualDataGrid {
     emptyTd.colSpan = Math.max(1, colSpan)
     emptyTd.className = 'datanoa-grid-empty-cell'
     emptyTd.textContent = this.clientFilter
-      ? `No rows match "${this.clientFilter}".`
+      ? t('studio.grid.emptyQuery', { query: this.clientFilter })
       : this.clientColumnFilters.length > 0
-        ? 'No rows match active column filter.'
+        ? t('studio.grid.emptyColFilter')
         : this.emptyMessage
     emptyTr.appendChild(emptyTd)
     this.tbodyEl.appendChild(emptyTr)
@@ -4477,20 +4512,20 @@ export class VirtualDataGrid {
     if (rowState?.kind === 'inserted') {
       const badgeLabel =
         rowState.origin === 'clone'
-          ? 'CLONE'
+          ? 'CLONE' // i18n-ignore: compact row origin badge
           : rowState.origin === 'paste'
-            ? 'PASTE'
+            ? 'PASTE' // i18n-ignore: compact row origin badge
             : rowState.origin === 'import'
-              ? 'IMPORT'
-              : 'NEW'
+              ? 'IMPORT' // i18n-ignore: compact row origin badge
+              : 'NEW' // i18n-ignore: compact row origin badge
       rowNumTd.title =
         rowState.origin === 'clone'
-          ? `Cloned row #${rowIndex + 1} (staged INSERT — click Submit to save)`
+          ? t('studio.grid.rowBadgeClonedTitle', { rowNum: rowIndex + 1 })
           : rowState.origin === 'paste'
-            ? `Pasted new row #${rowIndex + 1} (staged INSERT — click Submit to save)`
+            ? t('studio.grid.rowBadgePastedTitle', { rowNum: rowIndex + 1 })
             : rowState.origin === 'import'
-              ? `Imported row #${rowIndex + 1} (staged INSERT — click Submit to save)`
-              : `New row #${rowIndex + 1} (staged INSERT — click Submit to save)`
+              ? t('studio.grid.rowBadgeImportedTitle', { rowNum: rowIndex + 1 })
+              : t('studio.grid.rowBadgeNewTitle', { rowNum: rowIndex + 1 })
       const existingBadge = rowNumTd.firstElementChild
       if (existingBadge instanceof HTMLElement && existingBadge.classList.contains('datanoa-row-badge')) {
         existingBadge.textContent = badgeLabel
@@ -4694,7 +4729,10 @@ export class VirtualDataGrid {
         this.tableEl.classList.remove('datanoa-grid-empty-table', 'datanoa-grid-empty-no-cols')
       }
       this.tbodyEl.innerHTML = ''
-      const frag = document.createDocumentFragment()
+      const frag: DocumentFragment | HTMLElement =
+        typeof document.createDocumentFragment === 'function'
+          ? document.createDocumentFragment()
+          : this.tbodyEl
       for (let r = 0; r < 8; r++) {
         const tr = document.createElement('tr')
         tr.className = r % 2 === 1 ? 'datanoa-tr datanoa-tr-even' : 'datanoa-tr'
@@ -4713,7 +4751,9 @@ export class VirtualDataGrid {
         }
         frag.appendChild(tr)
       }
-      this.tbodyEl.appendChild(frag)
+      if (frag !== this.tbodyEl) {
+        this.tbodyEl.appendChild(frag)
+      }
       return
     }
 
@@ -5393,7 +5433,9 @@ export class VirtualDataGrid {
     }
 
     if (showMoreTd && pooled.moreTd) {
-      pooled.moreTd.textContent = `... (${totalFilteredRows - 100} more)`
+      pooled.moreTd.textContent = t('studio.grid.moreRowsTitle', {
+        count: totalFilteredRows - 100,
+      })
     }
   }
 
@@ -5785,13 +5827,21 @@ export class VirtualDataGrid {
 
     if (isInsertedPlaceholder) {
       cls += ' datanoa-cell-null'
-      td.textContent = isGenerated ? '(generated)' : isAutoInc ? '(auto)' : hasDefault ? '(default)' : '(auto)'
+      td.textContent = isGenerated
+        ? t('studio.grid.defaultBadgeGenerated')
+        : isAutoInc
+          ? t('studio.grid.defaultBadgeAuto')
+          : hasDefault
+            ? t('studio.grid.defaultBadgeDefault')
+            : t('studio.grid.defaultBadgeAuto')
       if (isGenerated) {
-        td.title = 'Generated column computed by database'
+        td.title = t('studio.grid.stagedBadgeGenerated')
       } else if (isAutoInc) {
-        td.title = 'Auto-increment generated by database'
+        td.title = t('studio.grid.stagedBadgeAutoInc')
       } else if (hasDefault && colDef && 'defaultValue' in colDef && colDef.defaultValue !== null) {
-        td.title = `Database default: ${colDef.defaultValue}`
+        td.title = t('studio.grid.stagedBadgeDefault', {
+          defaultValue: String(colDef.defaultValue),
+        })
       } else if (td.title) {
         td.removeAttribute('title')
       }
@@ -5808,8 +5858,18 @@ export class VirtualDataGrid {
         const fkBtn = document.createElement('button')
         fkBtn.type = 'button'
         fkBtn.className = 'datanoa-fk-badge'
-        fkBtn.title = `Go to ${fk.referencedTable}.${fk.referencedColumn} = ${previewMenuValue(rawValue)} (Ctrl+Click)`
-        fkBtn.setAttribute('aria-label', `Go to ${fk.referencedTable}.${fk.referencedColumn}`)
+        fkBtn.title = t('studio.grid.fkCellTitleWithVal', {
+          table: fk.referencedTable,
+          col: fk.referencedColumn,
+          val: previewMenuValue(rawValue),
+        })
+        fkBtn.setAttribute(
+          'aria-label',
+          t('studio.grid.fkCellTitle', {
+            table: fk.referencedTable,
+            col: fk.referencedColumn,
+          })
+        )
         fkBtn.appendChild(createFkJumpSvg())
         td.appendChild(fkBtn)
       } else {
@@ -6050,7 +6110,7 @@ export class VirtualDataGrid {
         const predicate = buildQuickFilterPredicate(column, value, op, this.dialect)
         this.onQuickFilter(predicate, mode)
       } catch (err) {
-        this.onNotify?.(err instanceof Error ? err.message : 'Failed to build quick filter')
+        this.onNotify?.(err instanceof Error ? err.message : t('studio.grid.failedQuickFilter'))
       }
       return
     }
@@ -6117,7 +6177,7 @@ export class VirtualDataGrid {
     const model = this.model
     if (this.interactionLocked || !model || !model.canEdit) {
       if (!this.interactionLocked) {
-        this.onNotify?.('Table is read-only or not editable')
+        this.onNotify?.(t('studio.grid.readOnlyTable'))
       }
       return null
     }
@@ -6207,9 +6267,7 @@ export class VirtualDataGrid {
       this.lastCopiedSnapshot.rawMatrix[0]?.length === 1
     if (!clipText && !isCopiedNullCell) {
       this.onNotify?.(
-        asNewRows
-          ? 'Copy rows first (Ctrl+C), then use Paste as New Row(s) (Ctrl+Shift+V)'
-          : 'Use Ctrl+V to paste directly into the grid'
+        asNewRows ? t('studio.grid.pasteHintCopyFirst') : t('studio.grid.pasteHintCtrlV')
       )
       return
     }
@@ -6332,7 +6390,7 @@ export class VirtualDataGrid {
     this.refreshFindMatchesIfActive()
     this.onStageChange?.(this.getStagedCount())
     this.notifyAllSelectionListeners()
-    this.onNotify?.(`Cloned 1 row (marked CLONE) — review & click Submit`)
+    this.onNotify?.(tp('studio.grid.clonedRowsStatus', 1))
     return newIdx
   }
 
@@ -6400,9 +6458,7 @@ export class VirtualDataGrid {
     this.refreshFindMatchesIfActive()
     this.onStageChange?.(this.getStagedCount())
     this.notifyAllSelectionListeners()
-    this.onNotify?.(
-      `Cloned ${sourceIndices.length} row${sourceIndices.length === 1 ? '' : 's'} (marked CLONE) — review & click Submit`
-    )
+    this.onNotify?.(tp('studio.grid.clonedRowsStatus', sourceIndices.length))
     return sourceIndices.length
   }
 
@@ -6430,7 +6486,7 @@ export class VirtualDataGrid {
     } else {
       const gate = checkCellEditGate(model.canEdit, model.primaryKey)
       if (!gate.allowed) {
-        this.onNotify?.('Primary key required to delete row')
+        this.onNotify?.(t('studio.grid.pkRequiredDelete'))
         return false
       }
       state.deleted = !state.deleted
@@ -6487,7 +6543,7 @@ export class VirtualDataGrid {
 
     const gate = checkCellEditGate(model.canEdit, model.primaryKey)
     if (existingIndices.length > 0 && !gate.allowed && insertedIndices.length === 0) {
-      this.onNotify?.('Primary key required to delete row')
+      this.onNotify?.(t('studio.grid.pkRequiredDelete'))
       return 0
     }
 
@@ -6582,6 +6638,11 @@ export class VirtualDataGrid {
       typeof colIndexOrName === 'number'
         ? colIndexOrName
         : model.headers.indexOf(colIndexOrName)
+    if (colIndex >= 0 && newValue === null && !this.isColumnNullable(colIndex)) {
+      const columnName = model.headers[colIndex] ?? String(colIndexOrName)
+      this.onNotify?.(t('studio.grid.colNotNull', { column: columnName }))
+      return false
+    }
 
     if (!this.stageCellValueInMemory(rowIndex, colIndex, newValue)) {
       return false
@@ -6651,7 +6712,7 @@ export class VirtualDataGrid {
       this.onStageChange?.(this.getStagedCount())
       this.notifyAllSelectionListeners()
     } else if (skippedNotNull > 0) {
-      this.onNotify?.('Selected column(s) are NOT NULL — cannot set NULL.')
+      this.onNotify?.(t('studio.grid.selectedNotNull'))
     }
     return updated
   }
@@ -7026,7 +7087,8 @@ export class VirtualDataGrid {
   public exportData(
     format: ExportFormat,
     tableName?: string,
-    dialect?: DatabaseDriverType
+    dialect?: DatabaseDriverType,
+    options?: { sanitizeSpreadsheetFormulas?: boolean }
   ): string {
     const model = this.model
     if (!model) return ''
@@ -7039,6 +7101,7 @@ export class VirtualDataGrid {
       tableName: tableName || this.tableName,
       dialect: dialect || this.dialect,
       primaryKeys: model.primaryKey,
+      sanitizeSpreadsheetFormulas: Boolean(options?.sanitizeSpreadsheetFormulas),
     })
   }
 
@@ -7120,7 +7183,7 @@ export class VirtualDataGrid {
   ): void {
     if (!this.model || !this.isCellEditable(rowIndex, colIndex)) return
     if (this.isBinaryCellValue(originalValue)) {
-      this.onNotify?.(`Binary/BLOB cell "${columnName}" cannot be edited inline as text.`)
+      this.onNotify?.(t('studio.grid.binaryCannotEdit', { column: columnName }))
       return
     }
 
@@ -7314,7 +7377,11 @@ export class VirtualDataGrid {
     }
 
     if (this.batchMode || this.getStagedCount() > 0 || rowState?.kind === 'inserted') {
-      this.stageCellEdit(rowIndex, colIndex, newValue)
+      const staged = this.stageCellEdit(rowIndex, colIndex, newValue)
+      if (!staged) {
+        const liveTd = this.findLiveCell(rowIndex, colIndex) ?? td
+        this.refreshSingleCellDisplay(liveTd, rowIndex, colIndex, columnName, originalValue)
+      }
       return
     }
 
@@ -7332,7 +7399,11 @@ export class VirtualDataGrid {
     const targetModel = this.model
     if (!targetModel || rowIndex < 0 || rowIndex >= targetModel.rows.length) return
     if (newValue === null && !this.isColumnNullable(colIndex)) {
-      this.onNotify?.(`Column "${columnName}" is NOT NULL — cannot set NULL.`)
+      const liveTd = this.findLiveCell(rowIndex, colIndex) ?? td
+      if (liveTd) {
+        this.refreshSingleCellDisplay(liveTd, rowIndex, colIndex, columnName, originalValue)
+      }
+      this.onNotify?.(t('studio.grid.colNotNull', { column: columnName }))
       return
     }
     const prevRow = targetModel.rows[rowIndex]
@@ -7651,7 +7722,7 @@ export class VirtualDataGrid {
     this.connectionId = snap.connectionId || ''
     this.schemaName = snap.schemaName || ''
     this.dialect = snap.dialect || 'sqlite'
-    this.emptyMessage = snap.emptyMessage || 'No rows to display.'
+    this.emptyMessage = snap.emptyMessage || t('studio.grid.noRows')
     this.setForeignKeys(snap.foreignKeys || [])
 
     this.model = snap.model

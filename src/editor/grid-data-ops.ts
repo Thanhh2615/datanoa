@@ -17,6 +17,7 @@ import {
 } from './grid-selection.js'
 import type { ColumnHeaderFilterOp } from './sql-column-filter.js'
 import {
+  assignSafeRecordProp,
   formatCellValue,
   getCellValue,
   rowToPlainRecord,
@@ -261,10 +262,9 @@ export function computeFilteredRowIndices(
       continue
     }
     if (hasSearch) {
-      const isArr = Array.isArray(row)
       let hit = false
       for (let colIdx = 0; colIdx < colCount; colIdx++) {
-        const val = isArr ? row[colIdx] : row[headers[colIdx]]
+        const val = getCellValue(row, colIdx, headers[colIdx])
         if (val === null || val === undefined) {
           if (queryMatchesNull) {
             hit = true
@@ -464,8 +464,18 @@ export function buildGridSelectionSnapshot(opts: {
   format: SelectionExportFormat
   tableName: string
   dialect: DatabaseDriverType
+  sanitizeSpreadsheetFormulas?: boolean
 }): ClipboardCopySnapshot | null {
-  const { model, selection, visibleRows, visibleCols, format, tableName, dialect } = opts
+  const {
+    model,
+    selection,
+    visibleRows,
+    visibleCols,
+    format,
+    tableName,
+    dialect,
+    sanitizeSpreadsheetFormulas = false,
+  } = opts
   const selVisRows = selection.getSelectedRowIndices(visibleRows.length)
   const selVisCols = selection.getSelectedColIndices(visibleCols.length)
   if (selVisRows.length === 0 || selVisCols.length === 0) return null
@@ -505,9 +515,9 @@ export function buildGridSelectionSnapshot(opts: {
         const header = model.headers[cIdx]
         if (selection.isSelected(vr, vc)) {
           const val = getCellValue(model.rows[rIdx], cIdx, header)
-          rowObj[header] = val === undefined ? null : val
+          assignSafeRecordProp(rowObj, header, val === undefined ? null : val)
         } else {
-          rowObj[header] = null
+          assignSafeRecordProp(rowObj, header, null)
         }
       }
       return rowObj
@@ -541,7 +551,9 @@ export function buildGridSelectionSnapshot(opts: {
     })
   })
 
-  const text = formatCellMatrixExport(selHeaders, rawDataMatrix, format)
+  const text = formatCellMatrixExport(selHeaders, rawDataMatrix, format, {
+    sanitizeSpreadsheetFormulas,
+  })
   const hasHeaders = format === 'tsv-headers' || format === 'csv'
   const rawMatrix = hasHeaders ? [selHeaders, ...rawDataMatrix] : rawDataMatrix
 
@@ -563,6 +575,7 @@ export function exportGridSelectionMatrix(opts: {
   format: SelectionExportFormat
   tableName: string
   dialect: DatabaseDriverType
+  sanitizeSpreadsheetFormulas?: boolean
 }): string {
   return buildGridSelectionSnapshot(opts)?.text ?? ''
 }
@@ -618,7 +631,7 @@ export function buildGridChangesPayload(
     const primaryKeys: Record<string, unknown> = {}
     for (let i = 0; i < pkCols.length; i++) {
       const pk = pkCols[i]
-      primaryKeys[pk] = getCellValue(state.original, pkIndices[i], pk)
+      assignSafeRecordProp(primaryKeys, pk, getCellValue(state.original, pkIndices[i], pk))
     }
 
     if (state.deleted) {
@@ -629,7 +642,7 @@ export function buildGridChangesPayload(
 
     const changes: Record<string, unknown> = {}
     for (const [k, v] of state.dirtyCols.entries()) {
-      changes[k] = v
+      assignSafeRecordProp(changes, k, v)
     }
     updates.push({
       primaryKeys,

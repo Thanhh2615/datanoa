@@ -42,6 +42,10 @@ export interface TableDisplayStateStoreOptions {
   isActive?: () => boolean
 }
 
+function isUnsafeTableKey(key: string): boolean {
+  return key === '__proto__' || key === 'constructor' || key === 'prototype'
+}
+
 function toStringArray(raw: unknown): string[] {
   if (!Array.isArray(raw)) return []
   return raw.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
@@ -171,6 +175,7 @@ export class TableDisplayStateStore {
   private serializeMap(): Record<string, TableDisplayStateEntry> {
     const out: Record<string, TableDisplayStateEntry> = {}
     for (const [k, v] of this.entries.entries()) {
+      if (isUnsafeTableKey(k)) continue
       out[k] = v
     }
     return out
@@ -363,7 +368,7 @@ export class TableDisplayStateStore {
       const persistedKeys = new Set<string>()
       if (isPlainRecord(rawStore)) {
         for (const [tableKey, rawEntry] of Object.entries(rawStore)) {
-          if (!tableKey) continue
+          if (!tableKey || isUnsafeTableKey(tableKey)) continue
           const clean = scrubSensitiveTableDisplayEntry(rawEntry)
           if (clean) {
             this.entries.set(tableKey, clean)
@@ -413,7 +418,7 @@ export class TableDisplayStateStore {
   }> {
     await this.ensureLoaded()
     const key = typeof tableKey === 'string' ? tableKey.trim() : ''
-    if (!key || this.isEvicted()) {
+    if (!key || isUnsafeTableKey(key) || this.isEvicted()) {
       return { tableKey: key, entry: null, revision: 0 }
     }
     const found = this.entries.get(key)
@@ -591,7 +596,7 @@ export class TableDisplayStateStore {
   }> {
     await this.ensureLoaded()
     const key = typeof input?.tableKey === 'string' ? input.tableKey.trim() : ''
-    if (!key || this.isEvicted()) {
+    if (!key || isUnsafeTableKey(key) || this.isEvicted()) {
       return { ok: false, tableKey: key, entry: null, revision: 0 }
     }
 

@@ -10,6 +10,7 @@ import {
 } from '../shared-db-icons.js'
 import { createCollapsibleSelectController } from '../shared-collapsible-select.js'
 import { openSharedFilePickerModal } from '../shared-file-picker.js'
+import { applyI18nToDom, t } from '../shared-i18n.js'
 import { sanitizeJson, srgbLin } from './panel-core.js'
 
 if (
@@ -337,6 +338,7 @@ export function setButtonLoading(btn, isLoading, loadingText) {
       btn.innerHTML = btn.dataset.origHtml
       delete btn.dataset.origHtml
       delete btn.dataset.origText
+      applyI18nToDom(btn)
     }
   }
 }
@@ -454,7 +456,7 @@ export function syncSelectTooltip(selectEl, customPrefix) {
     customPrefix ||
     selectEl.dataset?.tooltipPrefix ||
     selectEl.getAttribute('aria-label') ||
-    'Selected option'
+    t('panel.dropdown.selectedOption')
   if (selectEl.dataset && customPrefix) {
     selectEl.dataset.tooltipPrefix = customPrefix
   }
@@ -526,8 +528,12 @@ const panelSelectController = createCollapsibleSelectController({
   closeOnRefresh: false,
   fallbackQuerySelected: false,
   setActionAriaLabel: true,
-  expandTitle: 'Expand all folders in dropdown',
-  collapseTitle: 'Collapse all folders in dropdown',
+  get expandTitle() {
+    return t('panel.dropdown.expandAllFolders')
+  },
+  get collapseTitle() {
+    return t('panel.dropdown.collapseAllFolders')
+  },
   setLeadIconVisible: (el, visible) => {
     el.hidden = !visible
   },

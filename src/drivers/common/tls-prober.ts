@@ -671,18 +671,39 @@ async function probeMssqlPrelogin(
       budget.signal.addEventListener('abort', onAbort, { once: true })
     }
 
+    const MAX_MSSQL_PRELOGIN_BYTES = 8192
+    let totalBytes = 0
+    let expectedLen: number | null = null
+
     sock?.on('data', (chunk: Buffer) => {
+      totalBytes += chunk.length
+      if (totalBytes > MAX_MSSQL_PRELOGIN_BYTES) {
+        done({ responded: false, encryptionByte: null, timedOut: false })
+        return
+      }
       chunks.push(chunk)
-      const combined = Buffer.concat(chunks)
-      if (combined.length >= 8) {
-        const expectedLen = combined.readUInt16BE(2)
-        if (combined.length >= expectedLen) {
+      if (expectedLen === null && totalBytes >= 8) {
+        const header = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, totalBytes)
+        expectedLen = header.readUInt16BE(2)
+        if (expectedLen < 8 || expectedLen > MAX_MSSQL_PRELOGIN_BYTES) {
+          done({ responded: false, encryptionByte: null, timedOut: false })
+          return
+        }
+        if (totalBytes >= expectedLen) {
           done({
-            responded: combined[0] === 0x04,
-            encryptionByte: parseTdsPreloginEncryption(combined),
+            responded: header[0] === 0x04,
+            encryptionByte: parseTdsPreloginEncryption(header),
             timedOut: false,
           })
+          return
         }
+      } else if (expectedLen !== null && totalBytes >= expectedLen) {
+        const combined = Buffer.concat(chunks, totalBytes)
+        done({
+          responded: combined[0] === 0x04,
+          encryptionByte: parseTdsPreloginEncryption(combined),
+          timedOut: false,
+        })
       }
     })
     sock?.once('error', () => done({ responded: false, encryptionByte: null, timedOut: false }))

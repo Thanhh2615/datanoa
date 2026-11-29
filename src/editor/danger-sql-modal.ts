@@ -3,8 +3,11 @@
 // Highlights unbounded mutations, drops, truncations, and enforces production confirmation gate
 
 import type { ConnectionColorTag } from '../protocol.js'
+import { t, tp } from '../shared-i18n.js'
 import type { StudioModalMountContext } from './studio-modals.js'
 import type { DangerousSqlFinding } from './sql-safety.js'
+
+const CONFIRM_TOKEN = 'CONFIRM' // i18n-ignore: mandatory literal confirmation word
 
 export interface StudioDangerSqlModalContext extends StudioModalMountContext {
   connectionName: string
@@ -17,13 +20,13 @@ export interface StudioDangerSqlModalContext extends StudioModalMountContext {
 function getFindingKindBadgeText(kind: DangerousSqlFinding['kind']): string {
   switch (kind) {
     case 'delete_without_where':
-      return 'DELETE WITHOUT WHERE'
+      return t('studio.danger.deleteWithoutWhere')
     case 'update_without_where':
-      return 'UPDATE WITHOUT WHERE'
+      return t('studio.danger.updateWithoutWhere')
     case 'drop':
-      return 'DROP OBJECT'
+      return t('studio.danger.dropObject')
     case 'truncate':
-      return 'TRUNCATE TABLE'
+      return t('studio.danger.truncateTable')
   }
 }
 
@@ -41,11 +44,11 @@ export function openStudioDangerSqlModal(ctx: StudioDangerSqlModalContext): void
   head.className = 'datanoa-modal-head'
 
   const titleSpan = document.createElement('span')
-  titleSpan.textContent = 'Potentially Dangerous SQL'
+  titleSpan.textContent = t('studio.danger.title')
 
   const badge = document.createElement('span')
   badge.className = 'datanoa-badge datanoa-badge-danger'
-  badge.textContent = `${ctx.findings.length} ${ctx.findings.length === 1 ? 'warning' : 'warnings'}`
+  badge.textContent = tp('studio.danger.warningsCount', ctx.findings.length)
 
   head.appendChild(titleSpan)
   head.appendChild(badge)
@@ -62,7 +65,7 @@ export function openStudioDangerSqlModal(ctx: StudioDangerSqlModalContext): void
     prodBox.setAttribute('role', 'alert')
     prodBox.style.marginBottom = '12px'
     prodBox.style.fontWeight = 'bold'
-    prodBox.textContent = `[PRODUCTION CONNECTION]: "${ctx.connectionName}". Any destructive changes directly affect live production data!`
+    prodBox.textContent = t('studio.danger.prodAlert', { name: ctx.connectionName })
     body.appendChild(prodBox)
   } else if (isStaging) {
     const stgBox = document.createElement('div')
@@ -70,7 +73,7 @@ export function openStudioDangerSqlModal(ctx: StudioDangerSqlModalContext): void
     stgBox.setAttribute('role', 'alert')
     stgBox.style.marginBottom = '12px'
     stgBox.style.fontWeight = 'bold'
-    stgBox.textContent = `[STAGING CONNECTION]: "${ctx.connectionName}".`
+    stgBox.textContent = t('studio.danger.stagingAlert', { name: ctx.connectionName })
     body.appendChild(stgBox)
   }
 
@@ -96,7 +99,9 @@ export function openStudioDangerSqlModal(ctx: StudioDangerSqlModalContext): void
 
     const msgEl = document.createElement('span')
     msgEl.style.fontSize = '12px'
-    msgEl.textContent = finding.message
+    msgEl.textContent = finding.messageKey
+      ? t(finding.messageKey, finding.messageParams)
+      : finding.message
 
     itemEl.appendChild(badgeEl)
     itemEl.appendChild(msgEl)
@@ -110,7 +115,7 @@ export function openStudioDangerSqlModal(ctx: StudioDangerSqlModalContext): void
   previewLabel.style.fontWeight = '600'
   previewLabel.style.opacity = '0.7'
   previewLabel.style.marginBottom = '4px'
-  previewLabel.textContent = 'SQL Statement Preview'
+  previewLabel.textContent = t('studio.danger.sqlPreviewHeading')
   body.appendChild(previewLabel)
 
   const previewPre = document.createElement('pre')
@@ -145,8 +150,8 @@ export function openStudioDangerSqlModal(ctx: StudioDangerSqlModalContext): void
 
   const checkText = document.createElement('span')
   checkText.textContent = isProd
-    ? 'I understand this query modifies live production data'
-    : 'I understand this query may permanently modify or delete data'
+    ? t('studio.danger.prodAck')
+    : t('studio.danger.standardAck')
 
   checkLabel.appendChild(confirmCheckbox)
   checkLabel.appendChild(checkText)
@@ -158,8 +163,8 @@ export function openStudioDangerSqlModal(ctx: StudioDangerSqlModalContext): void
     prodTextInput.type = 'text'
     prodTextInput.id = 'datanoa-danger-confirm-input'
     prodTextInput.className = 'datanoa-filter-input datanoa-danger-confirm-input'
-    prodTextInput.placeholder = 'Type CONFIRM'
-    prodTextInput.setAttribute('aria-label', 'Type CONFIRM to enable execution')
+    prodTextInput.placeholder = t('studio.danger.confirmLabel')
+    prodTextInput.setAttribute('aria-label', t('studio.danger.confirmHintPlaceholder'))
     prodTextInput.style.width = '100%'
 
     const inputHint = document.createElement('label')
@@ -167,11 +172,32 @@ export function openStudioDangerSqlModal(ctx: StudioDangerSqlModalContext): void
     inputHint.style.fontSize = '11px'
     inputHint.style.opacity = '0.8'
     inputHint.style.marginBottom = '4px'
-    inputHint.appendChild(document.createElement('span')).textContent = 'Type '
-    const confirmWord = document.createElement('strong')
-    confirmWord.textContent = 'CONFIRM'
-    inputHint.appendChild(confirmWord)
-    inputHint.appendChild(document.createElement('span')).textContent = ' to unlock execution:'
+    const hintText = t('studio.danger.confirmTypeHint', { keyword: CONFIRM_TOKEN })
+    const tokenPos = hintText.indexOf(CONFIRM_TOKEN)
+    if (tokenPos >= 0) {
+      const before = hintText.slice(0, tokenPos)
+      const after = hintText.slice(tokenPos + CONFIRM_TOKEN.length)
+      if (before) {
+        const preSpan = document.createElement('span')
+        preSpan.textContent = before
+        inputHint.appendChild(preSpan)
+      }
+      const confirmWord = document.createElement('strong')
+      confirmWord.textContent = CONFIRM_TOKEN
+      inputHint.appendChild(confirmWord)
+      if (after) {
+        const postSpan = document.createElement('span')
+        postSpan.textContent = after
+        inputHint.appendChild(postSpan)
+      }
+    } else {
+      const preSpan = document.createElement('span')
+      preSpan.textContent = hintText ? `${hintText} ` : ''
+      const confirmWord = document.createElement('strong')
+      confirmWord.textContent = CONFIRM_TOKEN
+      inputHint.appendChild(preSpan)
+      inputHint.appendChild(confirmWord)
+    }
     gateBox.appendChild(inputHint)
     gateBox.appendChild(prodTextInput)
   }
@@ -186,33 +212,43 @@ export function openStudioDangerSqlModal(ctx: StudioDangerSqlModalContext): void
   const cancelBtn = document.createElement('button')
   cancelBtn.type = 'button'
   cancelBtn.className = 'datanoa-btn datanoa-danger-cancel-btn'
-  cancelBtn.textContent = 'Cancel'
+  cancelBtn.textContent = t('common.cancel')
 
   const executeBtn = document.createElement('button')
   executeBtn.type = 'button'
   executeBtn.className = 'datanoa-btn datanoa-btn-danger-solid datanoa-danger-execute-btn'
-  executeBtn.textContent = 'Execute Anyway'
+  executeBtn.textContent = t('studio.danger.executeAnyway')
   executeBtn.disabled = true
 
   actions.appendChild(cancelBtn)
   actions.appendChild(executeBtn)
   modal.appendChild(actions)
 
+  const isGateSatisfied = (): boolean =>
+    isProd
+      ? confirmCheckbox.checked && (prodTextInput?.value ?? '').trim() === CONFIRM_TOKEN
+      : confirmCheckbox.checked
+
+  let settled = false
+  const triggerConfirm = (): void => {
+    if (settled || !isGateSatisfied()) return
+    settled = true
+    executeBtn.disabled = true
+    ctx.closeModal()
+    ctx.onConfirm()
+  }
+
   const updateGate = (): void => {
-    const isChecked = confirmCheckbox.checked
-    executeBtn.disabled = isProd
-      ? !(isChecked && (prodTextInput?.value ?? '').trim() === 'CONFIRM')
-      : !isChecked
+    executeBtn.disabled = settled || !isGateSatisfied()
   }
 
   confirmCheckbox.addEventListener('change', updateGate)
   if (prodTextInput) {
     prodTextInput.addEventListener('input', updateGate)
     prodTextInput.addEventListener('keydown', (e: KeyboardEvent) => {
-      if (e.key === 'Enter' && !executeBtn.disabled) {
+      if (!e.isComposing && e.key === 'Enter' && isGateSatisfied()) {
         e.preventDefault()
-        ctx.closeModal()
-        ctx.onConfirm()
+        triggerConfirm()
       }
     })
   }
@@ -222,8 +258,7 @@ export function openStudioDangerSqlModal(ctx: StudioDangerSqlModalContext): void
   })
 
   executeBtn.addEventListener('click', () => {
-    ctx.closeModal()
-    ctx.onConfirm()
+    triggerConfirm()
   })
 
   // Mount modal

@@ -18,6 +18,7 @@ import type {
 } from '../protocol.js'
 import { fuzzyMatchScore, setButtonLoading } from './db-icons.js'
 import { DEFAULT_RPC_TIMEOUT_MS } from '../shared-constants.js'
+import { t } from '../shared-i18n.js'
 import { bindCtrlWheelHorizontalScroll } from '../shared-wheel-scroll.js'
 
 export {
@@ -35,7 +36,11 @@ export {
 } from './import-modal.js'
 
 export interface StudioModalMountContext {
-  mountModal: (modalEl: HTMLElement, canClose?: () => boolean) => HTMLDivElement | null
+  mountModal: (
+    modalEl: HTMLElement,
+    canClose?: () => boolean,
+    onDismiss?: () => void
+  ) => HTMLDivElement | null
   closeModal: () => void
 }
 
@@ -96,6 +101,7 @@ export interface StudioCommandPaletteContext extends StudioModalMountContext {
   handleRefreshAction: () => Promise<void>
   openShortcutsModal: () => void
   openFeedbackModal: (initialKind?: 'bug' | 'feature') => void
+  openLanguagePicker?: () => void
   openSavedQueriesModal?: () => void
   onThemeToggled?: (isLight: boolean) => void
 }
@@ -103,7 +109,7 @@ export interface StudioCommandPaletteContext extends StudioModalMountContext {
 export function openStudioCreateTableModal(ctx: StudioCreateTableModalContext): void {
   const conn = ctx.activeConnection
   if (!conn || conn.readOnly || conn.driver === 'redis') {
-    ctx.updateStatus('Cannot create tables on this connection')
+    ctx.updateStatus(t('studio.createTable.cannotCreate'))
     return
   }
   const driver = conn.driver
@@ -139,7 +145,9 @@ export function openStudioCreateTableModal(ctx: StudioCreateTableModalContext): 
   head.className = 'datanoa-modal-head'
   const headTitle = document.createElement('span')
   headTitle.id = 'datanoa-create-table-modal-title'
-  headTitle.textContent = isMongo ? 'Create New Collection' : 'Create New Table'
+  headTitle.textContent = isMongo
+    ? t('studio.createTable.titleCollection')
+    : t('studio.createTable.titleTable')
   modal.setAttribute('aria-labelledby', headTitle.id)
   const badge = document.createElement('span')
   badge.className = 'datanoa-badge datanoa-badge-pk'
@@ -163,8 +171,13 @@ export function openStudioCreateTableModal(ctx: StudioCreateTableModalContext): 
   tableNameInput.type = 'text'
   tableNameInput.id = 'datanoa-create-table-name-input'
   tableNameInput.className = 'datanoa-filter-input'
-  tableNameInput.placeholder = isMongo ? 'Collection name (e.g. users)' : 'Table name (e.g. users)'
-  tableNameInput.setAttribute('aria-label', isMongo ? 'Collection name' : 'Table name')
+  tableNameInput.placeholder = isMongo
+    ? t('studio.createTable.collectionNamePlaceholder')
+    : t('studio.createTable.tableNamePlaceholder')
+  tableNameInput.setAttribute(
+    'aria-label',
+    isMongo ? t('studio.createTable.collectionNameAria') : t('studio.createTable.tableNameAria')
+  )
   tableNameInput.value = isMongo ? 'new_collection' : 'new_table'
   tableNameInput.style.flex = '2'
 
@@ -172,8 +185,8 @@ export function openStudioCreateTableModal(ctx: StudioCreateTableModalContext): 
   schemaInput.type = 'text'
   schemaInput.id = 'datanoa-create-table-schema-input'
   schemaInput.className = 'datanoa-filter-input'
-  schemaInput.placeholder = 'Schema (optional)'
-  schemaInput.setAttribute('aria-label', 'Schema name')
+  schemaInput.placeholder = t('studio.createTable.schemaPlaceholder')
+  schemaInput.setAttribute('aria-label', t('studio.createTable.schemaAria'))
   schemaInput.value =
     driver !== 'sqlite' && driver !== 'libsql' && driver !== 'd1' && !isMongo
       ? ctx.activeSchema || ''
@@ -192,11 +205,11 @@ export function openStudioCreateTableModal(ctx: StudioCreateTableModalContext): 
   colsHeader.style.justifyContent = 'space-between'
   colsHeader.style.alignItems = 'center'
   const colsTitle = document.createElement('strong')
-  colsTitle.textContent = 'Columns'
+  colsTitle.textContent = t('studio.createTable.columnsHeading')
   const addColBtn = document.createElement('button')
   addColBtn.type = 'button'
   addColBtn.className = 'datanoa-btn datanoa-btn-sm'
-  addColBtn.textContent = '+ Add Column'
+  addColBtn.textContent = t('studio.createTable.addColumn')
   colsHeader.appendChild(colsTitle)
   colsHeader.appendChild(addColBtn)
   body.appendChild(colsHeader)
@@ -208,8 +221,23 @@ export function openStudioCreateTableModal(ctx: StudioCreateTableModalContext): 
   }
   const colTable = document.createElement('table')
   colTable.className = 'datanoa-matrix-table datanoa-struct-grid'
-  colTable.innerHTML =
-    '<thead><tr><th>Name</th><th>Type</th><th>PK</th><th>AI</th><th>Null</th><th>Default</th><th></th></tr></thead>'
+  const colThead = document.createElement('thead')
+  const colHeadRow = document.createElement('tr')
+  for (const label of [
+    t('studio.createTable.colName'),
+    t('studio.createTable.colType'),
+    t('studio.createTable.colPk'),
+    t('studio.createTable.colAi'),
+    t('studio.createTable.colNull'),
+    t('studio.createTable.colDefault'),
+    '',
+  ]) {
+    const th = document.createElement('th')
+    th.textContent = label
+    colHeadRow.appendChild(th)
+  }
+  colThead.appendChild(colHeadRow)
+  colTable.appendChild(colThead)
   const colTbody = document.createElement('tbody')
   colTable.appendChild(colTbody)
   colTableWrap.appendChild(colTable)
@@ -218,7 +246,9 @@ export function openStudioCreateTableModal(ctx: StudioCreateTableModalContext): 
 
   const ddlLabel = document.createElement('div')
   ddlLabel.style.fontWeight = '600'
-  ddlLabel.textContent = isMongo ? 'Command Preview:' : 'Live CREATE TABLE Preview:'
+  ddlLabel.textContent = isMongo
+    ? t('studio.createTable.commandPreview')
+    : t('studio.createTable.livePreview')
   const ddlPre = document.createElement('pre')
   ddlPre.className = 'datanoa-modal-sql'
   body.appendChild(ddlLabel)
@@ -229,11 +259,13 @@ export function openStudioCreateTableModal(ctx: StudioCreateTableModalContext): 
   const cancelBtn = document.createElement('button')
   cancelBtn.type = 'button'
   cancelBtn.className = 'datanoa-btn datanoa-btn-sm'
-  cancelBtn.textContent = 'Cancel'
+  cancelBtn.textContent = t('common.cancel')
   const createBtn = document.createElement('button')
   createBtn.type = 'button'
   createBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-btn-primary'
-  createBtn.textContent = isMongo ? 'Create Collection' : 'Create Table'
+  createBtn.textContent = isMongo
+    ? t('studio.createTable.createCollectionBtn')
+    : t('studio.createTable.createTableBtn')
   actions.appendChild(cancelBtn)
   actions.appendChild(createBtn)
 
@@ -243,7 +275,7 @@ export function openStudioCreateTableModal(ctx: StudioCreateTableModalContext): 
       if (isMongo) {
         const colName = tableNameInput.value.trim()
         if (!colName) {
-          throw new Error('Collection name is required.')
+          throw new Error(t('studio.createTable.collectionNameRequired'))
         }
         currentSql = `db.createCollection(${JSON.stringify(colName)});`
       } else {
@@ -277,7 +309,7 @@ export function openStudioCreateTableModal(ctx: StudioCreateTableModalContext): 
       nameInp.className = 'datanoa-struct-cell-input'
       nameInp.value = col.name
       nameInp.placeholder = 'column_name'
-      nameInp.setAttribute('aria-label', `Column ${idx + 1} name`)
+      nameInp.setAttribute('aria-label', t('studio.createTable.nameAria', { index: idx + 1 }))
       nameInp.addEventListener('input', () => {
         col.name = nameInp.value
         updatePreview()
@@ -289,8 +321,8 @@ export function openStudioCreateTableModal(ctx: StudioCreateTableModalContext): 
       typeInp.type = 'text'
       typeInp.className = 'datanoa-struct-cell-input'
       typeInp.value = col.dataType
-      typeInp.placeholder = 'TEXT / INTEGER'
-      typeInp.setAttribute('aria-label', `Column ${idx + 1} type`)
+      typeInp.placeholder = t('studio.createTable.typePlaceholder')
+      typeInp.setAttribute('aria-label', t('studio.createTable.typeAria', { index: idx + 1 }))
       typeInp.addEventListener('input', () => {
         col.dataType = typeInp.value
         updatePreview()
@@ -301,7 +333,7 @@ export function openStudioCreateTableModal(ctx: StudioCreateTableModalContext): 
       const pkCb = document.createElement('input')
       pkCb.type = 'checkbox'
       pkCb.checked = Boolean(col.isPrimaryKey)
-      pkCb.setAttribute('aria-label', `Column ${idx + 1} primary key`)
+      pkCb.setAttribute('aria-label', t('studio.createTable.pkAria', { index: idx + 1 }))
       pkCb.addEventListener('change', () => {
         col.isPrimaryKey = pkCb.checked
         if (col.isPrimaryKey) col.nullable = false
@@ -314,7 +346,7 @@ export function openStudioCreateTableModal(ctx: StudioCreateTableModalContext): 
       const aiCb = document.createElement('input')
       aiCb.type = 'checkbox'
       aiCb.checked = Boolean(col.isAutoIncrement)
-      aiCb.setAttribute('aria-label', `Column ${idx + 1} auto increment`)
+      aiCb.setAttribute('aria-label', t('studio.createTable.autoIncrementAria', { index: idx + 1 }))
       aiCb.addEventListener('change', () => {
         col.isAutoIncrement = aiCb.checked
         updatePreview()
@@ -326,7 +358,7 @@ export function openStudioCreateTableModal(ctx: StudioCreateTableModalContext): 
       nullCb.type = 'checkbox'
       nullCb.checked = col.nullable !== false
       nullCb.disabled = Boolean(col.isPrimaryKey)
-      nullCb.setAttribute('aria-label', `Column ${idx + 1} nullable`)
+      nullCb.setAttribute('aria-label', t('studio.createTable.nullableAria', { index: idx + 1 }))
       nullCb.addEventListener('change', () => {
         col.nullable = nullCb.checked
         updatePreview()
@@ -338,8 +370,8 @@ export function openStudioCreateTableModal(ctx: StudioCreateTableModalContext): 
       defInp.type = 'text'
       defInp.className = 'datanoa-struct-cell-input'
       defInp.value = col.defaultValue || ''
-      defInp.placeholder = 'Default...'
-      defInp.setAttribute('aria-label', `Column ${idx + 1} default value`)
+      defInp.placeholder = t('studio.createTable.defaultPlaceholder')
+      defInp.setAttribute('aria-label', t('studio.createTable.defaultAria', { index: idx + 1 }))
       defInp.addEventListener('input', () => {
         col.defaultValue = defInp.value
         updatePreview()
@@ -351,7 +383,7 @@ export function openStudioCreateTableModal(ctx: StudioCreateTableModalContext): 
       rmBtn.type = 'button'
       rmBtn.className = 'datanoa-btn datanoa-btn-sm'
       rmBtn.textContent = '×'
-      rmBtn.setAttribute('aria-label', `Remove column ${col.name || idx + 1}`)
+      rmBtn.setAttribute('aria-label', t('studio.createTable.removeColTitle', { col: col.name || idx + 1 }))
       rmBtn.disabled = columns.length <= 1
       rmBtn.addEventListener('click', () => {
         if (columns.length <= 1) return
@@ -400,9 +432,9 @@ export function openStudioCreateTableModal(ctx: StudioCreateTableModalContext): 
     execErrBox.style.display = 'none'
     cancelBtn.disabled = true
     addColBtn.disabled = true
-    setButtonLoading(createBtn, true, 'Creating... 0.0s')
+    setButtonLoading(createBtn, true, t('studio.createTable.creatingStart'))
     const stopTimer = ctx.createElapsedTimer((elapsedText) => {
-      setButtonLoading(createBtn, true, `Creating... ${elapsedText}`)
+      setButtonLoading(createBtn, true, t('studio.createTable.creatingElapsed', { elapsed: elapsedText }))
     })
 
     void (async () => {
@@ -426,7 +458,7 @@ export function openStudioCreateTableModal(ctx: StudioCreateTableModalContext): 
         addColBtn.disabled = false
         updatePreview()
         const msg = err instanceof Error ? err.message : String(err)
-        execErrBox.textContent = `Create Table failed: ${msg}`
+        execErrBox.textContent = t('studio.createTable.failed', { message: msg })
         execErrBox.style.display = 'block'
         return
       }
@@ -438,7 +470,7 @@ export function openStudioCreateTableModal(ctx: StudioCreateTableModalContext): 
           await ctx.onTableCreated(connId, targetName, targetSchema, currentSql)
         } catch (err: unknown) {
           const msg = err instanceof Error ? err.message : String(err)
-          ctx.updateStatus(`Table created, but refresh failed: ${msg}`)
+          ctx.updateStatus(t('studio.createTable.refreshFailed', { message: msg }))
         }
       }
     })()
@@ -465,7 +497,7 @@ export function buildDangerTableCommand(
   if (driver === 'mongodb') {
     const cleanName = String(item.name || '').trim()
     if (!cleanName) {
-      throw new Error('Collection name is required.')
+      throw new Error(t('studio.dangerTable.collectionNameRequired'))
     }
     const colCall = `db.getCollection(${JSON.stringify(cleanName)})`
     return action === 'truncate' ? `${colCall}.deleteMany({});` : `${colCall}.drop();`
@@ -482,7 +514,7 @@ export function openStudioDangerTableModal(
 ): void {
   const conn = ctx.activeConnection
   if (!conn || conn.readOnly || conn.driver === 'redis') {
-    ctx.updateStatus('Cannot run destructive table operation on a Read-Only or Redis connection')
+    ctx.updateStatus(t('studio.dangerTable.readOnlyOrRedis'))
     return
   }
   const driver = conn.driver
@@ -492,16 +524,25 @@ export function openStudioDangerTableModal(
     sql = buildDangerTableCommand(action, item, driver)
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err)
-    ctx.showQueryBanner('error', 'Operation Unavailable', msg)
+    ctx.showQueryBanner('error', t('studio.dangerTable.unavailable'), msg)
     return
   }
 
   let isExecuting = false
-  const objectLabel = isMongo ? 'Collection' : item.kind === 'view' ? 'View' : 'Table'
+  const objectLabel = isMongo
+    ? t('studio.dangerTable.objCollection')
+    : item.kind === 'view'
+      ? t('studio.dangerTable.objView')
+      : t('studio.dangerTable.objTable')
+  const objectType = isMongo
+    ? t('studio.dangerTable.objCollectionLower')
+    : item.kind === 'view'
+      ? t('studio.dangerTable.objViewLower')
+      : t('studio.dangerTable.objTableLower')
   const actionTitle =
     action === 'truncate'
-      ? `Truncate ${objectLabel} "${item.name}"`
-      : `Drop ${objectLabel} "${item.name}"`
+      ? t('studio.dangerTable.truncateTitle', { objectLabel, name: item.name })
+      : t('studio.dangerTable.dropTitle', { objectLabel, name: item.name })
 
   const modal = document.createElement('div')
   modal.className = 'datanoa-danger-modal'
@@ -518,9 +559,9 @@ export function openStudioDangerTableModal(
   badge.textContent =
     action === 'truncate'
       ? isMongo
-        ? 'DELETE ALL DOCUMENTS'
-        : 'DELETE ALL ROWS'
-      : 'PERMANENT DROP'
+        ? t('studio.dangerTable.badgeDeleteDocs')
+        : t('studio.dangerTable.badgeDeleteRows')
+      : t('studio.dangerTable.badgeDrop')
   head.appendChild(titleEl)
   head.appendChild(badge)
 
@@ -531,16 +572,17 @@ export function openStudioDangerTableModal(
   if (normalizedTag === 'prod' || normalizedTag === 'production') {
     const prodWarn = document.createElement('div')
     prodWarn.className = 'datanoa-modal-box error'
-    prodWarn.textContent =
-      'PRODUCTION CONNECTION WARNING: This action is irreversible and will immediately affect production data.'
+    prodWarn.textContent = t('studio.dangerTable.prodWarn')
     body.appendChild(prodWarn)
   }
 
   const desc = document.createElement('div')
   desc.textContent =
     action === 'truncate'
-      ? `This will permanently remove all ${isMongo ? 'documents' : 'rows'} from "${item.name}". Type the exact ${objectLabel.toLowerCase()} name below to confirm.`
-      : `This will permanently drop ${objectLabel.toLowerCase()} "${item.name}" and its data. Type the exact name below to confirm.`
+      ? isMongo
+        ? t('studio.dangerTable.descTruncateDocs', { name: item.name, objectType })
+        : t('studio.dangerTable.descTruncateRows', { name: item.name, objectType })
+      : t('studio.dangerTable.descDrop', { objectType, name: item.name })
   body.appendChild(desc)
 
   const sqlPre = document.createElement('pre')
@@ -552,8 +594,11 @@ export function openStudioDangerTableModal(
   confirmInput.type = 'text'
   confirmInput.id = 'datanoa-danger-table-confirm-input'
   confirmInput.className = 'datanoa-filter-input'
-  confirmInput.placeholder = `Type "${item.name}" to enable confirmation`
-  confirmInput.setAttribute('aria-label', `Confirm ${objectLabel.toLowerCase()} name "${item.name}"`)
+  confirmInput.placeholder = t('studio.dangerTable.confirmPlaceholder', { name: item.name })
+  confirmInput.setAttribute(
+    'aria-label',
+    t('studio.dangerTable.confirmAria', { objectType, name: item.name })
+  )
   body.appendChild(confirmInput)
 
   const execErrBox = document.createElement('div')
@@ -566,12 +611,14 @@ export function openStudioDangerTableModal(
   const cancelBtn = document.createElement('button')
   cancelBtn.type = 'button'
   cancelBtn.className = 'datanoa-btn datanoa-btn-sm'
-  cancelBtn.textContent = 'Cancel'
+  cancelBtn.textContent = t('common.cancel')
   const confirmBtn = document.createElement('button')
   confirmBtn.type = 'button'
   confirmBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-btn-danger-solid'
   confirmBtn.textContent =
-    action === 'truncate' ? `Truncate ${objectLabel}` : `Drop ${objectLabel}`
+    action === 'truncate'
+      ? t('studio.dangerTable.truncateBtn', { objectLabel })
+      : t('studio.dangerTable.dropBtn', { objectLabel })
   confirmBtn.disabled = true
   actions.appendChild(cancelBtn)
   actions.appendChild(confirmBtn)
@@ -591,9 +638,9 @@ export function openStudioDangerTableModal(
     execErrBox.style.display = 'none'
     cancelBtn.disabled = true
     confirmInput.disabled = true
-    setButtonLoading(confirmBtn, true, 'Executing... 0.0s')
+    setButtonLoading(confirmBtn, true, t('studio.dangerTable.executingStart'))
     const stopTimer = ctx.createElapsedTimer((elapsedText) => {
-      setButtonLoading(confirmBtn, true, `Executing... ${elapsedText}`)
+      setButtonLoading(confirmBtn, true, t('studio.dangerTable.executingElapsed', { elapsed: elapsedText }))
     })
 
     void (async () => {
@@ -617,7 +664,7 @@ export function openStudioDangerTableModal(
         confirmInput.disabled = false
         confirmBtn.disabled = confirmInput.value.trim() !== item.name
         const msg = err instanceof Error ? err.message : String(err)
-        execErrBox.textContent = `Execution failed: ${msg}`
+        execErrBox.textContent = t('studio.dangerTable.executionFailed', { message: msg })
         execErrBox.style.display = 'block'
         return
       }
@@ -629,7 +676,7 @@ export function openStudioDangerTableModal(
           await ctx.onDangerActionSucceeded(connId, action, item, actionTitle, sql)
         } catch (err: unknown) {
           const msg = err instanceof Error ? err.message : String(err)
-          ctx.updateStatus(`${actionTitle} succeeded, but refresh failed: ${msg}`)
+          ctx.updateStatus(t('studio.dangerTable.refreshFailed', { title: actionTitle, message: msg }))
         }
       }
     })()
@@ -653,21 +700,22 @@ export function openStudioCommandPalette(ctx: StudioCommandPaletteContext): void
   }
 
   const kindCategory: Record<SchemaObjectKind, string> = {
-    table: 'Table',
-    view: 'View',
-    materialized_view: 'Mat View',
-    function: 'Function',
-    procedure: 'Procedure',
-    trigger: 'Trigger',
-    sequence: 'Sequence',
-    type: 'Type',
+    table: t('studio.dangerTable.objTable'),
+    view: t('studio.dangerTable.objView'),
+    materialized_view: t('studio.sidebar.groupMaterializedViews'),
+    function: t('studio.sidebar.groupFunctions'),
+    procedure: t('studio.sidebar.groupProcedures'),
+    trigger: t('studio.sidebar.groupTriggers'),
+    sequence: t('studio.sidebar.groupSequences'),
+    type: t('studio.sidebar.groupTypes'),
   }
 
+  const commandCategory = t('studio.cmd.catCommand')
   const entries: PaletteEntry[] = []
   for (const obj of ctx.schemaObjects) {
     entries.push({
       label: obj.schema ? `${obj.schema}.${obj.name}` : obj.name,
-      category: kindCategory[obj.kind] || 'Table',
+      category: kindCategory[obj.kind] || t('studio.dangerTable.objTable'),
       searchText: `${obj.name} ${obj.schema || ''} ${obj.kind}`,
       run: () => {
         ctx.selectSidebarObject(obj)
@@ -678,7 +726,7 @@ export function openStudioCommandPalette(ctx: StudioCommandPaletteContext): void
     const folderBadge = conn.folder ? ` [${conn.folder}]` : ''
     entries.push({
       label: `${conn.name} (${conn.driver})${folderBadge}`,
-      category: 'Connection',
+      category: t('studio.cmd.catConnection'),
       searchText: `${conn.name} ${conn.driver} connection ${conn.folder || ''} ${conn.workspaceScope || ''}`,
       run: () => {
         ctx.selectConnection(conn.id)
@@ -687,29 +735,29 @@ export function openStudioCommandPalette(ctx: StudioCommandPaletteContext): void
   }
   entries.push(
     {
-      label: 'New Database Connection...',
-      category: 'Command',
-      searchText: 'new add connect database connection server uri',
+      label: t('studio.cmd.newConn'),
+      category: commandCategory,
+      searchText: 'New Database Connection new add connect database connection server uri',
       run: () => ctx.openConnectionModal(),
     },
     {
-      label: 'Format SQL (Shift+Alt+F)',
-      category: 'Command',
-      searchText: 'format sql prettify',
+      label: t('studio.cmd.formatSql'),
+      category: commandCategory,
+      searchText: 'Format SQL format sql prettify',
       run: () => ctx.formatSqlInConsole(),
     },
     {
-      label: 'New Table...',
-      category: 'Command',
-      searchText: 'new create table',
+      label: t('studio.cmd.newTable'),
+      category: commandCategory,
+      searchText: 'New Table new create table',
       run: () => ctx.openCreateTableModal(),
     },
     ...(ctx.openImportDataModal
       ? [
           {
-            label: 'Import CSV / JSON File...',
-            category: 'Command',
-            searchText: 'import csv tsv json ndjson file upload load rows',
+            label: t('studio.cmd.importFile'),
+            category: commandCategory,
+            searchText: 'Import CSV JSON File import csv tsv json ndjson file upload load rows',
             run: () => ctx.openImportDataModal?.(),
           },
         ]
@@ -717,9 +765,9 @@ export function openStudioCommandPalette(ctx: StudioCommandPaletteContext): void
     ...(ctx.openExportSchemaDdl
       ? [
           {
-            label: 'Export Full Schema DDL (.sql)...',
-            category: 'Command',
-            searchText: 'export full schema ddl sql database dump backup',
+            label: t('studio.cmd.exportDdl'),
+            category: commandCategory,
+            searchText: 'Export Full Schema DDL export full schema ddl sql database dump backup',
             run: () => ctx.openExportSchemaDdl?.(),
           },
         ]
@@ -727,53 +775,53 @@ export function openStudioCommandPalette(ctx: StudioCommandPaletteContext): void
     ...(ctx.openDriverManagerModal
       ? [
           {
-            label: 'Driver Manager (BYOD Drivers)...',
-            category: 'Command',
-            searchText: 'driver manager byod install oracle mssql mongodb duckdb snowflake bigquery',
+            label: t('studio.cmd.driverManager'),
+            category: commandCategory,
+            searchText: 'Driver Manager BYOD Drivers driver manager byod install oracle mssql mongodb duckdb snowflake bigquery',
             run: () => ctx.openDriverManagerModal?.(),
           },
         ]
       : []),
     {
-      label: 'Toggle Sidebar / Horizontal Top Bar',
-      category: 'Command',
-      searchText: 'toggle sidebar topbar layout',
+      label: t('studio.cmd.toggleSidebar'),
+      category: commandCategory,
+      searchText: 'Toggle Sidebar Horizontal Top Bar toggle sidebar topbar layout',
       run: () => ctx.setSidebarCollapsed(!ctx.sidebarCollapsed, true),
     },
     {
-      label: 'Switch View Mode: Split View',
-      category: 'Command',
-      searchText: 'view mode split',
+      label: t('studio.cmd.switchSplit'),
+      category: commandCategory,
+      searchText: 'Switch View Mode Split View view mode split',
       run: () => ctx.switchMode('split'),
     },
     {
-      label: 'Switch View Mode: Data Grid',
-      category: 'Command',
-      searchText: 'view mode data grid',
+      label: t('studio.cmd.switchGrid'),
+      category: commandCategory,
+      searchText: 'Switch View Mode Data Grid view mode data grid',
       run: () => ctx.switchMode('grid'),
     },
     {
-      label: 'Switch View Mode: SQL Console',
-      category: 'Command',
-      searchText: 'view mode sql console',
+      label: t('studio.cmd.switchSql'),
+      category: commandCategory,
+      searchText: 'Switch View Mode SQL Console view mode sql console',
       run: () => ctx.switchMode('sql'),
     },
     {
-      label: 'Switch View Mode: Schema Inspector',
-      category: 'Command',
-      searchText: 'view mode schema inspector structure',
+      label: t('studio.cmd.switchInspector'),
+      category: commandCategory,
+      searchText: 'Switch View Mode Schema Inspector view mode schema inspector structure',
       run: () => ctx.switchMode('inspector'),
     },
     {
-      label: 'Switch View Mode: ER Diagram',
-      category: 'Command',
-      searchText: 'view mode er diagram entity relationship schema graph',
+      label: t('studio.cmd.switchEr'),
+      category: commandCategory,
+      searchText: 'Switch View Mode ER Diagram view mode er diagram entity relationship schema graph',
       run: () => ctx.switchMode('er'),
     },
     {
-      label: 'Toggle Query History',
-      category: 'Command',
-      searchText: 'query history drawer',
+      label: t('studio.cmd.toggleHistory'),
+      category: commandCategory,
+      searchText: 'Toggle Query History query history drawer',
       run: () => {
         void ctx.toggleQueryHistory()
       },
@@ -781,31 +829,31 @@ export function openStudioCommandPalette(ctx: StudioCommandPaletteContext): void
     ...(ctx.openSavedQueriesModal
       ? [
           {
-            label: 'Saved Queries / SQL Snippets...',
-            category: 'Command',
-            searchText: 'saved queries snippets library sql bookmark insert load',
+            label: t('studio.cmd.savedQueries'),
+            category: commandCategory,
+            searchText: 'Saved Queries SQL Snippets saved queries snippets library sql bookmark insert load',
             run: () => ctx.openSavedQueriesModal?.(),
           },
         ]
       : []),
     {
-      label: 'Refresh Schema',
-      category: 'Command',
-      searchText: 'refresh reload schema',
+      label: t('studio.cmd.refreshSchema'),
+      category: commandCategory,
+      searchText: 'Refresh Schema refresh reload schema',
       run: () => {
         void ctx.handleRefreshAction()
       },
     },
     {
-      label: 'Keyboard Shortcuts (?)',
-      category: 'Command',
-      searchText: 'keyboard shortcuts help cheatsheet',
+      label: t('studio.cmd.shortcuts'),
+      category: commandCategory,
+      searchText: 'Keyboard Shortcuts keyboard shortcuts help cheatsheet',
       run: () => ctx.openShortcutsModal(),
     },
     {
-      label: 'Toggle Light / Dark Theme',
-      category: 'Command',
-      searchText: 'toggle theme light dark appearance mode color scheme',
+      label: t('studio.cmd.toggleTheme'),
+      category: commandCategory,
+      searchText: 'Toggle Light Dark Theme toggle theme light dark appearance mode color scheme',
       run: () => {
         if (typeof document !== 'undefined') {
           const isLight = !document.documentElement.classList.contains('light')
@@ -819,9 +867,9 @@ export function openStudioCommandPalette(ctx: StudioCommandPaletteContext): void
       },
     },
     {
-      label: 'Report Bug / Request Feature...',
-      category: 'Command',
-      searchText: 'report bug issue feedback feature request github',
+      label: t('studio.cmd.reportFeedback'),
+      category: commandCategory,
+      searchText: 'Report Bug Request Feature report bug issue feedback feature request github',
       run: () => ctx.openFeedbackModal(),
     }
   )
@@ -829,23 +877,31 @@ export function openStudioCommandPalette(ctx: StudioCommandPaletteContext): void
   const paletteActiveConn = ctx.activeConnection
   if (paletteActiveConn) {
     entries.push({
-      label: 'Edit Active Connection...',
-      category: 'Command',
-      searchText: 'edit configure connection server',
+      label: t('studio.cmd.editActiveConn'),
+      category: commandCategory,
+      searchText: 'Edit Active Connection edit configure connection server',
       run: () => ctx.openConnectionModal(paletteActiveConn),
+    })
+  }
+  if (ctx.openLanguagePicker) {
+    entries.push({
+      label: t('common.language.switchCommand'),
+      category: commandCategory,
+      searchText: `${t('common.language.switchKeywords')} Switch UI Language locale translate i18n`, // i18n-ignore: Bilingual English fallback aliases for cross-locale Command Palette matching
+      run: () => ctx.openLanguagePicker?.(),
     })
   }
 
   const modal = document.createElement('div')
   modal.className = 'datanoa-cmd-palette'
-  modal.setAttribute('aria-label', 'Command Palette')
+  modal.setAttribute('aria-label', t('studio.cmd.title'))
 
   const searchInp = document.createElement('input')
   searchInp.type = 'search'
   searchInp.id = 'datanoa-cmd-palette-search'
   searchInp.className = 'datanoa-cmd-palette-input datanoa-filter-input'
-  searchInp.placeholder = 'Jump to table, connection, or command...'
-  searchInp.setAttribute('aria-label', 'Search tables, connections, or commands')
+  searchInp.placeholder = t('studio.cmd.searchPlaceholder')
+  searchInp.setAttribute('aria-label', t('studio.cmd.searchAria'))
 
   const listEl = document.createElement('div')
   listEl.className = 'datanoa-cmd-palette-list'
@@ -856,7 +912,7 @@ export function openStudioCommandPalette(ctx: StudioCommandPaletteContext): void
   const renderMatches = (scrollActiveIntoView = false) => {
     const q = searchInp.value.trim()
     filtered = entries
-      .map((e) => ({ entry: e, score: fuzzyMatchScore(q, `${e.label} ${e.searchText}`) }))
+      .map((e) => ({ entry: e, score: fuzzyMatchScore(q, `${e.label} ${e.category} ${e.searchText}`) }))
       .filter((x) => x.score > 0)
       .sort((a, b) => b.score - a.score)
       .slice(0, 40)
@@ -868,7 +924,7 @@ export function openStudioCommandPalette(ctx: StudioCommandPaletteContext): void
       const empty = document.createElement('div')
       empty.className = 'datanoa-cell-null'
       empty.style.padding = '10px'
-      empty.textContent = 'No matching tables, connections, or commands.'
+      empty.textContent = t('studio.cmd.empty')
       listEl.appendChild(empty)
       return
     }
@@ -940,12 +996,12 @@ export function openStudioShortcutsModal(ctx: StudioModalMountContext): void {
   head.className = 'datanoa-modal-head'
   const titleEl = document.createElement('span')
   titleEl.id = 'datanoa-shortcuts-modal-title'
-  titleEl.textContent = 'Keyboard Shortcuts'
+  titleEl.textContent = t('studio.shortcuts.title')
   modal.setAttribute('aria-labelledby', titleEl.id)
   const closeBtn = document.createElement('button')
   closeBtn.type = 'button'
   closeBtn.className = 'datanoa-btn datanoa-btn-sm'
-  closeBtn.textContent = 'Close'
+  closeBtn.textContent = t('common.close')
   closeBtn.addEventListener('click', () => ctx.closeModal())
   head.appendChild(titleEl)
   head.appendChild(closeBtn)
@@ -958,39 +1014,39 @@ export function openStudioShortcutsModal(ctx: StudioModalMountContext): void {
     items: ReadonlyArray<[string, string]>
   }> = [
     {
-      title: 'SQL Console',
+      title: t('studio.shortcuts.catSql'),
       items: [
-        ['Ctrl+Enter / Cmd+Enter', 'Execute statement at caret (or selection)'],
-        ['Ctrl+Shift+Enter', 'Execute all statements in console'],
-        ['Ctrl+F / Ctrl+H', 'SQL Console: find & replace'],
-        ['Ctrl+Shift+[ / ]', 'Fold / Unfold SQL block'],
-        ['Shift+Alt+F', 'Format SQL in console'],
-        ['Tab / Ctrl+Right', 'Accept AI inline completion or full statement diff / next word'],
-        ['Ctrl+Alt+Right / Cmd+Alt+Right', 'Accept next line of AI inline suggestion'],
-        ['Alt+\\', 'Trigger AI Statement Edit (fix typos & complete)'],
+        ['Ctrl+Enter / Cmd+Enter', t('studio.shortcuts.sqlExecStmt')],
+        ['Ctrl+Shift+Enter', t('studio.shortcuts.sqlExecAll')],
+        ['Ctrl+F / Ctrl+H', t('studio.shortcuts.sqlFind')],
+        ['Ctrl+Shift+[ / ]', t('studio.shortcuts.sqlFold')],
+        ['Shift+Alt+F', t('studio.shortcuts.sqlFormat')],
+        ['Tab / Ctrl+Right', t('studio.shortcuts.sqlAcceptAi')],
+        ['Ctrl+Alt+Right / Cmd+Alt+Right', t('studio.shortcuts.sqlAcceptLine')],
+        ['Alt+\\', t('studio.shortcuts.sqlEditAi')],
       ],
     },
     {
-      title: 'Data Grid & Selection',
+      title: t('studio.shortcuts.catGrid'),
       items: [
-        ['Arrow / Shift+Arrow', 'Navigate cells & extend rectangular selection'],
-        ['Ctrl+A', 'Select all visible cells'],
-        ['Ctrl+C / Ctrl+V', 'Copy selected cells / Paste into cells or new rows'],
-        ['Ctrl+Shift+V', 'Paste clipboard rows as new staged row(s)'],
-        ['Enter / F2', 'Edit focused cell inline'],
-        ['Delete / Backspace', 'Set selected cells to NULL'],
-        ['Ctrl+F', 'Data Grid: find & highlight cells'],
-        ['Ctrl+S', 'Submit staged data edits or schema migration'],
-        ['Ctrl+Scroll', 'Horizontal pan across wide tables'],
-        ['Ctrl+Click (FK cell)', 'Jump to referenced Foreign Key row'],
+        ['Arrow / Shift+Arrow', t('studio.shortcuts.gridNav')],
+        ['Ctrl+A', t('studio.shortcuts.gridSelectAll')],
+        ['Ctrl+C / Ctrl+V', t('studio.shortcuts.gridCopyPaste')],
+        ['Ctrl+Shift+V', t('studio.shortcuts.gridAcceptPaste')],
+        ['Enter / F2', t('studio.shortcuts.gridEdit')],
+        ['Delete / Backspace', t('studio.shortcuts.gridSetNull')],
+        ['Ctrl+F', t('studio.shortcuts.gridFind')],
+        ['Ctrl+S', t('studio.shortcuts.gridSubmit')],
+        [t('studio.shortcuts.keyPan'), t('studio.shortcuts.gridPan')],
+        [t('studio.shortcuts.keyFkCell'), t('studio.shortcuts.gridFkJump')],
       ],
     },
     {
-      title: 'Studio Navigation',
+      title: t('studio.shortcuts.catNav'),
       items: [
-        ['Ctrl+K / Ctrl+P', 'Open Quick Switcher / Command Palette'],
-        ['Ctrl+/', 'Open Keyboard Shortcuts cheatsheet'],
-        ['Escape', 'Close active menu, popover, or modal'],
+        ['Ctrl+K / Ctrl+P', t('studio.shortcuts.navCmdPalette')],
+        ['Ctrl+/', t('studio.shortcuts.navShortcuts')],
+        ['Escape', t('studio.shortcuts.navEsc')],
       ],
     },
   ]

@@ -733,7 +733,10 @@ export class PostgresCopyInStream {
                 formatCsvCellValue(row[idx], { rowIndex, colIndex: idx + 1, columnName: col })
               )
             : this.columns.map((col, idx) =>
-                formatCsvCellValue(row[col], { rowIndex, colIndex: idx + 1, columnName: col })
+                formatCsvCellValue(
+                  Object.prototype.hasOwnProperty.call(row, col) ? row[col] : undefined,
+                  { rowIndex, colIndex: idx + 1, columnName: col }
+                )
               )
           const line = `${cells.join(',')}\n`
           const lineBytes = Buffer.byteLength(line, 'utf8')

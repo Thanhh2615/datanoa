@@ -231,6 +231,18 @@ export class SqliteSession implements IDatabaseSession {
   }
 
   async init(bypassCancelWait = false): Promise<void> {
+    const rawPath = typeof this.profile.filePath === 'string' ? this.profile.filePath : ''
+    if (
+      rawPath &&
+      rawPath !== ':memory:' &&
+      (/[\u0000-\u001f\u007f]/.test(rawPath) || /^[/\\]{2}/.test(rawPath.trim()))
+    ) {
+      throw new DatabaseDriverError(
+        'SQLite file path must not contain control characters or target remote UNC/SMB or device paths.',
+        'invalid_params',
+        'sqlite'
+      )
+    }
     await this.sendToWorker(
       'init',
       {

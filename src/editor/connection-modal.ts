@@ -17,6 +17,7 @@ import type {
   SslMode,
   TlsFailure,
 } from '../protocol.js'
+import { t, tp } from '../shared-i18n.js'
 import {
   renderSharedTlsFailureRemedy,
   runWithSshHostKeyRetry,
@@ -46,10 +47,13 @@ import { openStudioFilePickerModal } from './file-picker-modal.js'
 
 import { DEFAULT_RPC_TIMEOUT_MS } from '../shared-constants.js'
 import { isReservedFolderName, normalizeConnectionFolderKey } from '../shared-connection-order.js'
+import { getDriverCapabilityNotice } from '../shared-driver-capabilities.js'
 import {
   findCredentialAuthorityAtIndex,
   isCloudDatabaseHost,
+  isSensitiveUriParamKey,
   maskConnectionUriSecret as sharedMaskConnectionUriSecret,
+  scrubSensitiveText,
 } from '../shared-sql-safety.js'
 
 export function maskUriSecret(rawUri: string): string {
@@ -57,9 +61,6 @@ export function maskUriSecret(rawUri: string): string {
 }
 
 export const maskConnectionUriSecret = maskUriSecret
-
-const SENSITIVE_LIBSQL_QUERY_PARAM_RE =
-  /^(?:api[-_]?key|apikey|auth[-_]?token|authtoken|access[-_]?token|refresh[-_]?token|id[-_]?token|client[-_]?secret|private[-_]?key|credentials?|authorization|sig(?:nature)?|token|pass(?:word|wd|phrase)?|pwd|secret|key|jwt|bearer)$/i
 
 const FALLBACK_SECRET_QUERY_KV_RE =
   /([?&#])(?:[^=&\s#]*(?:api[-_]?key|apikey|auth[-_]?token|authtoken|access[-_]?token|refresh[-_]?token|id[-_]?token|client[-_]?secret|private[-_]?key|token|jwt|secret|pass(?:word|wd|phrase)?|pwd|bearer|credentials?|authorization|key)|sig(?:nature)?)=[^&\s#]*/gi
@@ -77,7 +78,10 @@ function stripEmbeddedSchemeCredentials(raw: string): string {
 }
 
 function scrubFallbackSecretUrlText(raw: string): string {
-  return stripEmbeddedSchemeCredentials(raw)
+  const scrubbed = scrubSensitiveText(stripEmbeddedSchemeCredentials(raw), {
+    stripOpaqueFragment: true,
+  })
+  return scrubbed
     .replace(FALLBACK_SECRET_QUERY_KV_RE, '$1')
     .replace(/\?&+/g, '?')
     .replace(/#&+/g, '#')
@@ -90,12 +94,16 @@ function scrubParsedUrlSecrets(parsed: URL): void {
   parsed.username = ''
   parsed.password = ''
   for (const key of Array.from(parsed.searchParams.keys())) {
-    if (SENSITIVE_LIBSQL_QUERY_PARAM_RE.test(key)) {
+    if (isSensitiveUriParamKey(key)) {
       parsed.searchParams.delete(key)
     }
   }
   if (parsed.hash.length > 1) {
     const rawFrag = parsed.hash.slice(1)
+    if (!rawFrag.includes('=')) {
+      parsed.hash = ''
+      return
+    }
     const qIdx = rawFrag.indexOf('?')
     const cleanPairs = (seg: string): string =>
       seg
@@ -110,10 +118,7 @@ function scrubParsedUrlSecrets(parsed: URL): void {
           } catch {
             // Keep rawKey when percent-decoding fails
           }
-          return !(
-            SENSITIVE_LIBSQL_QUERY_PARAM_RE.test(rawKey) ||
-            SENSITIVE_LIBSQL_QUERY_PARAM_RE.test(decodedKey)
-          )
+          return !(isSensitiveUriParamKey(rawKey) || isSensitiveUriParamKey(decodedKey))
         })
         .join('&')
     const cleaned =
@@ -131,7 +136,7 @@ function scrubParsedUrlSecrets(parsed: URL): void {
 function parseNetworkUrlSafely(rawWithScheme: string): URL | null {
   try {
     const direct = new URL(rawWithScheme)
-    if (direct.username === '' && direct.password === '' && direct.port !== '') {
+    if (direct.username === '' && direct.password === '') {
       const recovered = stripEmbeddedSchemeCredentials(rawWithScheme)
       if (recovered !== rawWithScheme) {
         return new URL(recovered)
@@ -181,12 +186,24 @@ const STUDIO_OPTIONS_DRIVERS: ReadonlySet<string> = new Set([
 
 const STUDIO_FILE_DB_DRIVERS: ReadonlySet<string> = new Set(['sqlite', 'duckdb'])
 
+const STUDIO_URL_FIELD_DRIVERS: ReadonlySet<string> = new Set([
+  'clickhouse',
+  'mongodb',
+  'elasticsearch',
+  'neo4j',
+  'custom',
+])
+
 function isStudioOptionsDriver(d: string): boolean {
   return STUDIO_OPTIONS_DRIVERS.has(d)
 }
 
 function isStudioFileDbDriver(d: string): boolean {
   return STUDIO_FILE_DB_DRIVERS.has(d)
+}
+
+function isStudioUrlFieldDriver(d: string): boolean {
+  return STUDIO_URL_FIELD_DRIVERS.has(d)
 }
 
 function extractScannedFolderName(rawPath: string): string {
@@ -327,7 +344,7 @@ export function openStudioConnectionModal(
   let discoveredEnvs: DiscoveredEnvConnection[] = []
   let discoveredDocker: DiscoveredDockerComposeConnection[] = []
   let discoveredFiles: DiscoveredSqliteFile[] = []
-  let discoveredDockerScopeLabel = 'Local Docker'
+  let discoveredDockerIsRemoteContext = false
   let discoveredSearch = ''
   const discoveryCollapsed: Record<'env' | 'docker' | 'sqlite', boolean | null> = {
     env: null,
@@ -528,8 +545,8 @@ export function openStudioConnectionModal(
   head.className = 'datanoa-modal-head'
   const headTitle = document.createElement('span')
   headTitle.textContent = isEdit
-    ? `Edit Connection — ${editProfile?.name ?? ''}`
-    : 'New Database Connection'
+    ? t('studio.connModal.editTitle', { name: editProfile?.name ?? '' })
+    : t('studio.connModal.newTitle')
   head.appendChild(headTitle)
 
   const body = document.createElement('div')
@@ -566,16 +583,13 @@ export function openStudioConnectionModal(
   uriBar.style.background = 'transparent'
   const uriLabel = document.createElement('div')
   uriLabel.className = 'datanoa-conn-section-label'
-  uriLabel.textContent = 'Quick Connect (Paste URI)'
+  uriLabel.textContent = t('studio.connModal.quickConnectHeader')
   const uriRow = document.createElement('div')
   uriRow.className = 'datanoa-conn-row'
-  const uriInp = createInput(
-    'postgres://, mysql://, mssql://, mongodb://, redis://, libsql://, clickhouse://, sqlite://...',
-    true
-  )
-  uriInp.setAttribute('aria-label', 'Paste connection URI')
+  const uriInp = createInput(t('studio.connModal.quickConnectPlaceholder'), true)
+  uriInp.setAttribute('aria-label', t('studio.connModal.quickConnectAria'))
   uriInp.classList.add('datanoa-conn-uri-input')
-  const parseBtn = createButton('Parse URI')
+  const parseBtn = createButton(t('studio.connModal.parseUriBtn'))
   uriRow.appendChild(uriInp)
   uriRow.appendChild(parseBtn)
   uriBar.appendChild(uriLabel)
@@ -589,22 +603,20 @@ export function openStudioConnectionModal(
   discoveryBar.className = 'datanoa-conn-discovery-bar'
   const discoveryLabel = document.createElement('span')
   discoveryLabel.className = 'datanoa-conn-section-label'
-  discoveryLabel.textContent = 'Auto-Discovery'
+  discoveryLabel.textContent = t('studio.connModal.autoDetectSection')
   const detectRow = document.createElement('div')
   detectRow.className = 'datanoa-conn-discovery-actions'
-  const quickBrowseDbBtn = createButton('Browse DB File...')
-  quickBrowseDbBtn.title = 'Browse and pick a local SQLite database file (.db, .sqlite, .sqlite3)'
-  const scanFolderBtn = createButton('Scan Folder...')
-  scanFolderBtn.title =
-    'Browse a folder on disk and scan it for .env, Docker Compose, and .db files'
-  const detectBtn = createButton('Auto-Detect (.env, Docker, .db)')
-  detectBtn.title =
-    'Scan current workspace folder(s) for .env & .db files plus local Docker Compose containers'
+  const quickBrowseDbBtn = createButton(t('studio.connModal.browseDbBtn'))
+  quickBrowseDbBtn.title = t('studio.connModal.browseDbTitle')
+  const scanFolderBtn = createButton(t('studio.connModal.scanFolderBtn'))
+  scanFolderBtn.title = t('studio.connModal.scanFolderTitle')
+  const detectBtn = createButton(t('studio.connModal.autoDetectBtn'))
+  detectBtn.title = t('studio.connModal.autoDetectTitle')
   let lastScannedFolder = ''
   scanFolderBtn.addEventListener('click', () => {
     if (isBusy) return
     void openStudioFilePickerModal(ctx, {
-      title: 'Select folder to scan',
+      title: t('studio.connModal.pickScanFolderTitle'),
       mode: 'folder',
       initialDir: lastScannedFolder || filePathInp.value.trim() || undefined,
     })
@@ -624,8 +636,7 @@ export function openStudioConnectionModal(
   discoveryBar.appendChild(detectRow)
   const discoveryScopeNote = document.createElement('div')
   discoveryScopeNote.className = 'datanoa-conn-hint'
-  discoveryScopeNote.textContent =
-    'Scans local workspace folders for .env / .db files · Plus local Docker containers.'
+  discoveryScopeNote.textContent = t('studio.connModal.autoDetectHintDefault')
   const discoveredBox = document.createElement('div')
   discoveredBox.className = 'datanoa-conn-discovered'
   discoveredBox.style.display = 'none'
@@ -638,7 +649,7 @@ export function openStudioConnectionModal(
   // ---- Engine grid ----
   const engineLabel = document.createElement('div')
   engineLabel.className = 'datanoa-conn-section-label'
-  engineLabel.textContent = 'Built-in Database Engines'
+  engineLabel.textContent = t('studio.connModal.builtInEngines')
   const engineGrid = document.createElement('div')
   engineGrid.className = 'datanoa-engine-grid'
   const engineTiles = new Map<DatabaseDriverType, HTMLButtonElement>()
@@ -682,7 +693,6 @@ export function openStudioConnectionModal(
   const byodStatusBanner = document.createElement('div')
   byodStatusBanner.className = 'datanoa-driver-mgr-byod'
   byodStatusBanner.style.display = 'none'
-  byodStatusBanner.style.marginTop = '8px'
 
   let byodRefreshSeq = 0
 
@@ -749,7 +759,7 @@ export function openStudioConnectionModal(
     titleSpan.style.gap = '7px'
     titleSpan.appendChild(createDbLogoSvg(driver))
     const titleTxt = document.createElement('span')
-    titleTxt.textContent = `${meta.label} — Local Driver Configuration (BYOD)`
+    titleTxt.textContent = t('studio.connModal.byodConfigHeading', { label: meta.label })
     titleSpan.appendChild(titleTxt)
 
     const statusPill = document.createElement('span')
@@ -757,10 +767,10 @@ export function openStudioConnectionModal(
       isVerified ? 'is-verified' : item?.status === 'local-error' ? 'is-error' : 'is-unconfigured'
     }`
     statusPill.textContent = isVerified
-      ? `Verified (${(item?.sha256 || '').slice(0, 10)}…)`
+      ? t('studio.connModal.byodVerifiedBadge', { sha: (item?.sha256 || '').slice(0, 10) })
       : item?.status === 'local-error'
-        ? 'Needs Re-Trust'
-        : 'Not Configured'
+        ? t('studio.connModal.byodNeedsRetrust')
+        : t('studio.connModal.byodNotConfigured')
     topRow.appendChild(titleSpan)
     topRow.appendChild(statusPill)
     byodStatusBanner.appendChild(topRow)
@@ -768,20 +778,26 @@ export function openStudioConnectionModal(
     const guideDesc = document.createElement('div')
     guideDesc.className = 'datanoa-driver-mgr-meta'
     guideDesc.textContent = isVerified
-      ? `Driver is verified and active from "${item?.resolvedEntry || defaultFolder}". You can enter your ${meta.label} host/credentials below and click Test Connection or Save & Connect.`
+      ? t('studio.connModal.byodVerifiedActive', {
+          entry: item?.resolvedEntry || defaultFolder,
+          label: meta.label,
+        })
       : npmPkg
-        ? `Choose a local folder for the ${meta.label} adapter, click "Create Folder & Copy Cmd", run the copied npm install command in Orca Terminal, then click "Inspect SHA-256" and "Trust & Verify".`
-        : `Choose a local folder for your custom adapter, click "Create Folder & Starter", edit index.mjs if needed, then click "Inspect SHA-256" and "Trust & Verify".`
+        ? t('studio.connModal.byodNpmNotice', { label: meta.label })
+        : t('studio.connModal.byodCustomNotice')
     byodStatusBanner.appendChild(guideDesc)
 
     // Folder input + Browse Folder button
     const folderRow = document.createElement('div')
     folderRow.className = 'datanoa-conn-row'
     const folderPathInp = createInput(defaultFolder, true)
-    folderPathInp.setAttribute('aria-label', `${meta.label} local driver folder path`)
+    folderPathInp.setAttribute(
+      'aria-label',
+      t('studio.connModal.byodFolderInputAria', { label: meta.label })
+    )
     folderPathInp.value = defaultFolder
     folderPathInp.style.flex = '1 1 220px'
-    const browseDriverDirBtn = createButton('Browse Folder...')
+    const browseDriverDirBtn = createButton(t('studio.connModal.browseFolderBtn'))
     folderRow.appendChild(folderPathInp)
     folderRow.appendChild(browseDriverDirBtn)
     byodStatusBanner.appendChild(folderRow)
@@ -794,16 +810,19 @@ export function openStudioConnectionModal(
     const cmdLabel = document.createElement('div')
     cmdLabel.className = 'datanoa-driver-mgr-meta'
     cmdLabel.textContent = npmPkg
-      ? `Terminal setup command (auto-updates with folder path above — installs "${npmPkg}"):`
-      : 'Terminal setup command (auto-updates with folder path above):'
+      ? t('studio.connModal.byodTermCmdWithPkg', { npmPkg })
+      : t('studio.connModal.byodTermCmdPlain')
     const cmdRow = document.createElement('div')
     cmdRow.className = 'datanoa-conn-row'
     const cmdInp = createInput('', true)
-    cmdInp.setAttribute('aria-label', `${meta.label} terminal setup command`)
+    cmdInp.setAttribute(
+      'aria-label',
+      t('studio.connModal.byodNpmCmdAria', { label: meta.label })
+    )
     cmdInp.readOnly = true
     cmdInp.style.flex = '1 1 220px'
     cmdInp.value = buildByodInstallCommand(driverId, folderPathInp.value, byodHostPlatform)
-    const copyCmdBtn = createButton('Copy Command')
+    const copyCmdBtn = createButton(t('studio.connModal.byodCopyCmd'))
     copyCmdBtn.addEventListener('click', () => {
       copyTextFallback(cmdInp.value, copyCmdBtn)
     })
@@ -824,7 +843,7 @@ export function openStudioConnectionModal(
     browseDriverDirBtn.addEventListener('click', () => {
       if (isBusy) return
       void openStudioFilePickerModal(ctx, {
-        title: `Select folder for ${meta.label} driver`,
+        title: t('studio.connModal.byodPickFolderTitle', { label: meta.label }),
         mode: 'folder',
         initialDir: folderPathInp.value.trim() || undefined,
       })
@@ -845,7 +864,10 @@ export function openStudioConnectionModal(
       const inspectBox = document.createElement('div')
       inspectBox.className = 'datanoa-modal-box'
       inspectBox.style.display = 'block'
-      inspectBox.textContent = `Inspected: ${pendingInspect.result.resolvedEntry} | SHA-256: ${pendingInspect.result.sha256} — Click "Trust & Verify" below to activate.`
+      inspectBox.textContent = t('studio.connModal.byodInspectedBanner', {
+        entry: pendingInspect.result.resolvedEntry,
+        sha: pendingInspect.result.sha256,
+      })
       byodStatusBanner.appendChild(inspectBox)
     }
 
@@ -853,20 +875,25 @@ export function openStudioConnectionModal(
     const btnRow = document.createElement('div')
     btnRow.className = 'datanoa-conn-row is-wrap'
     const autoSetupBtn = createButton(
-      npmPkg ? `Create Folder & Copy Cmd (${npmPkg})` : 'Create Folder & Starter',
+      npmPkg
+        ? t('studio.connModal.byodCreateFolderCmd', { npmPkg })
+        : t('studio.connModal.byodCreateFolderStarter'),
       'datanoa-btn-primary'
     )
-    const copyStarterBtn = createButton('Copy Starter index.mjs')
-    const inspectBtn = createButton('Inspect SHA-256')
-    const trustBtn = createButton('Trust & Verify')
+    const copyStarterBtn = createButton(t('studio.connModal.byodStarterAction'))
+    const inspectBtn = createButton(t('studio.connModal.byodInspectBtn'))
+    const trustBtn = createButton(t('studio.connModal.byodTrustVerifyBtn'))
     trustBtn.disabled = !pendingInspect?.result.ok
 
     autoSetupBtn.addEventListener('click', () => {
       if (isBusy) return
       const targetDir = folderPathInp.value.trim() || defaultFolder
       setBusy(true)
-      setButtonLoading(autoSetupBtn, true, 'Creating folder...')
-      showNotice('neutral', `Creating ${meta.label} driver folder in "${targetDir}"...`)
+      setButtonLoading(autoSetupBtn, true, t('studio.connModal.byodCreatingFolder'))
+      showNotice(
+        'neutral',
+        t('studio.connModal.byodCreatingStatus', { label: meta.label, dir: targetDir })
+      )
       void ctx
         .requestPlugin<{
           ok: boolean
@@ -887,7 +914,7 @@ export function openStudioConnectionModal(
         .then(async (res) => {
           if (!isModalOpen()) return
           if (!res?.ok || !res.inspect?.ok || !res.inspect.sha256) {
-            showNotice('error', 'Failed to set up local driver folder.')
+            showNotice('error', t('studio.connModal.byodSetupFolderFailed'))
             return
           }
           byodCustomFolderInputs.set(driverId, res.dirPath)
@@ -902,7 +929,11 @@ export function openStudioConnectionModal(
             if (!isModalOpen()) return
             showNotice(
               'success',
-              `${meta.label} driver verified in "${res.dirPath}" (SHA-256: ${res.inspect.sha256.slice(0, 12)}…).`
+              t('studio.connModal.byodVerifiedInDir', {
+                label: meta.label,
+                dir: res.dirPath,
+                sha: res.inspect.sha256.slice(0, 12),
+              })
             )
           } else {
             byodPendingInspects.set(driverId, { rawPath: res.dirPath, result: res.inspect })
@@ -911,8 +942,13 @@ export function openStudioConnectionModal(
             showNotice(
               'neutral',
               res.installPackage
-                ? `Folder created and install command copied. Run it in Orca Terminal, then click "Trust & Verify" (SHA-256: ${res.inspect.sha256.slice(0, 12)}…).`
-                : `Folder created in "${res.dirPath}" (SHA-256: ${res.inspect.sha256.slice(0, 12)}…). Review and click "Trust & Verify" to activate.`
+                ? t('studio.connModal.byodFolderCreatedCopied', {
+                    sha: res.inspect.sha256.slice(0, 12),
+                  })
+                : t('studio.connModal.byodFolderCreatedReview', {
+                    dir: res.dirPath,
+                    sha: res.inspect.sha256.slice(0, 12),
+                  })
             )
           }
         })
@@ -920,7 +956,9 @@ export function openStudioConnectionModal(
           if (!isModalOpen()) return
           showNotice(
             'error',
-            `Setup failed: ${err instanceof Error ? err.message : String(err)}`
+            t('studio.connModal.byodSetupFailed', {
+              message: err instanceof Error ? err.message : String(err),
+            })
           )
         })
         .finally(() => {
@@ -937,11 +975,11 @@ export function openStudioConnectionModal(
       if (isBusy) return
       const targetDir = folderPathInp.value.trim()
       if (!targetDir) {
-        showNotice('error', 'Enter or browse a driver folder path first.')
+        showNotice('error', t('studio.connModal.byodEnterFolderFirst'))
         return
       }
       setBusy(true)
-      setButtonLoading(inspectBtn, true, 'Inspecting...')
+      setButtonLoading(inspectBtn, true, t('studio.connModal.byodInspecting'))
       void ctx
         .requestPlugin<DriverInspectResult>('drivers.inspectLocal', {
           driverId,
@@ -969,14 +1007,14 @@ export function openStudioConnectionModal(
         .then((res) => {
           if (!isModalOpen()) return
           if (!res?.ok) {
-            showNotice('error', 'Failed to inspect driver path.')
+            showNotice('error', t('studio.connModal.byodInspectFailed'))
             return
           }
           byodPendingInspects.set(driverId, { rawPath: targetDir, result: res })
           syncByodBanner()
           showNotice(
             'neutral',
-            `SHA-256: ${res.sha256}. Click "Trust & Verify" to activate ${meta.label}.`
+            t('studio.connModal.byodInspectedNotice', { sha: res.sha256, label: meta.label })
           )
         })
         .catch((err: unknown) => {
@@ -994,7 +1032,7 @@ export function openStudioConnectionModal(
       const pending = byodPendingInspects.get(driverId)
       if (!pending?.result.sha256) return
       setBusy(true)
-      setButtonLoading(trustBtn, true, 'Verifying...')
+      setButtonLoading(trustBtn, true, t('studio.connModal.byodVerifying'))
       void ctx
         .requestPlugin('drivers.configureLocal', {
           driverId,
@@ -1006,7 +1044,7 @@ export function openStudioConnectionModal(
           byodPendingInspects.delete(driverId)
           await refreshByodRegistry()
           if (!isModalOpen()) return
-          showNotice('success', `${meta.label} driver verified and ready for connections.`)
+          showNotice('success', t('studio.connModal.byodVerifiedReady', { label: meta.label }))
         })
         .catch((err: unknown) => {
           if (!isModalOpen()) return
@@ -1026,14 +1064,14 @@ export function openStudioConnectionModal(
     byodStatusBanner.appendChild(btnRow)
   }
 
-  const byodSection = createCollapsible('Local Custom Drivers (BYOD)')
+  const byodSection = createCollapsible(t('studio.connModal.byodSection'))
   byodSection.sync(`${BYOD_ENGINES.length}`)
   for (const eng of BYOD_ENGINES) {
     const tile = document.createElement('button')
     tile.type = 'button'
     tile.className = 'datanoa-engine-tile'
     tile.dataset.driver = eng.id
-    tile.title = `${eng.label} (Local BYOD Driver)`
+    tile.title = t('studio.connModal.byodEngineItem', { label: eng.label })
     tile.appendChild(createDbLogoSvg(eng.id))
     const tileLabel = document.createElement('span')
     tileLabel.textContent = eng.label
@@ -1047,28 +1085,64 @@ export function openStudioConnectionModal(
   }
   byodSection.bodyEl.appendChild(byodEngineGrid)
   body.appendChild(byodSection.root)
+
+  const engineCapNote = document.createElement('div')
+  engineCapNote.className = 'datanoa-conn-cap-note'
+  engineCapNote.setAttribute('role', 'note')
+  engineCapNote.dataset.tone = 'info'
+  showEl(engineCapNote, false)
+
+  const engineCapHead = document.createElement('div')
+  engineCapHead.className = 'datanoa-conn-cap-head'
+  const engineCapDot = document.createElement('span')
+  engineCapDot.className = 'datanoa-conn-cap-dot'
+  engineCapDot.setAttribute('aria-hidden', 'true')
+  const engineCapTitle = document.createElement('span')
+  engineCapTitle.className = 'datanoa-conn-cap-title'
+  engineCapHead.appendChild(engineCapDot)
+  engineCapHead.appendChild(engineCapTitle)
+
+  const engineCapDetail = document.createElement('div')
+  engineCapDetail.className = 'datanoa-conn-cap-detail'
+
+  engineCapNote.appendChild(engineCapHead)
+  engineCapNote.appendChild(engineCapDetail)
+
+  const syncEngineCapNote = (): void => {
+    const notice = getDriverCapabilityNotice(driver)
+    if (!notice) {
+      showEl(engineCapNote, false)
+      return
+    }
+    engineCapNote.dataset.tone = notice.tone
+    engineCapTitle.textContent = t(notice.titleKey)
+    engineCapDetail.textContent = t(notice.detailKey, notice.detailParams)
+    showEl(engineCapNote, true)
+  }
+
+  body.appendChild(engineCapNote)
   body.appendChild(byodStatusBanner)
   void refreshByodRegistry()
 
   // ---- Fields ----
-  const nameInp = createInput('Connection name')
-  const filePathInp = createInput('C:\\path\\to\\database.db', true)
-  const libsqlUrlInp = createInput('libsql://your-db.turso.io', true)
-  const authTokenInp = createInput('Optional Bearer token')
+  const nameInp = createInput(t('studio.connModal.placeholderName'))
+  const filePathInp = createInput(t('studio.connModal.placeholderSqlitePath'), true)
+  const libsqlUrlInp = createInput('libsql://your-db.turso.io', true) // i18n-ignore: sample URI syntax
+  const authTokenInp = createInput(t('studio.connModal.placeholderToken'))
   authTokenInp.type = 'password'
   authTokenInp.setAttribute('autocomplete', 'new-password')
-  const libsqlDbInp = createInput('Database label (e.g. turso)')
-  const d1AccountInp = createInput('Cloudflare Account ID', true)
-  const d1DatabaseInp = createInput('D1 Database ID', true)
-  const d1EndpointInp = createInput('Optional custom endpoint / proxy URL', true)
-  const hostInp = createInput('localhost', true)
-  const portInp = createInput('Port', true)
+  const libsqlDbInp = createInput(t('studio.connModal.libsqlLabelPlaceholder'))
+  const d1AccountInp = createInput(t('studio.connModal.d1AccountPlaceholder'), true)
+  const d1DatabaseInp = createInput(t('studio.connModal.d1DatabasePlaceholder'), true)
+  const d1EndpointInp = createInput(t('studio.connModal.d1OptionsPlaceholder'), true)
+  const hostInp = createInput('localhost', true) // i18n-ignore: standard hostname
+  const portInp = createInput(t('studio.connModal.fieldPort'), true)
   portInp.inputMode = 'numeric'
-  const userInp = createInput('Optional')
-  const passwordInp = createInput('Optional')
+  const userInp = createInput(t('common.optional'))
+  const passwordInp = createInput(t('common.optional'))
   passwordInp.type = 'password'
   passwordInp.setAttribute('autocomplete', 'new-password')
-  const databaseInp = createInput('Database')
+  const databaseInp = createInput(t('studio.connModal.fieldDatabase'))
   const redisDbSel = document.createElement('select')
   redisDbSel.className = 'datanoa-conn-select'
   for (let i = 0; i <= 15; i++) {
@@ -1077,19 +1151,19 @@ export function openStudioConnectionModal(
     opt.textContent = `db${i}`
     redisDbSel.appendChild(opt)
   }
-  const chUrlInp = createInput('http://localhost:8123 (HTTP(S) endpoint)', true)
-  const optionsInp = createInput('--cluster=my-cluster or endpoint=ep-abc123', true)
-  const sslCheck = createCheck('SSL / TLS')
-  const roCheck = createCheck('Read-Only Mode')
+  const chUrlInp = createInput(t('studio.connModal.clickhouseUrlPlaceholder'), true)
+  const optionsInp = createInput(t('studio.connModal.optClusterPlaceholder'), true)
+  const sslCheck = createCheck(t('studio.connModal.sslCheckLabel'))
+  const roCheck = createCheck(t('studio.connModal.readOnlyLabel'))
   roCheck.input.checked = Boolean(editProfile?.readOnly)
 
   const aiPolicySel = createSelect([
-    { value: '', label: 'Default (Auto)' },
-    { value: 'allow', label: 'Allow' },
-    { value: 'ask', label: 'Ask before sending' },
-    { value: 'never', label: 'Never' },
+    { value: '', label: t('studio.connModal.aiPolicyAuto') },
+    { value: 'allow', label: t('studio.connModal.aiPolicyAllow') },
+    { value: 'ask', label: t('studio.connModal.aiPolicyAsk') },
+    { value: 'never', label: t('studio.connModal.aiPolicyNever') },
   ])
-  aiPolicySel.setAttribute('aria-label', 'AI Access Policy')
+  aiPolicySel.setAttribute('aria-label', t('studio.connModal.aiPolicyLabel'))
   if (
     editProfile?.aiPolicy === 'allow' ||
     editProfile?.aiPolicy === 'ask' ||
@@ -1110,20 +1184,20 @@ export function openStudioConnectionModal(
     if (isProd) {
       aiPolicyHint.textContent =
         aiPolicySel.value === 'allow'
-          ? 'Production tag active — AI access is explicitly allowed for this connection.'
+          ? t('studio.connModal.aiPolicyProdAllowed')
           : aiPolicySel.value === 'never'
-            ? 'Production tag active — AI access is blocked for this connection.'
-            : 'Production connections default to ask/fail-closed protection for remote AI unless explicitly overridden.'
+            ? t('studio.connModal.aiPolicyProdBlocked')
+            : t('studio.connModal.aiPolicyProdDefault')
     }
   }
   aiPolicySel.addEventListener('change', () => {
-    syncStudioSelectTooltip(aiPolicySel, 'AI Access Policy')
+    syncStudioSelectTooltip(aiPolicySel, t('studio.connModal.aiPolicyLabel'))
     syncAiPolicyHint()
   })
   const aiPolicyWrap = document.createElement('div')
   aiPolicyWrap.appendChild(aiPolicySel)
   aiPolicyWrap.appendChild(aiPolicyHint)
-  const rowAiPolicy = createField('AI Access Policy', aiPolicyWrap, true, aiPolicySel)
+  const rowAiPolicy = createField(t('studio.connModal.aiPolicyLabel'), aiPolicyWrap, true, aiPolicySel)
 
   const envPills = document.createElement('div')
   envPills.className = 'datanoa-conn-env-pills'
@@ -1154,15 +1228,15 @@ export function openStudioConnectionModal(
 
   const fieldsGrid = document.createElement('div')
   fieldsGrid.className = 'datanoa-conn-fields'
-  const rowName = createField('Connection Name', nameInp, true)
+  const rowName = createField(t('studio.connModal.fieldConnName'), nameInp, true)
   const envRow = document.createElement('div')
   envRow.className = 'datanoa-conn-row is-wrap'
   envRow.appendChild(envPills)
   envRow.appendChild(roCheck.wrap)
-  const rowEnv = createField('Environment Tag', envRow, true)
+  const rowEnv = createField(t('studio.connModal.envTagLabel'), envRow, true)
 
   // ---- Folder / Group & Workspace Scope (Phase 5B) ----
-  const folderGroupInp = createInput('Create or enter a folder name (optional)')
+  const folderGroupInp = createInput(t('studio.connModal.folderPlaceholder'))
   folderGroupInp.maxLength = 64
   if (editProfile?.folder) folderGroupInp.value = normalizeConnectionFolderKey(editProfile.folder)
   const folderPresetsRow = document.createElement('div')
@@ -1182,7 +1256,7 @@ export function openStudioConnectionModal(
     folderPresetsRow.style.display = 'flex'
     for (const fName of unique) {
       const chip = createButton('')
-      chip.title = `Assign to existing folder "${fName}"`
+      chip.title = t('studio.connModal.folderAssignTitle', { folder: fName })
       const ico = document.createElement('span')
       ico.style.display = 'inline-flex'
       ico.style.color = 'var(--info)'
@@ -1213,7 +1287,7 @@ export function openStudioConnectionModal(
   folderGroupWrap.appendChild(folderGroupInp)
   folderGroupWrap.appendChild(folderPresetsRow)
   const rowFolderGroup = createField(
-    'Folder / Group (Organize Connections)',
+    t('studio.connModal.folderLabel'),
     folderGroupWrap,
     true,
     folderGroupInp
@@ -1222,11 +1296,11 @@ export function openStudioConnectionModal(
   const storedScope = (editProfile?.workspaceScope || '').trim()
   const formatScopeFallbackLabel = (rawId: string): string => {
     if (!rawId) return ''
-    if (/^folder:[0-9a-f-]+$/i.test(rawId)) return 'Current Orca Workspace'
+    if (/^folder:[0-9a-f-]+$/i.test(rawId)) return t('studio.connModal.currentOrcaWorkspace')
     return rawId
   }
   const workspaceScopeSel = createSelect([
-    { value: '', label: 'Global — Available in All Workspaces (No Pin)' },
+    { value: '', label: t('studio.connModal.globalWorkspace') },
   ])
   let workspaceScopeInitialized = false
   const populateWorkspaceScopeOptions = (
@@ -1247,9 +1321,9 @@ export function openStudioConnectionModal(
     workspaceScopeSel.innerHTML = ''
     const globalOpt = document.createElement('option')
     globalOpt.value = ''
-    globalOpt.textContent = 'Global — Available in All Workspaces (No Pin)'
+    globalOpt.textContent = t('studio.connModal.globalWorkspace')
     if (globalOpt.dataset) {
-      globalOpt.dataset.fullTitle = 'Global — Available in All Workspaces (No Pin)'
+      globalOpt.dataset.fullTitle = t('studio.connModal.globalWorkspace')
     }
     workspaceScopeSel.appendChild(globalOpt)
 
@@ -1273,16 +1347,20 @@ export function openStudioConnectionModal(
       if (item.isCurrent) {
         const opt = document.createElement('option')
         opt.value = item.id
-        opt.textContent = `Current Workspace: ${item.name}${item.branch ? ` (${item.branch})` : ''}`
+        opt.textContent = t('studio.connModal.currentWorkspacePrefix', {
+          label: `${item.name}${item.branch ? ` (${item.branch})` : ''}`,
+        })
         if (opt.dataset) {
           opt.dataset.subtitle = item.path || ''
-          opt.dataset.fullTitle = `Current Workspace: ${item.label}`
+          opt.dataset.fullTitle = t('studio.connModal.currentWorkspacePrefix', {
+            label: item.label,
+          })
           opt.dataset.isCurrent = '1'
         }
         workspaceScopeSel.appendChild(opt)
         continue
       }
-      const proj = (item.projectFolder || item.name || 'Workspaces').trim()
+      const proj = (item.projectFolder || item.name || t('studio.connModal.workspaceGroupLabel')).trim()
       const list = byProject.get(proj)
       if (list) list.push(item)
       else byProject.set(proj, [item])
@@ -1294,9 +1372,9 @@ export function openStudioConnectionModal(
       const opt = document.createElement('option')
       opt.value = effCurr
       const lbl = activeScopeLabel || formatScopeFallbackLabel(effCurr)
-      opt.textContent = `Current Workspace: ${lbl}`
+      opt.textContent = t('studio.connModal.currentWorkspacePrefix', { label: lbl })
       if (opt.dataset) {
-        opt.dataset.fullTitle = `Current Workspace: ${lbl}`
+        opt.dataset.fullTitle = t('studio.connModal.currentWorkspacePrefix', { label: lbl })
         opt.dataset.isCurrent = '1'
       }
       workspaceScopeSel.appendChild(opt)
@@ -1324,31 +1402,31 @@ export function openStudioConnectionModal(
       const opt = document.createElement('option')
       opt.value = storedScope
       const lbl = formatScopeFallbackLabel(storedScope)
-      opt.textContent = `Pinned Workspace: ${lbl}`
+      opt.textContent = t('studio.connModal.pinnedWorkspacePrefix', { label: lbl })
       if (opt.dataset) {
-        opt.dataset.fullTitle = `Pinned Workspace: ${lbl}`
+        opt.dataset.fullTitle = t('studio.connModal.pinnedWorkspacePrefix', { label: lbl })
       }
       workspaceScopeSel.appendChild(opt)
     }
 
     workspaceScopeSel.value = prevVal && seenIds.has(prevVal) ? prevVal : ''
-    workspaceScopeSel.dataset.searchAriaLabel = 'Search workspaces'
+    workspaceScopeSel.dataset.searchAriaLabel = t('studio.connModal.searchWorkspacesAria')
     enhanceStudioCollapsibleSelect(workspaceScopeSel, {
-      tooltipPrefix: 'Workspace Scope (Pin Connection)',
-      searchPlaceholder: 'Search workspaces by name, branch, or project folder...',
+      tooltipPrefix: t('studio.connModal.workspaceScopeField'),
+      searchPlaceholder: t('studio.connModal.searchWorkspacesPlaceholder'),
       defaultCollapseNonActiveFolders: true,
       leadingIconType: 'workspace',
     })
   }
   const rowWorkspacePin = createField(
-    'Workspace Scope (Pin Connection to Workspace)',
+    t('studio.connModal.workspaceScopeLabel'),
     workspaceScopeSel,
     true
   )
   populateWorkspaceScopeOptions([], currentScope, formatScopeFallbackLabel(currentScope))
   if (storedScope) {
     workspaceScopeSel.value = storedScope
-    syncStudioSelectTooltip(workspaceScopeSel, 'Workspace Scope (Pin Connection)')
+    syncStudioSelectTooltip(workspaceScopeSel, t('studio.connModal.workspaceScopeField'))
   }
   void ctx
     .requestPlugin<{
@@ -1389,14 +1467,14 @@ export function openStudioConnectionModal(
   const sqliteFileRowWrap = document.createElement('div')
   sqliteFileRowWrap.className = 'datanoa-conn-row'
   filePathInp.style.flex = '1 1 220px'
-  const browseSqliteFileBtn = createButton('Browse File...')
+  const browseSqliteFileBtn = createButton(t('studio.connModal.browseFileBtn'))
   const detailsCard = document.createElement('div')
   detailsCard.className = 'datanoa-conn-details-card'
   const detailsHead = document.createElement('div')
   detailsHead.className = 'datanoa-conn-details-head'
   const detailsTitle = document.createElement('span')
   detailsTitle.className = 'datanoa-conn-details-title'
-  detailsTitle.textContent = 'Connection Details'
+  detailsTitle.textContent = t('studio.connModal.detailsSection')
   const detailsSourcePill = document.createElement('span')
   detailsSourcePill.className = 'datanoa-conn-source-pill'
   showEl(detailsSourcePill, false)
@@ -1428,7 +1506,7 @@ export function openStudioConnectionModal(
     }
     clearFormSpotlight(false)
     if (sourceLabel) {
-      detailsSourcePill.textContent = `Filled from ${sourceLabel}`
+      detailsSourcePill.textContent = t('studio.connModal.discoveredFilledFrom', { sourceLabel })
       showEl(detailsSourcePill, true)
     }
     let targetEl: HTMLElement | null = preferredField ?? null
@@ -1476,7 +1554,7 @@ export function openStudioConnectionModal(
     const currentDriver: string = driver
     const isDuck = currentDriver === 'duckdb'
     void openStudioFilePickerModal(ctx, {
-      title: isDuck ? 'Select DuckDB database file' : 'Select SQLite database file',
+      title: isDuck ? t('studio.connModal.pickDuckdbTitle') : t('studio.connModal.pickSqliteTitle'),
       mode: 'file',
       initialDir: filePathInp.value.trim() || undefined,
       extensions: isDuck ? ['.duckdb', '.ddb', '.db'] : ['.db', '.sqlite', '.sqlite3', '.db3'],
@@ -1493,7 +1571,10 @@ export function openStudioConnectionModal(
             nameInp.value = smartName
             lastAutoName = smartName
           }
-          focusFormAfterImport({ sourceLabel: 'local file', collapseDiscovery: true })
+          focusFormAfterImport({
+            sourceLabel: t('studio.connModal.badgeLocalFile'),
+            collapseDiscovery: true,
+          })
         }
       })
       .catch(() => {})
@@ -1502,25 +1583,30 @@ export function openStudioConnectionModal(
   quickBrowseDbBtn.addEventListener('click', handlePickLocalSqliteFile)
   sqliteFileRowWrap.appendChild(filePathInp)
   sqliteFileRowWrap.appendChild(browseSqliteFileBtn)
-  const rowFilePath = createField('SQLite File Path', sqliteFileRowWrap, true, filePathInp)
+  const rowFilePath = createField(
+    t('studio.connModal.fieldSqlitePath'),
+    sqliteFileRowWrap,
+    true,
+    filePathInp
+  )
   const filePathLabel = rowFilePath.querySelector('label')
-  const rowLibsqlUrl = createField('LibSQL / Turso URL', libsqlUrlInp, true)
-  const rowAuthToken = createField('Auth Token', authTokenInp)
-  const rowLibsqlDb = createField('Database Label', libsqlDbInp)
-  const rowD1Account = createField('D1 Account ID', d1AccountInp)
-  const rowD1Database = createField('D1 Database ID', d1DatabaseInp)
+  const rowLibsqlUrl = createField(t('studio.connModal.fieldTursoUrl'), libsqlUrlInp, true)
+  const rowAuthToken = createField(t('studio.connModal.fieldAuthToken'), authTokenInp)
+  const rowLibsqlDb = createField(t('studio.connModal.fieldDatabaseLabel'), libsqlDbInp)
+  const rowD1Account = createField(t('studio.connModal.fieldD1AccountId'), d1AccountInp)
+  const rowD1Database = createField(t('studio.connModal.fieldD1DatabaseId'), d1DatabaseInp)
   const authTokenLabel = rowAuthToken.querySelector('label')
-  const rowD1Endpoint = createField('Custom Endpoint URL', d1EndpointInp, true)
-  const rowHost = createField('Host', hostInp)
-  const rowPort = createField('Port', portInp)
-  const rowUser = createField('User', userInp)
-  const rowPassword = createField('Password', passwordInp)
-  const rowDatabase = createField('Database', databaseInp)
-  const rowRedisDb = createField('Redis DB Index', redisDbSel)
-  const rowSsl = createField('Security', sslCheck.wrap)
-  const rowChUrl = createField('HTTP(S) Endpoint URL', chUrlInp, true)
+  const rowD1Endpoint = createField(t('studio.connModal.fieldCustomEndpointUrl'), d1EndpointInp, true)
+  const rowHost = createField(t('studio.connModal.fieldHost'), hostInp)
+  const rowPort = createField(t('studio.connModal.fieldPort'), portInp)
+  const rowUser = createField(t('studio.connModal.fieldUser'), userInp)
+  const rowPassword = createField(t('studio.connModal.fieldPassword'), passwordInp)
+  const rowDatabase = createField(t('studio.connModal.fieldDatabase'), databaseInp)
+  const rowRedisDb = createField(t('studio.connModal.fieldRedisDbIndex'), redisDbSel)
+  const rowSsl = createField(t('studio.connModal.fieldSecurity'), sslCheck.wrap)
+  const rowChUrl = createField(t('studio.connModal.fieldHttpEndpointUrl'), chUrlInp, true)
   const chUrlLabel = rowChUrl.querySelector('label')
-  const rowOptions = createField('Options (Cluster / Endpoint)', optionsInp, true)
+  const rowOptions = createField(t('studio.connModal.fieldOptionsCluster'), optionsInp, true)
   for (const row of [
     rowName,
     rowFilePath,
@@ -1547,7 +1633,7 @@ export function openStudioConnectionModal(
   body.appendChild(detailsCard)
 
   // ---- Organization & Safety (Collapsible) ----
-  const orgSafetySection = createCollapsible('Organization & Safety')
+  const orgSafetySection = createCollapsible(t('studio.connModal.organizationSection'))
   const orgSafetyGrid = document.createElement('div')
   orgSafetyGrid.className = 'datanoa-conn-fields'
   for (const row of [rowFolderGroup, rowWorkspacePin, rowEnv, rowAiPolicy]) {
@@ -1568,14 +1654,20 @@ export function openStudioConnectionModal(
   const syncOrgSafetyUi = (): void => {
     const parts: string[] = []
     if (colorTag !== 'none') {
-      parts.push(colorTag === 'prod' ? 'Prod' : colorTag === 'staging' ? 'Staging' : 'Dev')
+      parts.push(
+        colorTag === 'prod'
+          ? t('studio.env.prod')
+          : colorTag === 'staging'
+            ? t('studio.env.staging')
+            : t('studio.env.dev')
+      )
     }
-    if (roCheck.input.checked) parts.push('Read-Only')
+    if (roCheck.input.checked) parts.push(t('studio.connModal.badgeReadOnly'))
     const folder = folderGroupInp.value.trim()
     if (folder) parts.push(folder.length > 18 ? `${folder.slice(0, 17)}…` : folder)
-    if ((workspaceScopeSel.value || '').trim()) parts.push('Pinned')
+    if ((workspaceScopeSel.value || '').trim()) parts.push(t('studio.connModal.badgePinned'))
     const policy = aiPolicySel.value.trim()
-    if (policy) parts.push(`AI: ${policy}`)
+    if (policy) parts.push(t('studio.connModal.badgeAiPolicy', { policy }))
     orgSafetySection.sync(parts.length > 0 ? parts.join(' · ') : null)
   }
   folderGroupInp.addEventListener('input', syncOrgSafetyUi)
@@ -1586,64 +1678,65 @@ export function openStudioConnectionModal(
   folderPresetsRow.addEventListener('click', syncOrgSafetyUi)
 
   // ---- TLS / Custom Certificates (mTLS) ----
-  const tlsSection = createCollapsible('TLS / Custom Certificates (mTLS)')
+  const tlsSection = createCollapsible(t('studio.connModal.tlsSection'))
   const sslModeSel = createSelect([
-    { value: 'auto', label: 'Auto / Cloud SSL' },
-    { value: 'disable', label: 'Disable' },
-    { value: 'require', label: 'Require (No CA Verify)' },
-    { value: 'verify-ca', label: 'Verify CA' },
-    { value: 'verify-full', label: 'Verify Full Hostname' },
-    { value: 'strict', label: 'Strict (Verified TLS + Host)' },
+    { value: 'auto', label: t('studio.connModal.sslModeAuto') },
+    { value: 'disable', label: t('studio.connModal.sslModeDisable') },
+    { value: 'require', label: t('studio.connModal.sslModeRequire') },
+    { value: 'verify-ca', label: t('studio.connModal.sslModeVerifyCa') },
+    { value: 'verify-full', label: t('studio.connModal.sslModeVerifyFull') },
+    { value: 'strict', label: t('studio.connModal.sslModeStrict') },
   ])
   const sslCaPathInp = createInput('/path/to/ca.pem', true)
   const sslCertPathInp = createInput('/path/to/client-cert.pem', true)
   const sslKeyPathInp = createInput('/path/to/client-key.pem', true)
-  const sslKeyPassphraseInp = createInput('Optional private key passphrase')
+  const sslKeyPassphraseInp = createInput(t('studio.connModal.placeholderKeyPass'))
   sslKeyPassphraseInp.type = 'password'
   sslKeyPassphraseInp.setAttribute('autocomplete', 'new-password')
-  const tlsServernameInp = createInput('Optional TLS SNI / certificate hostname', false)
+  const tlsServernameInp = createInput(t('studio.connModal.placeholderSni'), false)
   tlsServernameInp.dataset.tlsServername = 'true'
-  const sslRejectCheck = createCheck('Reject Unauthorized Certs')
+  const sslRejectCheck = createCheck(t('studio.connModal.rejectUnauthorized'))
   sslRejectCheck.input.checked =
     editProfile?.sslRejectUnauthorized !== undefined
       ? Boolean(editProfile.sslRejectUnauthorized)
       : editProfile?.sslMode !== 'require'
   const tlsGrid = document.createElement('div')
   tlsGrid.className = 'datanoa-conn-fields'
-  tlsGrid.appendChild(createField('SSL Mode', sslModeSel))
-  tlsGrid.appendChild(createField('Certificate Verification', sslRejectCheck.wrap))
-  tlsGrid.appendChild(createField('TLS Server Name (SNI)', tlsServernameInp, true))
-  tlsGrid.appendChild(createField('CA Certificate Path', sslCaPathInp, true))
-  tlsGrid.appendChild(createField('Client Certificate Path', sslCertPathInp, true))
-  tlsGrid.appendChild(createField('Client Private Key Path', sslKeyPathInp, true))
-  tlsGrid.appendChild(createField('Key Passphrase', sslKeyPassphraseInp, true))
+  tlsGrid.appendChild(createField(t('studio.connModal.fieldSslMode'), sslModeSel))
+  tlsGrid.appendChild(
+    createField(t('studio.connModal.fieldCertVerification'), sslRejectCheck.wrap)
+  )
+  tlsGrid.appendChild(createField(t('studio.connModal.fieldTlsServerName'), tlsServernameInp, true))
+  tlsGrid.appendChild(createField(t('studio.connModal.fieldCaCertPath'), sslCaPathInp, true))
+  tlsGrid.appendChild(createField(t('studio.connModal.fieldClientCertPath'), sslCertPathInp, true))
+  tlsGrid.appendChild(createField(t('studio.connModal.fieldClientKeyPath'), sslKeyPathInp, true))
+  tlsGrid.appendChild(createField(t('studio.connModal.fieldKeyPassphrase'), sslKeyPassphraseInp, true))
   tlsSection.bodyEl.appendChild(tlsGrid)
   body.appendChild(tlsSection.root)
 
   // ---- SSH Tunnel (Bastion + Multi-Hop Chain 0..4) ----
-  const sshSection = createCollapsible('SSH Tunnel (Bastion)')
-  const sshCheck = createCheck('Enable SSH Tunnel')
+  const sshSection = createCollapsible(t('studio.connModal.sshSection'))
+  const sshCheck = createCheck(t('studio.connModal.enableSshTunnel'))
   const sshHostInp = createInput('bastion.example.com', true)
   const sshPortInp = createInput('22', true)
   sshPortInp.inputMode = 'numeric'
   sshPortInp.value = '22'
   const sshUserInp = createInput('ubuntu')
   const sshAuthSel = createSelect([
-    { value: 'agent', label: 'SSH Agent (SSH_AUTH_SOCK)' },
-    { value: 'key', label: 'Private Key File' },
-    { value: 'password', label: 'Password' },
+    { value: 'agent', label: t('studio.connModal.authAgent') },
+    { value: 'key', label: t('studio.connModal.authKey') },
+    { value: 'password', label: t('studio.connModal.authPassword') },
   ])
   const sshKeyPathInp = createInput('~/.ssh/id_ed25519', true)
-  const sshPassphraseInp = createInput('Optional SSH key passphrase')
+  const sshPassphraseInp = createInput(t('studio.connModal.placeholderSshPassphrase'))
   sshPassphraseInp.type = 'password'
   sshPassphraseInp.setAttribute('autocomplete', 'new-password')
-  const sshPasswordInp = createInput('Optional SSH password')
+  const sshPasswordInp = createInput(t('studio.connModal.placeholderSshPassword'))
   sshPasswordInp.type = 'password'
   sshPasswordInp.setAttribute('autocomplete', 'new-password')
   const sshPasswordHint = document.createElement('div')
   sshPasswordHint.className = 'datanoa-conn-hint'
-  sshPasswordHint.textContent =
-    'OS ssh runs non-interactively (-N -L): SSH Agent or a private key file is recommended over a password.'
+  sshPasswordHint.textContent = t('studio.connModal.sshAdvice')
 
   interface EditableJumpHopState {
     hopId: string
@@ -1679,12 +1772,12 @@ export function openStudioConnectionModal(
   const jumpHopsHead = document.createElement('div')
   jumpHopsHead.className = 'datanoa-jump-hops-head'
   const jumpHopsTitle = document.createElement('span')
-  jumpHopsTitle.textContent = 'Jump Hosts (0–4 Intermediate Hops)'
+  jumpHopsTitle.textContent = t('studio.connModal.jumpHostsHeader')
   const addJumpHopBtn = document.createElement('button')
   addJumpHopBtn.type = 'button'
   addJumpHopBtn.className = 'datanoa-btn datanoa-btn-sm'
   addJumpHopBtn.dataset.sshAddHop = 'true'
-  addJumpHopBtn.textContent = '+ Add Jump Host'
+  addJumpHopBtn.textContent = t('studio.connModal.addJumpHost')
   jumpHopsHead.appendChild(jumpHopsTitle)
   jumpHopsHead.appendChild(addJumpHopBtn)
 
@@ -1705,11 +1798,11 @@ export function openStudioConnectionModal(
       const bar = document.createElement('div')
       bar.className = 'datanoa-jump-hop-bar'
       const barTitle = document.createElement('span')
-      barTitle.textContent = `Jump Hop #${idx + 1}`
+      barTitle.textContent = t('studio.connModal.jumpHopLabel', { index: idx + 1 })
       const removeBtn = document.createElement('button')
       removeBtn.type = 'button'
       removeBtn.className = 'datanoa-btn datanoa-btn-sm'
-      removeBtn.textContent = 'Remove'
+      removeBtn.textContent = t('studio.connModal.removeBtn')
       removeBtn.addEventListener('click', () => {
         jumpHops.splice(idx, 1)
         renderJumpHops()
@@ -1720,11 +1813,13 @@ export function openStudioConnectionModal(
       const fields = document.createElement('div')
       fields.className = 'datanoa-jump-hop-fields'
 
-      const hInp = createInput('jump.example.com', true)
+      const hInp = createInput('jump.example.com', true) // i18n-ignore: sample hostname
       hInp.dataset.sshHopHost = 'true'
       hInp.value = hop.host
       hInp.addEventListener('input', () => {
         hop.host = hInp.value
+        hop.hasPassword = false
+        hop.hasPassphrase = false
       })
 
       const pInp = createInput('22', true)
@@ -1734,24 +1829,30 @@ export function openStudioConnectionModal(
       pInp.addEventListener('input', () => {
         const parsed = Number.parseInt(pInp.value.trim(), 10)
         hop.port = Number.isFinite(parsed) && parsed >= 1 && parsed <= 65535 ? parsed : 22
+        hop.hasPassword = false
+        hop.hasPassphrase = false
       })
 
-      const uInp = createInput('ubuntu')
+      const uInp = createInput('ubuntu') // i18n-ignore: sample username
       uInp.dataset.sshHopUser = 'true'
       uInp.value = hop.user
       uInp.addEventListener('input', () => {
         hop.user = uInp.value
+        hop.hasPassword = false
+        hop.hasPassphrase = false
       })
 
       const aSel = createSelect([
-        { value: 'agent', label: 'Agent' },
-        { value: 'key', label: 'Key' },
-        { value: 'password', label: 'Password' },
+        { value: 'agent', label: t('studio.connModal.authAgentShort') },
+        { value: 'key', label: t('studio.connModal.authKeyShort') },
+        { value: 'password', label: t('studio.connModal.authPasswordShort') },
       ])
       aSel.value = hop.authMethod
       aSel.addEventListener('change', () => {
         hop.authMethod =
           aSel.value === 'key' || aSel.value === 'password' ? aSel.value : 'agent'
+        hop.hasPassword = false
+        hop.hasPassphrase = false
         renderJumpHops()
       })
 
@@ -1764,13 +1865,16 @@ export function openStudioConnectionModal(
       card.appendChild(fields)
 
       if (hop.authMethod === 'key') {
-        const keyInp = createInput('~/.ssh/id_ed25519', true)
+        const keyInp = createInput('~/.ssh/id_ed25519', true) // i18n-ignore: sample key path
         keyInp.value = hop.privateKeyPath
         keyInp.addEventListener('input', () => {
           hop.privateKeyPath = keyInp.value
+          hop.hasPassphrase = false
         })
         const passInp = createInput(
-          hop.hasPassphrase ? '(stored passphrase — leave blank to keep)' : 'Key passphrase'
+          hop.hasPassphrase
+            ? t('studio.connModal.placeholderStoredPassphraseKeep')
+            : t('studio.connModal.jumpHopPassPlaceholder')
         )
         passInp.type = 'password'
         passInp.value = hop.passphrase
@@ -1781,7 +1885,9 @@ export function openStudioConnectionModal(
         card.appendChild(passInp)
       } else if (hop.authMethod === 'password') {
         const pwInp = createInput(
-          hop.hasPassword ? '(stored password — leave blank to keep)' : 'SSH jump password'
+          hop.hasPassword
+            ? t('studio.connModal.placeholderStoredPasswordKeep')
+            : t('studio.connModal.jumpHopPwdPlaceholder')
         )
         pwInp.type = 'password'
         pwInp.value = hop.password
@@ -1815,14 +1921,14 @@ export function openStudioConnectionModal(
 
   const sshGrid = document.createElement('div')
   sshGrid.className = 'datanoa-conn-fields'
-  const rowSshEnable = createField('Tunnel', sshCheck.wrap, true)
-  const rowSshHost = createField('Bastion Host', sshHostInp)
-  const rowSshPort = createField('SSH Port', sshPortInp)
-  const rowSshUser = createField('SSH Username', sshUserInp)
-  const rowSshAuth = createField('Auth Method', sshAuthSel)
-  const rowSshKey = createField('Private Key Path', sshKeyPathInp, true)
-  const rowSshPassphrase = createField('Key Passphrase', sshPassphraseInp, true)
-  const rowSshPassword = createField('SSH Password', sshPasswordInp, true)
+  const rowSshEnable = createField(t('studio.connModal.tunnelSubsection'), sshCheck.wrap, true)
+  const rowSshHost = createField(t('studio.connModal.fieldBastionHost'), sshHostInp)
+  const rowSshPort = createField(t('studio.connModal.fieldSshPort'), sshPortInp)
+  const rowSshUser = createField(t('studio.connModal.fieldSshUsername'), sshUserInp)
+  const rowSshAuth = createField(t('studio.connModal.fieldAuthMethod'), sshAuthSel)
+  const rowSshKey = createField(t('studio.connModal.fieldPrivateKeyPath'), sshKeyPathInp, true)
+  const rowSshPassphrase = createField(t('studio.connModal.fieldKeyPassphrase'), sshPassphraseInp, true)
+  const rowSshPassword = createField(t('studio.connModal.fieldSshPassword'), sshPasswordInp, true)
   for (const row of [
     rowSshEnable,
     rowSshHost,
@@ -1851,7 +1957,11 @@ export function openStudioConnectionModal(
     )
     const hasPassphrase = Boolean(sslKeyPassphraseInp.value) || hadSslKeyPassphrase
     const rejectDisabled = sslRejectCheck.input.checked === false
-    tlsSection.sync(customMode || hasCert || hasPassphrase || rejectDisabled ? 'mTLS' : null)
+    tlsSection.sync(
+      customMode || hasCert || hasPassphrase || rejectDisabled
+        ? t('studio.connModal.mTLSLabel')
+        : null
+    )
   }
   const reconcileSslCheckWithMode = (): void => {
     const mode = sslModeSel.value
@@ -1866,7 +1976,7 @@ export function openStudioConnectionModal(
     }
   }
   const syncSshUi = (): void => {
-    sshSection.sync(sshCheck.input.checked ? 'SSH' : null)
+    sshSection.sync(sshCheck.input.checked ? t('studio.connModal.sshShort') : null)
     const method = sshAuthSel.value
     showEl(rowSshKey, method === 'key')
     showEl(rowSshPassphrase, method === 'key')
@@ -1879,7 +1989,7 @@ export function openStudioConnectionModal(
     if (sslCheck.input.checked) {
       sslRejectCheck.input.checked = true
     }
-    syncStudioSelectTooltip(sslModeSel, 'SSL Mode')
+    syncStudioSelectTooltip(sslModeSel, t('studio.connModal.fieldSslMode'))
     syncTlsUi()
   })
   sslModeSel.addEventListener('change', () => {
@@ -1893,7 +2003,7 @@ export function openStudioConnectionModal(
     ) {
       sslRejectCheck.input.checked = true
     }
-    syncStudioSelectTooltip(sslModeSel, 'SSL Mode')
+    syncStudioSelectTooltip(sslModeSel, t('studio.connModal.fieldSslMode'))
     syncTlsUi()
   })
   sslRejectCheck.input.addEventListener('change', () => {
@@ -1907,16 +2017,16 @@ export function openStudioConnectionModal(
         sslModeSel.value === 'strict'
       ) {
         sslModeSel.value = 'require'
-        syncStudioSelectTooltip(sslModeSel, 'SSL Mode')
+        syncStudioSelectTooltip(sslModeSel, t('studio.connModal.fieldSslMode'))
       }
     } else if (sslModeSel.value === 'require') {
       sslModeSel.value = 'auto'
-      syncStudioSelectTooltip(sslModeSel, 'SSL Mode')
+      syncStudioSelectTooltip(sslModeSel, t('studio.connModal.fieldSslMode'))
     }
     syncTlsUi()
   })
   redisDbSel.addEventListener('change', () => {
-    syncStudioSelectTooltip(redisDbSel, 'Redis DB Index')
+    syncStudioSelectTooltip(redisDbSel, t('studio.connModal.fieldRedisDbIndex'))
   })
   for (const inp of [
     sslCaPathInp,
@@ -1931,27 +2041,29 @@ export function openStudioConnectionModal(
     hadPassword = false
     hadAuthToken = false
     if (!passwordInp.value && !placeholderPending) {
-      passwordInp.placeholder = 'Optional'
+      passwordInp.placeholder = t('common.optional')
     }
     if (!authTokenInp.value) {
       authTokenInp.placeholder =
-        driver === 'd1' ? 'Bearer API token with D1 access' : 'Optional Bearer token'
+        driver === 'd1'
+          ? t('studio.connModal.placeholderD1Token')
+          : t('studio.connModal.placeholderToken')
     }
   }
   const invalidateSslStoredSecret = (): void => {
     hadSslKeyPassphrase = false
     if (!sslKeyPassphraseInp.value) {
-      sslKeyPassphraseInp.placeholder = 'Optional private key passphrase'
+      sslKeyPassphraseInp.placeholder = t('studio.connModal.placeholderKeyPass')
     }
   }
   const invalidateSshStoredSecrets = (): void => {
     hadSshPassphrase = false
     hadSshPassword = false
     if (!sshPassphraseInp.value) {
-      sshPassphraseInp.placeholder = 'Optional SSH key passphrase'
+      sshPassphraseInp.placeholder = t('studio.connModal.placeholderSshPassphrase')
     }
     if (!sshPasswordInp.value) {
-      sshPasswordInp.placeholder = 'Optional SSH password'
+      sshPasswordInp.placeholder = t('studio.connModal.placeholderSshPassword')
     }
   }
   const markAutoUriConsumedOnManualEdit = (): void => {
@@ -1988,21 +2100,21 @@ export function openStudioConnectionModal(
   sshCheck.input.addEventListener('change', syncSshUi)
   sshAuthSel.addEventListener('change', () => {
     invalidateSshStoredSecrets()
-    syncStudioSelectTooltip(sshAuthSel, 'SSH Auth Method')
+    syncStudioSelectTooltip(sshAuthSel, t('studio.connModal.fieldSshAuthMethod'))
     syncSshUi()
   })
 
   // ---- Footer ----
   const actions = document.createElement('div')
   actions.className = 'datanoa-modal-actions'
-  const deleteBtn = createButton('Delete Connection', 'datanoa-btn-danger')
+  const deleteBtn = createButton(t('studio.connModal.deleteBtn'), 'datanoa-btn-danger')
   deleteBtn.style.marginRight = 'auto'
-  const testBtn = createButton('Test Connection')
-  const clearBtn = createButton('Clear')
-  clearBtn.title = 'Clear all form fields to start over'
-  const cancelBtn = createButton('Cancel', 'datanoa-btn-cancel')
+  const testBtn = createButton(t('studio.connModal.testBtn'))
+  const clearBtn = createButton(t('common.clear'))
+  clearBtn.title = t('studio.connModal.clearTitle')
+  const cancelBtn = createButton(t('common.cancel'), 'datanoa-btn-cancel')
   const saveBtn = createButton(
-    isEdit ? 'Update Connection' : 'Save & Connect',
+    isEdit ? t('studio.connModal.updateBtn') : t('studio.connModal.saveAndConnectBtn'),
     'datanoa-btn-primary'
   )
   if (isEdit) actions.appendChild(deleteBtn)
@@ -2063,20 +2175,34 @@ export function openStudioConnectionModal(
     orgSafetySection.head,
     tlsSection.head,
     sshSection.head,
+    addJumpHopBtn,
     ...Array.from(engineTiles.values()),
+    ...Array.from(envPillBtns.values()),
   ]
   const setBusy = (busy: boolean): void => {
     isBusy = busy
     for (const ctrl of busyControls) {
       ctrl.disabled = busy
     }
-    syncStudioSelectTooltip(workspaceScopeSel, 'Workspace Scope (Pin Connection)')
+    addJumpHopBtn.disabled = busy || jumpHops.length >= 4
+    jumpHopsList
+      .querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLButtonElement>(
+        'input, select, button'
+      )
+      .forEach((ctrl) => {
+        ctrl.disabled = busy
+      })
+    folderPresetsRow.querySelectorAll<HTMLButtonElement>('button').forEach((btn) => {
+      btn.disabled = busy
+    })
+    discoverySearchInp.disabled = busy
+    syncStudioSelectTooltip(workspaceScopeSel, t('studio.connModal.workspaceScopeField'))
   }
 
   // ---- Discovery rendering ----
-  const discoverySearchInp = createInput('Search .env, Docker Compose & .db files...')
+  const discoverySearchInp = createInput(t('studio.connModal.discoveredSearchPlaceholder'))
   discoverySearchInp.type = 'search'
-  discoverySearchInp.setAttribute('aria-label', 'Search .env, Docker Compose and SQLite files')
+  discoverySearchInp.setAttribute('aria-label', t('studio.connModal.discoveredSearchAria'))
   discoverySearchInp.classList.add('datanoa-discovery-search')
   const discoveryGroupsWrap = document.createElement('div')
   discoveryGroupsWrap.className = 'datanoa-discovery-groups'
@@ -2100,16 +2226,16 @@ export function openStudioConnectionModal(
     placeholderPending = false
     uriInp.value = ''
     authTokenInp.value = ''
-    authTokenInp.placeholder = 'Optional Bearer token'
+    authTokenInp.placeholder = t('studio.connModal.placeholderToken')
     passwordInp.value = ''
-    passwordInp.placeholder = 'Optional'
+    passwordInp.placeholder = t('common.optional')
     sslModeSel.value = 'auto'
     tlsServernameInp.value = ''
     sslCaPathInp.value = ''
     sslCertPathInp.value = ''
     sslKeyPathInp.value = ''
     sslKeyPassphraseInp.value = ''
-    sslKeyPassphraseInp.placeholder = 'Optional private key passphrase'
+    sslKeyPassphraseInp.placeholder = t('studio.connModal.placeholderKeyPass')
     sslRejectCheck.input.checked = true
     sshCheck.input.checked = false
     sshHostInp.value = ''
@@ -2118,19 +2244,22 @@ export function openStudioConnectionModal(
     sshAuthSel.value = 'agent'
     sshKeyPathInp.value = ''
     sshPassphraseInp.value = ''
-    sshPassphraseInp.placeholder = 'Optional SSH key passphrase'
+    sshPassphraseInp.placeholder = t('studio.connModal.placeholderSshPassphrase')
     sshPasswordInp.value = ''
-    sshPasswordInp.placeholder = 'Optional SSH password'
+    sshPasswordInp.placeholder = t('studio.connModal.placeholderSshPassword')
     tlsSection.setExpanded(false)
     sshSection.setExpanded(false)
-    syncStudioSelectTooltip(sslModeSel, 'SSL Mode')
-    syncStudioSelectTooltip(sshAuthSel, 'SSH Auth Method')
+    syncStudioSelectTooltip(sslModeSel, t('studio.connModal.fieldSslMode'))
+    syncStudioSelectTooltip(sshAuthSel, t('studio.connModal.fieldSshAuthMethod'))
     syncSshUi()
   }
 
   const applyDockerComposeItem = (item: DiscoveredDockerComposeConnection): void => {
     if (!isKnownConnectionDriver(item.driver)) {
-      showNotice('error', `Unsupported driver "${String(item.driver)}" in Docker Compose.`)
+      showNotice(
+        'error',
+        t('studio.connModal.discoveredDockerUnsupported', { driver: String(item.driver) })
+      )
       return
     }
     const seq = ++dockerApplySeq
@@ -2176,7 +2305,7 @@ export function openStudioConnectionModal(
       syncTlsUi()
       if (item.driver === 'redis') {
         redisDbSel.value = String(item.redisDb ?? 0)
-        syncStudioSelectTooltip(redisDbSel, 'Redis DB Index')
+        syncStudioSelectTooltip(redisDbSel, t('studio.connModal.fieldRedisDbIndex'))
       } else {
         databaseInp.value = item.database || getStudioEngineMeta(item.driver).defaultDb
       }
@@ -2184,14 +2313,16 @@ export function openStudioConnectionModal(
         chUrlInp.value = item.url
           ? scrubStudioNetworkFormUrl(item.url)
           : `http://${item.host || '127.0.0.1'}:${item.port || 8123}`
-      } else if (item.driver === 'mongodb') {
+      } else if (isStudioUrlFieldDriver(item.driver)) {
         chUrlInp.value = item.url ? scrubStudioNetworkFormUrl(item.url) : ''
       }
       if (item.password !== undefined) {
         passwordInp.value = item.password
       }
       if (item.passwordFromFile) {
-        passwordInp.placeholder = `Required (${item.passwordFromFile})`
+        passwordInp.placeholder = t('studio.connModal.discoveredDockerPasswordRequired', {
+          path: item.passwordFromFile,
+        })
       }
     }
     if (item.hint) {
@@ -2199,11 +2330,14 @@ export function openStudioConnectionModal(
     } else {
       showNotice(
         'success',
-        `Imported ${getStudioEngineMeta(item.driver).label} service "${item.name}" from Docker Compose.`
+        t('studio.connModal.discoveredDockerImported', {
+          driver: getStudioEngineMeta(item.driver).label,
+          name: item.name,
+        })
       )
     }
     focusFormAfterImport({
-      sourceLabel: 'Docker',
+      sourceLabel: 'Docker', // i18n-ignore: Docker brand name
       preferredField: item.passwordFromFile ? passwordInp : null,
       collapseDiscovery: true,
     })
@@ -2231,7 +2365,7 @@ export function openStudioConnectionModal(
               libsqlUrlInp.value =
                 sanitizeLibsqlFormUrlAndName(resolved.url).cleanUrl ||
                 scrubStudioNetworkFormUrl(resolved.url)
-            } else if (item.driver === 'clickhouse' || item.driver === 'mongodb') {
+            } else if (isStudioUrlFieldDriver(item.driver)) {
               chUrlInp.value = scrubStudioNetworkFormUrl(resolved.url)
             }
           }
@@ -2302,7 +2436,12 @@ export function openStudioConnectionModal(
 
     const countSpan = document.createElement('span')
     countSpan.className = 'datanoa-discovery-count'
-    countSpan.textContent = hasQuery ? `${filteredCount} / ${totalCount}` : `${totalCount} found`
+    countSpan.textContent = hasQuery
+      ? t('studio.connModal.discoveredCountFiltered', {
+          filtered: filteredCount,
+          total: totalCount,
+        })
+      : t('studio.connModal.discoveredCountTotal', { total: totalCount })
 
     headBtn.appendChild(chev)
     headBtn.appendChild(pill)
@@ -2358,13 +2497,13 @@ export function openStudioConnectionModal(
         : discoveredEnvs
       return createDiscoveryGroupCard(
         'env',
-        '.env',
+        '.env', // i18n-ignore: dotenv file extension
         'is-env',
-        '.env Connections',
+        t('studio.connModal.discoveredEnvTitle'),
         discoveredEnvs.length,
         filtered.length,
         hasQuery,
-        `No .env connections match "${discoveredSearch}".`,
+        t('studio.connModal.discoveredEnvNoneMatch', { query: discoveredSearch }),
         (list) => {
           for (const item of filtered) {
             const chip = document.createElement('button')
@@ -2409,7 +2548,7 @@ export function openStudioConnectionModal(
                   displayUri: masked,
                 },
                 true,
-                { sourceLabel: '.env', collapseDiscovery: true }
+                { sourceLabel: '.env', collapseDiscovery: true } // i18n-ignore: dotenv file extension
               )
             })
             list.appendChild(chip)
@@ -2441,13 +2580,13 @@ export function openStudioConnectionModal(
         : discoveredDocker
       return createDiscoveryGroupCard(
         'docker',
-        'Docker',
+        'Docker', // i18n-ignore: Docker brand name
         'is-docker',
-        'Docker Compose',
+        t('studio.connModal.discoveredComposeTitle'),
         discoveredDocker.length,
         filtered.length,
         hasQuery,
-        `No Docker Compose services match "${discoveredSearch}".`,
+        t('studio.connModal.discoveredDockerNoneMatch', { query: discoveredSearch }),
         (list) => {
           for (const item of filtered) {
             const chip = document.createElement('button')
@@ -2469,18 +2608,18 @@ export function openStudioConnectionModal(
             if (item.workspaceMatched) {
               const wsBadge = document.createElement('span')
               wsBadge.className = 'datanoa-badge datanoa-badge-info'
-              wsBadge.textContent = 'Workspace'
+              wsBadge.textContent = t('studio.connModal.badgeWorkspace')
               badges.appendChild(wsBadge)
             } else {
               const otherBadge = document.createElement('span')
               otherBadge.className = 'datanoa-badge datanoa-badge-neutral'
-              const isRemoteContext = discoveredDockerScopeLabel === 'Docker Context'
+              const isRemoteContext = discoveredDockerIsRemoteContext
               otherBadge.textContent = isRemoteContext
-                ? 'Other Docker Context'
-                : 'Other Local Docker'
+                ? t('studio.connModal.discoveredOtherDockerCtx')
+                : t('studio.connModal.discoveredOtherDockerLocal')
               otherBadge.title = isRemoteContext
-                ? 'Running in the active Docker context outside the scanned workspace folder'
-                : 'Running in local Docker outside the active workspace folder'
+                ? t('studio.connModal.discoveredOtherDockerCtxDesc')
+                : t('studio.connModal.discoveredOtherDockerLocalDesc')
               badges.appendChild(otherBadge)
             }
             const statusBadge = document.createElement('span')
@@ -2491,7 +2630,10 @@ export function openStudioConnectionModal(
                   ? 'datanoa-badge-neutral'
                   : 'datanoa-badge-danger'
             }`
-            statusBadge.textContent = item.status || 'live'
+            statusBadge.textContent =
+              item.status === 'compose file'
+                ? t('studio.connModal.badgeCompose')
+                : item.status || 'live' // i18n-ignore: container runtime state
             badges.appendChild(statusBadge)
 
             top.appendChild(title)
@@ -2523,13 +2665,13 @@ export function openStudioConnectionModal(
         : discoveredFiles
       return createDiscoveryGroupCard(
         'sqlite',
-        'SQLite',
+        'SQLite', // i18n-ignore: engine brand name
         'is-sqlite',
-        'SQLite Files (.db)',
+        t('studio.connModal.discoveredSqliteTitle'),
         discoveredFiles.length,
         filtered.length,
         hasQuery,
-        `No SQLite files match "${discoveredSearch}".`,
+        t('studio.connModal.discoveredSqliteNoneMatch', { query: discoveredSearch }),
         (list) => {
           for (const file of filtered) {
             const chip = document.createElement('button')
@@ -2566,7 +2708,10 @@ export function openStudioConnectionModal(
                 nameInp.value = file.name
                 lastAutoName = file.name
               }
-              focusFormAfterImport({ sourceLabel: 'SQLite file', collapseDiscovery: true })
+              focusFormAfterImport({
+                sourceLabel: t('studio.connModal.badgeSqliteFile'),
+                collapseDiscovery: true,
+              })
             })
             list.appendChild(chip)
           }
@@ -2600,11 +2745,13 @@ export function openStudioConnectionModal(
   // ---- Driver switching ----
   const syncAuthTokenPlaceholder = (): void => {
     if (hadAuthToken && isEdit) {
-      authTokenInp.placeholder = 'Stored token preserved (type to replace)'
+      authTokenInp.placeholder = t('studio.connModal.placeholderStoredToken')
       return
     }
     authTokenInp.placeholder =
-      driver === 'd1' ? 'Bearer API token with D1 access' : 'Optional Bearer token'
+      driver === 'd1'
+        ? t('studio.connModal.placeholderD1Token')
+        : t('studio.connModal.placeholderToken')
   }
   const applyDriver = (next: DatabaseDriverType, applyDefaults: boolean): void => {
     const prevDriver = driver
@@ -2630,19 +2777,27 @@ export function openStudioConnectionModal(
     const isD1 = next === 'd1'
     const isServer = !isFileDb && !isLibsql && !isD1
     const isMongo = next === 'mongodb'
-    const hasUrlField = next === 'clickhouse' || isMongo
+    const isNeo4j = nextId === 'neo4j'
+    const isElastic = nextId === 'elasticsearch'
+    const hasUrlField = isStudioUrlFieldDriver(nextId)
     const hasOptionsField = isStudioOptionsDriver(nextId)
     showEl(rowFilePath, isFileDb)
     if (filePathLabel) {
-      filePathLabel.textContent = isDuckdb ? 'DuckDB File Path' : 'SQLite File Path'
+      filePathLabel.textContent = isDuckdb
+        ? t('studio.connModal.fieldDuckdbPath')
+        : t('studio.connModal.fieldSqlitePath')
     }
     filePathInp.placeholder = isDuckdb
-      ? '/path/to/analytics.duckdb or :memory:'
-      : '/path/to/database.db'
+      ? t('studio.connModal.duckdbFilePlaceholder')
+      : '/path/to/database.db' // i18n-ignore: POSIX file path example
     showEl(rowLibsqlUrl, isLibsql)
     showEl(rowAuthToken, isLibsql || isD1)
     rowAuthToken.classList.toggle('is-full', isD1)
-    if (authTokenLabel) authTokenLabel.textContent = isD1 ? 'Cloudflare API Token' : 'Auth Token'
+    if (authTokenLabel) {
+      authTokenLabel.textContent = isD1
+        ? t('studio.connModal.fieldCloudflareApiToken')
+        : t('studio.connModal.fieldAuthToken')
+    }
     syncAuthTokenPlaceholder()
     showEl(rowLibsqlDb, isLibsql)
     showEl(rowD1Account, isD1)
@@ -2659,30 +2814,39 @@ export function openStudioConnectionModal(
     showEl(sshSection.root, isServer)
     showEl(rowChUrl, hasUrlField)
     if (chUrlLabel) {
-      chUrlLabel.textContent = isMongo ? 'Connection URL (Optional / +srv)' : 'HTTP(S) Endpoint URL'
+      chUrlLabel.textContent = isMongo
+        ? t('studio.connModal.fieldConnUrlOptSrv')
+        : t('studio.connModal.fieldHttpEndpointUrl')
     }
     chUrlInp.placeholder = isMongo
-      ? 'mongodb://localhost:27017 or mongodb+srv://...'
-      : 'http://localhost:8123'
+      ? t('studio.connModal.mongoUrlPlaceholder')
+      : isElastic
+        ? 'https://my-cluster.es.elastic.cloud:443' // i18n-ignore: sample URL syntax
+        : isNeo4j
+          ? 'neo4j+s://host:7687' // i18n-ignore: sample URL syntax
+          : 'http://localhost:8123' // i18n-ignore: localhost sample URL
     showEl(rowOptions, hasOptionsField)
     optionsInp.placeholder =
       nextId === 'snowflake'
-        ? 'e.g. account=...,warehouse=...,role=...'
+        ? t('studio.connModal.snowflakeOptionsPlaceholder')
         : nextId === 'bigquery'
-          ? 'e.g. projectId=...,location=US'
+          ? t('studio.connModal.bigqueryOptionsPlaceholder')
           : nextId === 'cassandra'
-            ? 'e.g. localDataCenter=datacenter1,keyspace=...'
-            : 'e.g. --cluster=my-cluster or endpoint=ep-xyz'
+            ? t('studio.connModal.cassandraOptionsPlaceholder')
+            : t('studio.connModal.optClusterExamplePlaceholder')
     databaseInp.placeholder = meta.defaultDb
-    userInp.placeholder = meta.defaultUser || 'Optional'
+    userInp.placeholder = meta.defaultUser || t('common.optional')
     if (applyDefaults) {
+      if (!hasUrlField || prevDriver !== next) {
+        chUrlInp.value = ''
+      }
       const curPort = portInp.value.trim()
       if (!curPort || curPort === String(prevMeta.defaultPort)) {
         portInp.value = meta.defaultPort > 0 ? String(meta.defaultPort) : ''
       }
       sslCheck.input.checked = meta.defaultSsl
       sslModeSel.value = 'auto'
-      syncStudioSelectTooltip(sslModeSel, 'TLS Verification Mode')
+      syncStudioSelectTooltip(sslModeSel, t('studio.connModal.fieldTlsVerifyMode'))
     }
     reconcileSslCheckWithMode()
     syncTlsUi()
@@ -2695,6 +2859,7 @@ export function openStudioConnectionModal(
       }
       byodSection.sync(`${BYOD_ENGINES.length}`)
     }
+    syncEngineCapNote()
     syncByodBanner()
     renderDiscovered()
   }
@@ -2715,10 +2880,10 @@ export function openStudioConnectionModal(
     lastAutoName = ''
     folderGroupInp.value = ''
     workspaceScopeSel.value = ''
-    syncStudioSelectTooltip(workspaceScopeSel, 'Workspace Scope (Pin Connection)')
+    syncStudioSelectTooltip(workspaceScopeSel, t('studio.connModal.workspaceScopeField'))
     colorTag = 'none'
     aiPolicySel.value = ''
-    syncStudioSelectTooltip(aiPolicySel, 'AI Access Policy')
+    syncStudioSelectTooltip(aiPolicySel, t('studio.connModal.aiPolicyLabel'))
     syncEnvPills()
     roCheck.input.checked = false
     orgSafetySection.setExpanded(false)
@@ -2735,7 +2900,7 @@ export function openStudioConnectionModal(
     userInp.value = ''
     databaseInp.value = ''
     redisDbSel.value = '0'
-    syncStudioSelectTooltip(redisDbSel, 'Redis DB Index')
+    syncStudioSelectTooltip(redisDbSel, t('studio.connModal.fieldRedisDbIndex'))
     chUrlInp.value = ''
     optionsInp.value = ''
     discoveredSearch = ''
@@ -2743,7 +2908,7 @@ export function openStudioConnectionModal(
     lastScannedFolder = ''
     byodSection.setExpanded(BYOD_ENGINES.some((e) => e.id === driver))
     applyDriver(driver, true)
-    showNotice('neutral', 'Form cleared.')
+    showNotice('neutral', t('studio.connModal.formCleared'))
     nameInp.focus?.()
   }
 
@@ -2895,6 +3060,69 @@ export function openStudioConnectionModal(
     if (driver === 'oracle' && lastOracleParsedUrl) {
       profile.url = scrubStudioNetworkFormUrl(lastOracleParsedUrl)
     }
+    const driverId: string = driver
+    if (driverId === 'elasticsearch' || driverId === 'neo4j' || driverId === 'custom') {
+      const endpointUrl = scrubStudioNetworkFormUrl(chUrlInp.value)
+      if (endpointUrl) {
+        profile.url = endpointUrl
+        try {
+          const parsedUrl = new URL(endpointUrl)
+          if (parsedUrl.hostname) profile.host = parsedUrl.hostname
+          if (parsedUrl.port) {
+            const parsedPortNum = Number.parseInt(parsedUrl.port, 10)
+            if (Number.isFinite(parsedPortNum) && parsedPortNum >= 1 && parsedPortNum <= 65535) {
+              profile.port = parsedPortNum
+            }
+          } else if (parsedUrl.protocol === 'https:') {
+            profile.port = 443
+          } else if (parsedUrl.protocol === 'http:') {
+            profile.port = 80
+          }
+          if (parsedUrl.protocol === 'https:') {
+            profile.ssl = true
+            urlForcedSsl = true
+          } else if (
+            parsedUrl.protocol === 'neo4j+s:' ||
+            parsedUrl.protocol === 'bolt+s:'
+          ) {
+            profile.ssl = true
+            urlForcedSsl = true
+          } else if (
+            parsedUrl.protocol === 'neo4j+ssc:' ||
+            parsedUrl.protocol === 'bolt+ssc:'
+          ) {
+            profile.ssl = true
+            urlForcedSsl = true
+            if (
+              sslModeSel.value === 'verify-full' ||
+              sslModeSel.value === 'verify-ca' ||
+              sslModeSel.value === 'strict'
+            ) {
+              profile.url = endpointUrl.replace(/\+ssc:\/\//i, '+s://')
+            }
+          } else if (
+            parsedUrl.protocol === 'bolt:' ||
+            parsedUrl.protocol === 'neo4j:'
+          ) {
+            if (ssl && sslModeSel.value !== 'disable') {
+              const suffix =
+                sslModeSel.value === 'require' || !sslRejectCheck.input.checked ? '+ssc' : '+s'
+              profile.ssl = true
+              urlForcedSsl = true
+              profile.url = endpointUrl.replace(/^(bolt|neo4j):\/\//i, (_, fam: string) => `${fam.toLowerCase()}${suffix}://`)
+            } else {
+              profile.ssl = false
+              urlForcedSsl = false
+            }
+          } else if (parsedUrl.protocol === 'http:') {
+            profile.ssl = false
+            urlForcedSsl = false
+          }
+        } catch {
+          // Keep the typed URL verbatim when it is not a valid absolute URL
+        }
+      }
+    }
     if (driver === 'clickhouse') {
       const chUrl = scrubStudioNetworkFormUrl(chUrlInp.value)
       if (chUrl) {
@@ -2906,9 +3134,9 @@ export function openStudioConnectionModal(
             const chPort = Number.parseInt(parsedCh.port, 10)
             if (Number.isFinite(chPort) && chPort >= 1 && chPort <= 65535) profile.port = chPort
           } else if (parsedCh.protocol === 'https:') {
-            profile.port = 8443
+            profile.port = parsedPort === 443 ? 443 : 8443
           } else if (parsedCh.protocol === 'http:') {
-            profile.port = 8123
+            profile.port = parsedPort === 80 ? 80 : 8123
           }
           if (parsedCh.protocol === 'https:') {
             profile.ssl = true
@@ -3065,26 +3293,32 @@ export function openStudioConnectionModal(
           }
     if (!target.candidateId && !target.uri) return false
     const seq = ++parseSeq
-    setButtonLoading(parseBtn, true, 'Parsing...')
+    setButtonLoading(parseBtn, true, t('studio.connModal.parsingUri'))
     try {
-      const payload = target.candidateId ? { candidateId: target.candidateId } : { uri: target.uri }
+      const payload = target.candidateId
+        ? { candidateId: target.candidateId }
+        : { uri: target.uri, preferredDriver: driver }
       const res = await ctx.requestPlugin<ParseUriResponse>('connection.parseUri', payload)
       if (seq !== parseSeq || !isModalOpen()) return false
       if (!res.ok || !res.profile) {
-        showNotice('error', res.error || 'Could not parse connection URI.')
+        showNotice('error', res.error || t('studio.connModal.uriParseError'))
         return false
       }
       const p = res.profile
       const nextDriver: DatabaseDriverType = isKnownConnectionDriver(p.driver) ? p.driver : 'sqlite'
       const prevDriver = driver
       const prevHost = hostInp.value.trim().toLowerCase()
+      const prevPort = portInp.value.trim()
       const prevUser = userInp.value.trim()
+      const prevUrl = scrubStudioNetworkFormUrl(chUrlInp.value).toLowerCase()
       const prevLibsqlUrl = libsqlUrlInp.value.trim().toLowerCase()
       const prevD1Account = d1AccountInp.value.trim()
       const prevD1Database = d1DatabaseInp.value.trim()
       const prevD1Url = d1EndpointInp.value.trim().toLowerCase()
       const nextHost = String(p.host ?? '').trim().toLowerCase()
+      const nextPort = p.port !== undefined && p.port !== null ? String(p.port).trim() : ''
       const nextUser = String(p.user ?? '').trim()
+      const nextUrl = scrubStudioNetworkFormUrl(String(p.url ?? '')).toLowerCase()
       const nextLibsqlUrl = String(p.url ?? '').trim().toLowerCase()
       const nextD1Account = String(p.d1AccountId ?? '').trim()
       const nextD1Database = String(p.d1DatabaseId ?? '').trim()
@@ -3097,7 +3331,11 @@ export function openStudioConnectionModal(
             ? nextD1Account !== prevD1Account ||
               nextD1Database !== prevD1Database ||
               nextD1Url !== prevD1Url
-            : nextDriver !== 'sqlite' && (nextHost !== prevHost || nextUser !== prevUser))
+            : nextDriver !== 'sqlite' &&
+              (nextHost !== prevHost ||
+                nextUser !== prevUser ||
+                (Boolean(nextPort) && Boolean(prevPort) && nextPort !== prevPort) ||
+                (Boolean(nextUrl) && Boolean(prevUrl) && nextUrl !== prevUrl)))
 
       // A manually parsed URI defines a fresh target: never inherit another target's stored secret
       const dropStored = clearMissingSecret || (isEdit && targetChanged)
@@ -3130,7 +3368,7 @@ export function openStudioConnectionModal(
       chUrlInp.value = ''
       optionsInp.value = ''
       redisDbSel.value = '0'
-      syncStudioSelectTooltip(redisDbSel, 'Redis Database Index')
+      syncStudioSelectTooltip(redisDbSel, t('studio.connModal.fieldRedisDatabaseIndex'))
       passwordInp.value = ''
       applyDriver(nextDriver, true)
       lastOracleParsedUrl =
@@ -3171,13 +3409,13 @@ export function openStudioConnectionModal(
           p.sslMode === 'strict'
         ) {
           sslModeSel.value = p.sslMode
-          syncStudioSelectTooltip(sslModeSel, 'TLS Verification Mode')
+          syncStudioSelectTooltip(sslModeSel, t('studio.connModal.fieldTlsVerifyMode'))
         } else if (p.ssl === false) {
           sslModeSel.value = 'disable'
-          syncStudioSelectTooltip(sslModeSel, 'TLS Verification Mode')
+          syncStudioSelectTooltip(sslModeSel, t('studio.connModal.fieldTlsVerifyMode'))
         } else if (p.ssl && sslModeSel.value === 'disable') {
           sslModeSel.value = 'auto'
-          syncStudioSelectTooltip(sslModeSel, 'TLS Verification Mode')
+          syncStudioSelectTooltip(sslModeSel, t('studio.connModal.fieldTlsVerifyMode'))
         }
         if (p.sslRejectUnauthorized !== undefined) {
           sslRejectCheck.input.checked = Boolean(p.sslRejectUnauthorized)
@@ -3192,11 +3430,11 @@ export function openStudioConnectionModal(
         reconcileSslCheckWithMode()
         if (nextDriver === 'redis') {
           redisDbSel.value = String(p.redisDb ?? 0)
-          syncStudioSelectTooltip(redisDbSel, 'Redis Database Index')
+          syncStudioSelectTooltip(redisDbSel, t('studio.connModal.fieldRedisDatabaseIndex'))
         } else if (p.database !== undefined) {
           databaseInp.value = p.database
         }
-        if ((nextDriver === 'clickhouse' || nextDriver === 'mongodb') && p.url) {
+        if (isStudioUrlFieldDriver(nextDriver) && p.url) {
           chUrlInp.value = scrubStudioNetworkFormUrl(p.url)
         }
         if (
@@ -3209,7 +3447,9 @@ export function openStudioConnectionModal(
         passwordInp.value = nextPassword
       }
       authTokenInp.placeholder =
-        hadAuthToken && isEdit ? 'Stored token preserved (type to replace)' : 'Optional Bearer token'
+        hadAuthToken && isEdit
+          ? t('studio.connModal.placeholderStoredToken')
+          : t('studio.connModal.placeholderToken')
       syncAuthTokenPlaceholder()
       const maskedDisplayUri = target.uri ? maskUriSecret(target.uri) : target.displayUri
       if (
@@ -3227,20 +3467,22 @@ export function openStudioConnectionModal(
       placeholderPending = lastParsedPlaceholder && !passwordInp.value
       const engineLabelText = getStudioEngineMeta(nextDriver).label
       if (placeholderPending) {
-        passwordInp.placeholder = 'Required (replace placeholder password)'
+        passwordInp.placeholder = t('studio.connModal.placeholderRequiredPassword')
         showNotice(
           'error',
-          `Parsed ${engineLabelText} URI — placeholder password was removed. Enter your actual Database Password below before testing.`
+          t('studio.connModal.uriParsedPasswordPlaceholder', { engine: engineLabelText })
         )
       } else {
         passwordInp.placeholder =
-          hadPassword && isEdit ? 'Stored password preserved (type to replace)' : 'Optional'
-        showNotice('success', `Parsed ${engineLabelText} URI`)
+          hadPassword && isEdit
+            ? t('studio.connModal.placeholderStoredPassword')
+            : t('common.optional')
+        showNotice('success', t('studio.connModal.uriParsed', { engine: engineLabelText }))
       }
       syncTlsUi()
       if (!importOpts?.skipFocus || placeholderPending) {
         focusFormAfterImport({
-          sourceLabel: importOpts?.sourceLabel || 'URI',
+          sourceLabel: importOpts?.sourceLabel || 'URI', // i18n-ignore: standard acronym
           preferredField: placeholderPending ? passwordInp : null,
           collapseDiscovery: importOpts?.collapseDiscovery !== false,
         })
@@ -3248,7 +3490,12 @@ export function openStudioConnectionModal(
       return true
     } catch (err: unknown) {
       if (seq !== parseSeq || !isModalOpen()) return false
-      showNotice('error', `URI error: ${err instanceof Error ? err.message : String(err)}`)
+      showNotice(
+        'error',
+        t('studio.connModal.uriError', {
+          message: err instanceof Error ? err.message : String(err),
+        })
+      )
       return false
     } finally {
       if (seq === parseSeq) {
@@ -3289,10 +3536,7 @@ export function openStudioConnectionModal(
   const validateRequiredFields = (): boolean => {
     if (isReservedFolderName(folderGroupInp.value)) {
       orgSafetySection.setExpanded(true)
-      showNotice(
-        'error',
-        'Folder name "__ungrouped__" is reserved. Choose a different folder name or leave it blank.'
-      )
+      showNotice('error', t('studio.connModal.validateFolderReserved'))
       folderGroupInp.focus?.()
       return false
     }
@@ -3301,13 +3545,13 @@ export function openStudioConnectionModal(
       showNotice(
         'error',
         driverId === 'duckdb'
-          ? 'Please enter a DuckDB database file path (or :memory:).'
-          : 'Please enter a SQLite database file path.'
+          ? t('studio.connModal.validateDuckdbPath')
+          : t('studio.connModal.validateSqlitePath')
       )
       return false
     }
     if (driver === 'libsql' && !libsqlUrlInp.value.trim()) {
-      showNotice('error', 'Please enter a LibSQL / Turso URL.')
+      showNotice('error', t('studio.connModal.validateLibsqlUrl'))
       return false
     }
     if (driver === 'd1') {
@@ -3315,10 +3559,7 @@ export function openStudioConnectionModal(
       const database = d1DatabaseInp.value.trim()
       const customUrl = d1EndpointInp.value.trim()
       if (!customUrl && (!account || !database)) {
-        showNotice(
-          'error',
-          'Please enter both a Cloudflare Account ID and D1 Database ID (or a custom endpoint URL).'
-        )
+        showNotice('error', t('studio.connModal.validateD1Required'))
         if (!account) d1AccountInp.focus?.()
         else d1DatabaseInp.focus?.()
         return false
@@ -3343,56 +3584,53 @@ export function openStudioConnectionModal(
         return false
       }
       const injected: Array<[string, string, HTMLElement]> = [
-        ['Bastion Host', sshHost, sshHostInp],
-        ['SSH Username', sshUser, sshUserInp],
+        [t('studio.connModal.fieldBastionHost'), sshHost, sshHostInp],
+        [t('studio.connModal.fieldSshUsername'), sshUser, sshUserInp],
       ]
       if (sshAuthSel.value === 'key') {
-        injected.push(['Private Key Path', sshKeyPath, sshKeyPathInp])
+        injected.push([t('studio.connModal.fieldPrivateKeyPath'), sshKeyPath, sshKeyPathInp])
       }
       const bad = injected.filter(([, value]) => value.startsWith('-'))
       if (bad.length > 0) {
         return failSsh(
-          `${bad.map(([label]) => label).join(', ')} must not start with "-" — ssh option injection is blocked.`,
+          t('studio.connModal.validateSshInjection', {
+            fields: bad.map(([label]) => label).join(', '),
+          }),
           bad[0]?.[2]
         )
       }
       if (!sshHost) {
-        return failSsh('Please enter a Bastion Host for the SSH tunnel.', sshHostInp)
+        return failSsh(t('studio.connModal.validateSshHost'), sshHostInp)
       }
       if (!sshUser) {
-        return failSsh('Please enter an SSH Username for the SSH tunnel.', sshUserInp)
+        return failSsh(t('studio.connModal.validateSshUser'), sshUserInp)
       }
       if (!/^\d+$/.test(sshPortRaw) || !Number.isFinite(sshPortNum) || sshPortNum < 1 || sshPortNum > 65535) {
-        return failSsh('SSH Port must be a whole number between 1 and 65535.', sshPortInp)
+        return failSsh(t('studio.connModal.validateSshPort'), sshPortInp)
       }
       if (sshAuthSel.value === 'key' && !sshKeyPath) {
-        return failSsh(
-          'Please enter the SSH Private Key Path for key authentication.',
-          sshKeyPathInp
-        )
+        return failSsh(t('studio.connModal.validateSshKeyPath'), sshKeyPathInp)
       }
       for (let i = 0; i < jumpHops.length; i++) {
         const hop = jumpHops[i]
-        const hopLabel = `Jump Hop #${i + 1}`
+        const hopLabel = t('studio.connModal.jumpHopLabel', { index: i + 1 })
         const hopHost = hop.host.trim()
         const hopUser = hop.user.trim()
         const hopKey = hop.privateKeyPath.trim()
         if (hopHost.startsWith('-') || hopUser.startsWith('-') || hopKey.startsWith('-')) {
-          return failSsh(
-            `${hopLabel} values must not start with "-" — ssh option injection is blocked.`
-          )
+          return failSsh(t('studio.connModal.validateHopVerifyInjection', { hopLabel }))
         }
         if (!hopHost) {
-          return failSsh(`Please enter a Host for ${hopLabel}.`)
+          return failSsh(t('studio.connModal.validateHopHost', { hopLabel }))
         }
         if (!hopUser) {
-          return failSsh(`Please enter an SSH Username for ${hopLabel}.`)
+          return failSsh(t('studio.connModal.validateHopUser', { hopLabel }))
         }
         if (!Number.isFinite(hop.port) || hop.port < 1 || hop.port > 65535) {
-          return failSsh(`${hopLabel} Port must be between 1 and 65535.`)
+          return failSsh(t('studio.connModal.validateHopPort', { hopLabel }))
         }
         if (hop.authMethod === 'key' && !hopKey) {
-          return failSsh(`Please enter a Private Key Path for ${hopLabel}.`)
+          return failSsh(t('studio.connModal.validateHopKeyPath', { hopLabel }))
         }
       }
     }
@@ -3405,10 +3643,7 @@ export function openStudioConnectionModal(
     }
     const typed = passwordInp.value
     if (placeholderPending && !typed) {
-      showNotice(
-        'error',
-        'Database Password is required — replace placeholder text like [YOUR-PASSWORD] by typing your actual Database Password.'
-      )
+      showNotice('error', t('studio.connModal.validatePasswordPlaceholder'))
       passwordInp.focus?.()
       return false
     }
@@ -3419,10 +3654,7 @@ export function openStudioConnectionModal(
       (driver === 'postgres' || driver === 'cockroachdb') &&
       /\.supabase\.(?:co|com)$/i.test(hostInp.value.trim())
     ) {
-      showNotice(
-        'error',
-        'Database Password is required for Supabase PostgreSQL (Project Settings -> Database -> Database password, not your Supabase account login password).'
-      )
+      showNotice('error', t('studio.connModal.validateSupabasePassword'))
       passwordInp.focus?.()
       return false
     }
@@ -3434,7 +3666,7 @@ export function openStudioConnectionModal(
     const seq = ++detectSeq
     const activeBtn = folderPath ? scanFolderBtn : detectBtn
     detectBtnSeq.set(activeBtn, seq)
-    setButtonLoading(activeBtn, true, 'Scanning...')
+    setButtonLoading(activeBtn, true, t('studio.connModal.scanningBtn'))
     try {
       const folder = folderPath.trim()
       const [wsRes, folderRes] = await Promise.all([
@@ -3469,24 +3701,25 @@ export function openStudioConnectionModal(
         ? wsRes.scannedDirs.map((d) => String(d || '').trim()).filter(Boolean)
         : []
       const folderScoped = wsRes?.folderScoped ?? Boolean(folder)
-      discoveredDockerScopeLabel =
+      discoveredDockerIsRemoteContext =
         wsRes?.dockerScopeLabel === 'Docker Context' || wsRes?.dockerIsLocal === false
-          ? 'Docker Context'
-          : 'Local Docker'
       if (wsDirs.length > 0) {
         discoveryScopeNote.title = wsDirs.join(', ')
         if (folderScoped) {
           const shortName = extractScannedFolderName(wsDirs[0])
-          discoveryScopeNote.textContent = `Scanned folder: ${shortName} (Compose files and matching containers inside this folder only).`
+          discoveryScopeNote.textContent = t('studio.connModal.discoveredScopeFolder', {
+            shortName,
+          })
         } else {
-          const folderSummary =
-            wsDirs.length === 1
-              ? '1 local workspace folder'
-              : `${wsDirs.length} local workspace folders`
-          if (discoveredDockerScopeLabel === 'Docker Context') {
-            discoveryScopeNote.textContent = `Scanned ${folderSummary} · Plus active Docker Context containers (non-workspace labeled "Other Docker Context").`
+          const folderSummary = tp('studio.connModal.discoveredScopeFolderCount', wsDirs.length)
+          if (discoveredDockerIsRemoteContext) {
+            discoveryScopeNote.textContent = t('studio.connModal.discoveredScopeDockerCtx', {
+              folderSummary,
+            })
           } else {
-            discoveryScopeNote.textContent = `Scanned ${folderSummary} · Plus local Docker containers (non-workspace labeled "Other Local Docker").`
+            discoveryScopeNote.textContent = t('studio.connModal.discoveredScopeDockerLocal', {
+              folderSummary,
+            })
           }
         }
       } else {
@@ -3501,17 +3734,20 @@ export function openStudioConnectionModal(
         discoveredDocker.length === 0 &&
         discoveredFiles.length === 0
       ) {
-        showNotice('neutral', 'No .env connections, Docker Compose databases, or SQLite files found.')
+        showNotice('neutral', t('studio.connModal.discoveredNoneFound'))
       }
     } catch (err: unknown) {
       if (seq !== detectSeq || !isModalOpen()) return
       discoveredEnvs = []
       discoveredDocker = []
       discoveredFiles = []
+      discoveredDockerIsRemoteContext = false
       if (manual) {
         showNotice(
           'error',
-          `Workspace discovery failed: ${err instanceof Error ? err.message : String(err)}`
+          t('studio.connModal.discoveryFailed', {
+            message: err instanceof Error ? err.message : String(err),
+          })
         )
       }
     } finally {
@@ -3532,7 +3768,7 @@ export function openStudioConnectionModal(
     } else if (mode === 'verify-ca' || mode === 'verify-full' || mode === 'strict') {
       sslRejectCheck.input.checked = true
     }
-    syncStudioSelectTooltip(sslModeSel, 'SSL Mode')
+    syncStudioSelectTooltip(sslModeSel, t('studio.connModal.fieldSslMode'))
     syncTlsUi()
     clearTlsRemedy()
   }
@@ -3542,8 +3778,7 @@ export function openStudioConnectionModal(
     tlsRemedyBox.style.display = 'flex'
     const warn = document.createElement('div')
     warn.className = 'datanoa-conn-hint'
-    warn.textContent =
-      `Proceeding with "${mode}" disables certificate verification and exposes traffic to active interception. Confirm to proceed?`
+    warn.textContent = t('studio.connModal.tlsUnverifiedWarning', { mode })
     const actionsRow = document.createElement('div')
     actionsRow.className = 'datanoa-tls-remedy-actions'
 
@@ -3551,7 +3786,7 @@ export function openStudioConnectionModal(
     safeBtn.type = 'button'
     safeBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-btn-primary'
     safeBtn.dataset.tlsRemedyBtn = 'true'
-    safeBtn.textContent = 'Use Verified TLS (verify-full) & Retest'
+    safeBtn.textContent = t('studio.connModal.useVerifiedTlsBtn')
     safeBtn.addEventListener('click', () => {
       applySslModeAndRetest('verify-full', false)
       if (retest) void runTest()
@@ -3561,7 +3796,7 @@ export function openStudioConnectionModal(
     confirmBtn.type = 'button'
     confirmBtn.className = 'datanoa-btn datanoa-btn-sm'
     confirmBtn.dataset.tlsConfirmUnverified = 'true'
-    confirmBtn.textContent = `Confirm Unverified (${mode}) & Retest`
+    confirmBtn.textContent = t('studio.connModal.confirmUnverifiedTls', { mode })
     confirmBtn.addEventListener('click', () => {
       applySslModeAndRetest(mode, true)
       if (retest) void runTest()
@@ -3584,7 +3819,7 @@ export function openStudioConnectionModal(
         tlsSection.setExpanded(true)
         if (kind === 'UnknownIssuer') {
           void openStudioFilePickerModal(ctx, {
-            title: 'Select CA Certificate File',
+            title: t('studio.connModal.pickCaCertTitle'),
             mode: 'file',
             initialDir: sslCaPathInp.value.trim() || undefined,
             extensions: ['.pem', '.crt', '.cer', '.der', '.ca'],
@@ -3630,7 +3865,7 @@ export function openStudioConnectionModal(
       onVerifyCaOnly: () => {
         tlsSection.setExpanded(true)
         sslModeSel.value = 'verify-ca'
-        syncStudioSelectTooltip(sslModeSel, 'SSL Mode')
+        syncStudioSelectTooltip(sslModeSel, t('studio.connModal.fieldSslMode'))
         syncTlsUi()
       },
       onInspectTls: () => {
@@ -3678,14 +3913,14 @@ export function openStudioConnectionModal(
     if (isBusy) return
     setBusy(true)
     clearTlsRemedy()
-    setButtonLoading(testBtn, true, 'Testing... 0.0s')
+    setButtonLoading(testBtn, true, t('studio.connModal.testingStart'))
     const stopTimer = ctx.createElapsedTimer((elapsed) => {
-      setButtonLoading(testBtn, true, `Testing... ${elapsed}`)
+      setButtonLoading(testBtn, true, t('studio.connModal.testingElapsed', { elapsed }))
     })
     try {
       if (!(await ensureUriParsed()) || !isModalOpen()) return
       if (!validateRequiredFields() || !ensurePasswordBeforeSubmit()) return
-      showNotice('neutral', 'Testing connection...')
+      showNotice('neutral', t('studio.connModal.testingNotice'))
       const sub = buildSubmission(editId || `conn_test_${Date.now()}`)
       const res = await executeConnectionTestWithHostKeyRetry(sub)
       if (!isModalOpen()) return
@@ -3695,7 +3930,9 @@ export function openStudioConnectionModal(
       showNotice(
         res.ok ? 'success' : 'error',
         res.message ||
-          (res.ok ? 'Connection verified' : 'Connection test failed.')
+          (res.ok
+            ? t('studio.connModal.connectionVerified')
+            : t('studio.connModal.connectionTestFailed'))
       )
     } catch (err: unknown) {
       if (!isModalOpen()) return
@@ -3704,7 +3941,12 @@ export function openStudioConnectionModal(
           ? (err as { tlsFailure?: TlsFailure }).tlsFailure
           : undefined
       if (maybeTls) renderTlsFailureRemedy(maybeTls)
-      showNotice('error', `Error: ${err instanceof Error ? err.message : String(err)}`)
+      showNotice(
+        'error',
+        t('studio.connModal.errorPrefix', {
+          message: err instanceof Error ? err.message : String(err),
+        })
+      )
     } finally {
       stopTimer()
       if (isModalOpen()) {
@@ -3718,10 +3960,10 @@ export function openStudioConnectionModal(
     if (isBusy) return
     setBusy(true)
     clearTlsRemedy()
-    let phase = 'Testing...'
-    setButtonLoading(saveBtn, true, 'Testing... 0.0s')
+    let phase = t('studio.connModal.testingPhase')
+    setButtonLoading(saveBtn, true, t('studio.connModal.testingStart'))
     const stopTimer = ctx.createElapsedTimer((elapsed) => {
-      setButtonLoading(saveBtn, true, `${phase} ${elapsed}`)
+      setButtonLoading(saveBtn, true, t('studio.connModal.testingProgress', { phase, elapsed }))
     })
     let savedId = ''
     try {
@@ -3729,7 +3971,7 @@ export function openStudioConnectionModal(
       if (!validateRequiredFields()) return
       const targetId = editId || `conn_${driver}_${Date.now()}`
       if (!ensurePasswordBeforeSubmit()) return
-      showNotice('neutral', 'Verifying & saving connection...')
+      showNotice('neutral', t('studio.connModal.verifyingAndSaving'))
       const sub = buildSubmission(targetId)
       try {
         const testRes = await executeConnectionTestWithHostKeyRetry(sub)
@@ -3738,7 +3980,7 @@ export function openStudioConnectionModal(
           if (testRes.tlsFailure) {
             renderTlsFailureRemedy(testRes.tlsFailure)
           }
-          showNotice('error', testRes.message || 'Connection test failed.')
+          showNotice('error', testRes.message || t('studio.connModal.connectionTestFailed'))
           return
         }
       } catch (testErr: unknown) {
@@ -3750,11 +3992,13 @@ export function openStudioConnectionModal(
         if (maybeTls) renderTlsFailureRemedy(maybeTls)
         showNotice(
           'error',
-          `Connection failed: ${testErr instanceof Error ? testErr.message : String(testErr)}`
+          t('studio.connModal.connectionFailed', {
+            message: testErr instanceof Error ? testErr.message : String(testErr),
+          })
         )
         return
       }
-      phase = 'Saving...'
+      phase = t('studio.connModal.savingBtn')
       const res = await ctx.requestPlugin<{ ok: boolean; id: string }>(
         'connection.save',
         sub,
@@ -3762,13 +4006,18 @@ export function openStudioConnectionModal(
       )
       if (!isModalOpen()) return
       if (!res.ok) {
-        showNotice('error', 'Failed to save connection.')
+        showNotice('error', t('studio.connModal.failedSave'))
         return
       }
       savedId = res.id || targetId
     } catch (err: unknown) {
       if (!isModalOpen()) return
-      showNotice('error', `Error: ${err instanceof Error ? err.message : String(err)}`)
+      showNotice(
+        'error',
+        t('studio.connModal.errorPrefix', {
+          message: err instanceof Error ? err.message : String(err),
+        })
+      )
     } finally {
       stopTimer()
       if (isModalOpen()) {
@@ -3778,7 +4027,9 @@ export function openStudioConnectionModal(
     }
     if (!savedId) return
     if (isModalOpen()) closeModalClean()
-    ctx.updateStatus(`Connected to ${nameInp.value.trim() || savedId}`)
+    ctx.updateStatus(
+      t('studio.connModal.connectedStatus', { target: nameInp.value.trim() || savedId })
+    )
     await ctx.activateSavedConnection(savedId)
   }
 
@@ -3786,29 +4037,34 @@ export function openStudioConnectionModal(
     if (isBusy || !isEdit) return
     if (!deleteArmed) {
       deleteArmed = true
-      deleteBtn.textContent = 'Confirm Delete?'
+      deleteBtn.textContent = t('studio.connModal.confirmDeleteBtn')
       if (deleteTimer !== null) clearTimeout(deleteTimer)
       deleteTimer = setTimeout(() => {
         deleteArmed = false
         deleteTimer = null
-        if (isModalOpen()) deleteBtn.textContent = 'Delete Connection'
+        if (isModalOpen()) deleteBtn.textContent = t('studio.connModal.deleteBtn')
       }, 4000)
       return
     }
     clearDeleteTimer()
     setBusy(true)
-    setButtonLoading(deleteBtn, true, 'Deleting...')
+    setButtonLoading(deleteBtn, true, t('studio.connModal.deletingBtn'))
     let deleted = false
     try {
       const res = await ctx.requestPlugin<{ ok: boolean }>('connection.delete', { id: editId })
       if (!res.ok) {
-        if (isModalOpen()) showNotice('error', 'Failed to delete connection.')
+        if (isModalOpen()) showNotice('error', t('studio.connModal.failedDelete'))
         return
       }
       deleted = true
     } catch (err: unknown) {
       if (isModalOpen()) {
-        showNotice('error', `Delete failed: ${err instanceof Error ? err.message : String(err)}`)
+        showNotice(
+          'error',
+          t('studio.connModal.deleteFailed', {
+            message: err instanceof Error ? err.message : String(err),
+          })
+        )
       }
     } finally {
       setButtonLoading(deleteBtn, false)
@@ -3872,7 +4128,7 @@ export function openStudioConnectionModal(
     if (isBusy) return
     const target = resolveUriInputForParse()
     if (!target.candidateId && !target.uri) {
-      showNotice('error', 'Paste a connection URI first.')
+      showNotice('error', t('studio.connModal.pasteUriFirst'))
       return
     }
     void parseUri(target, false)
@@ -3895,10 +4151,10 @@ export function openStudioConnectionModal(
     pendingDockerResolve = null
     placeholderPending = lastParsedPlaceholder && !passwordInp.value
     passwordInp.placeholder = placeholderPending
-      ? 'Required (replace placeholder password)'
+      ? t('studio.connModal.placeholderRequiredPassword')
       : hadPassword && isEdit
-        ? 'Stored password preserved (type to replace)'
-        : 'Optional'
+        ? t('studio.connModal.placeholderStoredPassword')
+        : t('common.optional')
   })
   authTokenInp.addEventListener('input', () => {
     dockerApplySeq++
@@ -3945,12 +4201,12 @@ export function openStudioConnectionModal(
           scrubStudioNetworkFormUrl(editProfile.url)
         : ''
       libsqlDbInp.value = editProfile.database || ''
-      if (hadAuthToken) authTokenInp.placeholder = 'Stored token preserved (type to replace)'
+      if (hadAuthToken) authTokenInp.placeholder = t('studio.connModal.placeholderStoredToken')
     } else if (driver === 'd1') {
       d1AccountInp.value = editProfile.d1AccountId || ''
       d1DatabaseInp.value = editProfile.d1DatabaseId || ''
       d1EndpointInp.value = editProfile.url ? scrubStudioNetworkFormUrl(editProfile.url) : ''
-      if (hadAuthToken) authTokenInp.placeholder = 'Stored token preserved (type to replace)'
+      if (hadAuthToken) authTokenInp.placeholder = t('studio.connModal.placeholderStoredToken')
     } else {
       const editHost = editProfile.host || 'localhost'
       hostInp.value = editHost
@@ -3971,18 +4227,18 @@ export function openStudioConnectionModal(
       } else {
         databaseInp.value = editProfile.database || ''
       }
-      if (driver === 'clickhouse' || driver === 'mongodb') {
+      if (isStudioUrlFieldDriver(driver)) {
         chUrlInp.value = editProfile.url ? scrubStudioNetworkFormUrl(editProfile.url) : ''
       }
       if (typeof editProfile.options === 'string') optionsInp.value = editProfile.options
-      if (hadPassword) passwordInp.placeholder = 'Stored password preserved (type to replace)'
+      if (hadPassword) passwordInp.placeholder = t('studio.connModal.placeholderStoredPassword')
       sslModeSel.value = editProfile.sslMode || 'auto'
       tlsServernameInp.value = editProfile.tlsServername || ''
       sslCaPathInp.value = editProfile.sslCaPath || ''
       sslCertPathInp.value = editProfile.sslCertPath || ''
       sslKeyPathInp.value = editProfile.sslKeyPath || ''
       if (editProfile.hasSslKeyPassphrase) {
-        sslKeyPassphraseInp.placeholder = '(stored securely — leave blank to keep)'
+        sslKeyPassphraseInp.placeholder = t('studio.connModal.placeholderStoredKeep')
       }
       sslRejectCheck.input.checked =
         editProfile.sslRejectUnauthorized !== undefined
@@ -3995,10 +4251,10 @@ export function openStudioConnectionModal(
       sshAuthSel.value = editProfile.sshAuthMethod || 'agent'
       sshKeyPathInp.value = editProfile.sshPrivateKeyPath || ''
       if (editProfile.hasSshPassphrase) {
-        sshPassphraseInp.placeholder = '(stored securely — leave blank to keep)'
+        sshPassphraseInp.placeholder = t('studio.connModal.placeholderStoredKeep')
       }
       if (editProfile.hasSshPassword) {
-        sshPasswordInp.placeholder = '(stored securely — leave blank to keep)'
+        sshPasswordInp.placeholder = t('studio.connModal.placeholderStoredKeep')
       }
     }
     applyDriver(driver, false)
@@ -4013,10 +4269,10 @@ export function openStudioConnectionModal(
   syncTlsUi()
   syncSshUi()
   syncEnvPills()
-  syncStudioSelectTooltip(redisDbSel, 'Redis DB Index')
-  syncStudioSelectTooltip(sslModeSel, 'SSL Mode')
-  syncStudioSelectTooltip(sshAuthSel, 'SSH Auth Method')
-  syncStudioSelectTooltip(aiPolicySel, 'AI Access Policy')
+  syncStudioSelectTooltip(redisDbSel, t('studio.connModal.fieldRedisDbIndex'))
+  syncStudioSelectTooltip(sslModeSel, t('studio.connModal.fieldSslMode'))
+  syncStudioSelectTooltip(sshAuthSel, t('studio.connModal.fieldSshAuthMethod'))
+  syncStudioSelectTooltip(aiPolicySel, t('studio.connModal.aiPolicyLabel'))
 
   modal.appendChild(head)
   modal.appendChild(noticeBox)

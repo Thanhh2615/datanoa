@@ -12,6 +12,7 @@ import type {
   TableDetails,
 } from '../protocol.js'
 import { copyTextFallback, createSvgElement } from './db-icons.js'
+import { t } from '../shared-i18n.js'
 import { isGridVisibleMode } from './result-set-controller.js'
 
 export function getObjectKindShortLabel(kind: SchemaObjectKind): string {
@@ -253,73 +254,109 @@ export function createSidebarContextMenu(opts: SidebarContextMenuCallbacks): HTM
   const isMongo = driver === 'mongodb'
 
   if (NON_TABULAR_KINDS.includes(item.kind)) {
-    addItem('View DDL', () => onSelectReadOnlyObject(item))
-    addItem('Copy Name', () => {
-      copyTextFallback(item.name)
-      onUpdateStatus(`Copied "${item.name}" to clipboard`)
+    addItem(t('studio.sidebar.ctxViewDdl'), () => onSelectReadOnlyObject(item))
+    addItem(t('studio.sidebar.ctxCopyName'), () => {
+      void copyTextFallback(item.name).then((copied) => {
+        if (copied) {
+          onUpdateStatus(t('studio.sidebar.copiedItemName', { name: item.name }))
+        }
+      })
     })
-    addItem('Copy DDL', () => onCopyObjectDdl(item))
-    addItem('Open DDL in Console', () => onOpenObjectDdlInConsole(item))
+    addItem(t('studio.sidebar.ctxCopyDdl'), () => onCopyObjectDdl(item))
+    addItem(t('studio.sidebar.ctxOpenDdlConsole'), () => onOpenObjectDdlInConsole(item))
     return placeMenu()
   }
 
   if (item.kind === 'materialized_view') {
-    addItem('Open Data', () => {
+    addItem(t('studio.sidebar.ctxOpenData'), () => {
       onSelectSidebarObject(item)
       if (!isGridVisibleMode(activeViewMode)) {
         onSwitchMode('split')
       }
     })
-    addItem('View DDL', () => onSelectReadOnlyObject(item))
-    addItem('Copy Name', () => {
-      copyTextFallback(item.name)
-      onUpdateStatus(`Copied "${item.name}" to clipboard`)
+    addItem(t('studio.sidebar.ctxViewDdl'), () => onSelectReadOnlyObject(item))
+    addItem(t('studio.sidebar.ctxCopyName'), () => {
+      void copyTextFallback(item.name).then((copied) => {
+        if (copied) {
+          onUpdateStatus(t('studio.sidebar.copiedItemName', { name: item.name }))
+        }
+      })
     })
-    addItem('Copy SELECT *', () => {
+    addItem(t('studio.sidebar.ctxCopySelect'), () => {
       const selectSql = buildSelectPreviewSql(item, driver)
-      copyTextFallback(selectSql)
-      onUpdateStatus(`Copied "${selectSql}" to clipboard`)
+      void copyTextFallback(selectSql).then((copied) => {
+        if (copied) {
+          onUpdateStatus(t('studio.sidebar.copiedSelectSql', { sql: selectSql }))
+        }
+      })
     })
     return placeMenu()
   }
 
-  addItem('Open Data', () => {
+  addItem(t('studio.sidebar.ctxOpenData'), () => {
     onSelectSidebarObject(item)
     if (!isGridVisibleMode(activeViewMode)) {
       onSwitchMode('split')
     }
   })
-  addItem(isMongo ? 'Count Docs' : 'Count Rows', () => onCountRows(item), { disabled: isRedis })
+  addItem(
+    isMongo ? t('studio.sidebar.ctxCountDocs') : t('studio.sidebar.ctxCountRows'),
+    () => onCountRows(item),
+    { disabled: isRedis }
+  )
   addSep()
-  addItem(isMongo ? 'Generate Find' : 'Generate SELECT', () => onGenerateSql(item, 'select'))
-  addItem(isMongo ? 'Generate Insert' : 'Generate INSERT', () => onGenerateSql(item, 'insert'))
-  addItem(isMongo ? 'Generate Update' : 'Generate UPDATE', () => onGenerateSql(item, 'update'))
+  addItem(
+    isMongo ? t('studio.sidebar.ctxGenFind') : t('studio.sidebar.ctxGenSelect'),
+    () => onGenerateSql(item, 'select')
+  )
+  addItem(
+    isMongo ? t('studio.sidebar.ctxGenInsert') : t('studio.sidebar.ctxGenInsertSql'),
+    () => onGenerateSql(item, 'insert')
+  )
+  addItem(
+    isMongo ? t('studio.sidebar.ctxGenUpdate') : t('studio.sidebar.ctxGenUpdateSql'),
+    () => onGenerateSql(item, 'update')
+  )
   addSep()
-  addItem(isMongo ? 'Inspect Schema & Indexes' : 'Inspect Schema & DDL', () => {
-    onSelectSidebarObject(item)
-    onSwitchMode('inspector')
-  })
+  addItem(
+    isMongo ? t('studio.sidebar.ctxInspectIndexes') : t('studio.sidebar.ctxInspectDdl'),
+    () => {
+      onSelectSidebarObject(item)
+      onSwitchMode('inspector')
+    }
+  )
   if (item.kind === 'table') {
     if (!isRedis && !isMongo) {
-      addItem('Edit Table Structure', () => {
+      addItem(t('studio.sidebar.ctxEditStructure'), () => {
         onSelectSidebarObject(item)
         onSwitchMode('inspector')
       })
     }
     if (!isRedis) {
-      addItem('Import CSV / JSON...', () => onOpenImportModal(item), { disabled: isReadOnly })
+      addItem(t('studio.sidebar.ctxImportFile'), () => onOpenImportModal(item), {
+        disabled: isReadOnly,
+      })
     }
   }
-  addItem(isMongo ? 'Copy Collection Name' : 'Copy Table Name', () => {
-    copyTextFallback(item.name)
-    onUpdateStatus(`Copied "${item.name}" to clipboard`)
-  })
   addItem(
-    isMongo ? 'Copy Find Query' : 'Copy SELECT *',
+    isMongo ? t('studio.sidebar.ctxCopyCollectionName') : t('studio.sidebar.ctxCopyTableName'),
+    () => {
+      void copyTextFallback(item.name).then((copied) => {
+        if (copied) {
+          onUpdateStatus(t('studio.sidebar.copiedItemName', { name: item.name }))
+        }
+      })
+    }
+  )
+  addItem(
+    isMongo ? t('studio.sidebar.ctxCopyFind') : t('studio.sidebar.ctxCopySelect'),
     () => {
       const selectSql = buildSelectPreviewSql(item, driver)
-      copyTextFallback(selectSql)
-      onUpdateStatus(`Copied "${selectSql}" to clipboard`)
+      void copyTextFallback(selectSql).then((copied) => {
+        if (copied) {
+          onUpdateStatus(t('studio.sidebar.copiedSelectSql', { sql: selectSql }))
+        }
+      })
     },
     { disabled: isRedis }
   )
@@ -328,7 +365,7 @@ export function createSidebarContextMenu(opts: SidebarContextMenuCallbacks): HTM
     addSep()
     if (item.kind === 'table') {
       addItem(
-        isMongo ? 'Truncate Collection...' : 'Truncate Table...',
+        isMongo ? t('studio.sidebar.ctxTruncateCollection') : t('studio.sidebar.ctxTruncateTable'),
         () => onOpenDangerModal('truncate', item),
         {
           danger: true,
@@ -337,7 +374,11 @@ export function createSidebarContextMenu(opts: SidebarContextMenuCallbacks): HTM
       )
     }
     addItem(
-      isMongo ? 'Drop Collection...' : item.kind === 'view' ? 'Drop View...' : 'Drop Table...',
+      isMongo
+        ? t('studio.sidebar.ctxDropCollection')
+        : item.kind === 'view'
+          ? t('studio.sidebar.ctxDropView')
+          : t('studio.sidebar.ctxDropTable'),
       () => onOpenDangerModal('drop', item),
       { danger: true, disabled: isReadOnly }
     )
@@ -434,11 +475,11 @@ export function renderStudioTopbarObjects(opts: RenderTopbarObjectsOptions): voi
         : String(effectiveTotalTables)
     topbarCountEl.classList.toggle('has-error', Boolean(schemaError))
     topbarCountEl.title = schemaError
-      ? `Schema error: ${schemaError}`
-      : `${filteredTables.length} table(s) shown in bar`
+      ? t('studio.topbar.schemaError', { message: schemaError })
+      : t('studio.topbar.tablesShownTitle', { count: filteredTables.length })
   }
   if (topbarAllBtn) {
-    topbarAllBtn.textContent = `All (${filtered.length}) ▾`
+    topbarAllBtn.textContent = t('studio.topbar.allBtn', { count: filtered.length })
   }
   if (!topbarTrackEl) return
   topbarTrackEl.innerHTML = ''
@@ -448,10 +489,13 @@ export function renderStudioTopbarObjects(opts: RenderTopbarObjectsOptions): voi
     errPill.type = 'button'
     errPill.className = 'datanoa-topbar-error-pill'
     errPill.title = activeConnection
-      ? `Schema error (${activeConnection.name}): ${schemaError}`
-      : `Schema error: ${schemaError}`
+      ? t('studio.topbar.schemaErrorConn', {
+          name: activeConnection.name,
+          message: schemaError,
+        })
+      : t('studio.topbar.schemaError', { message: schemaError })
     errPill.setAttribute('aria-label', errPill.title)
-    errPill.textContent = 'Schema error · Retry'
+    errPill.textContent = t('studio.topbar.schemaErrorBtn')
     errPill.addEventListener('click', () => {
       if (onRetrySchema) {
         onRetrySchema()
@@ -467,7 +511,9 @@ export function renderStudioTopbarObjects(opts: RenderTopbarObjectsOptions): voi
     const empty = document.createElement('span')
     empty.className = 'datanoa-cell-null'
     empty.style.padding = '0 8px'
-    empty.textContent = filterQuery ? `No tables match "${filterQuery}"` : 'No tables'
+    empty.textContent = filterQuery
+      ? t('studio.topbar.noTablesMatch', { query: filterQuery })
+      : t('studio.topbar.noTables')
     topbarTrackEl.appendChild(empty)
     return
   }
@@ -482,7 +528,7 @@ export function renderStudioTopbarObjects(opts: RenderTopbarObjectsOptions): voi
       pill.dataset.tableSchema = item.schema || ''
       pill.dataset.objectKind = item.kind
     }
-    pill.title = `${item.schema ? `${item.schema}.` : ''}${item.name} (TABLE)`
+    pill.title = `${item.schema ? `${item.schema}.` : ''}${item.name} (${getObjectKindShortLabel(item.kind)})`
 
     const nameSpan = document.createElement('span')
     nameSpan.textContent = item.name
@@ -504,6 +550,7 @@ export function renderStudioTopbarObjects(opts: RenderTopbarObjectsOptions): voi
 export interface RenderTopbarObjectsPopoverOptions {
   popoverEl: HTMLElement
   objects: SchemaObject[]
+  driver?: DatabaseDriverType
   initialFilterQuery?: string
   collapsedGroups: Set<SchemaObjectKind>
   isObjectActive: (name: string, schema: string | undefined, kind: SchemaObjectKind) => boolean
@@ -543,6 +590,7 @@ export function renderStudioTopbarObjectsPopover(
   const {
     popoverEl,
     objects,
+    driver,
     initialFilterQuery = '',
     collapsedGroups,
     isObjectActive,
@@ -562,21 +610,21 @@ export function renderStudioTopbarObjectsPopover(
   const searchInp = document.createElement('input')
   searchInp.type = 'search'
   searchInp.className = 'datanoa-topbar-popover-search'
-  searchInp.placeholder = 'Filter objects by name or type...'
+  searchInp.placeholder = t('studio.sidebar.filterObjectsAria')
   searchInp.value = localQuery
 
   const expandAllBtn = document.createElement('button')
   expandAllBtn.type = 'button'
   expandAllBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-topbar-expand-all-btn'
-  expandAllBtn.title = 'Expand all object types'
-  expandAllBtn.setAttribute('aria-label', 'Expand all object types')
+  expandAllBtn.title = t('studio.sidebar.expandAll')
+  expandAllBtn.setAttribute('aria-label', t('studio.sidebar.expandAll'))
   expandAllBtn.appendChild(createDoubleChevronSvg(true))
 
   const collapseAllBtn = document.createElement('button')
   collapseAllBtn.type = 'button'
   collapseAllBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-topbar-collapse-all-btn'
-  collapseAllBtn.title = 'Collapse all object types'
-  collapseAllBtn.setAttribute('aria-label', 'Collapse all object types')
+  collapseAllBtn.title = t('studio.sidebar.collapseAll')
+  collapseAllBtn.setAttribute('aria-label', t('studio.sidebar.collapseAll'))
   collapseAllBtn.appendChild(createDoubleChevronSvg(false))
 
   head.appendChild(searchInp)
@@ -589,8 +637,10 @@ export function renderStudioTopbarObjectsPopover(
   const getGroupedObjects = (q: string) => {
     const trimmed = q.trim().toLowerCase()
     return SCHEMA_OBJECT_GROUPS.map((group) => {
+      const displayLabel = getSidebarObjectGroupLabel(group.kind, driver)
       const groupLabelMatches =
         !trimmed ||
+        displayLabel.toLowerCase().includes(trimmed) ||
         group.label.toLowerCase().includes(trimmed) ||
         group.badge.toLowerCase().includes(trimmed)
       const items = objects
@@ -601,7 +651,7 @@ export function renderStudioTopbarObjectsPopover(
           return qualified.toLowerCase().includes(trimmed)
         })
         .sort((a, b) => a.name.localeCompare(b.name))
-      return { ...group, items }
+      return { ...group, displayLabel, items }
     }).filter((group) => group.items.length > 0)
   }
 
@@ -611,8 +661,12 @@ export function renderStudioTopbarObjectsPopover(
     const isFiltering = q.length > 0
     expandAllBtn.disabled = isFiltering
     collapseAllBtn.disabled = isFiltering
-    expandAllBtn.title = isFiltering ? 'Clear filter to expand groups' : 'Expand all object types'
-    collapseAllBtn.title = isFiltering ? 'Clear filter to collapse groups' : 'Collapse all object types'
+    expandAllBtn.title = isFiltering
+      ? t('studio.sidebar.clearFilterExpand')
+      : t('studio.sidebar.expandAll')
+    collapseAllBtn.title = isFiltering
+      ? t('studio.sidebar.clearFilterCollapse')
+      : t('studio.sidebar.collapseAll')
     const nonEmptyGroups = getGroupedObjects(q)
 
     if (nonEmptyGroups.length === 0) {
@@ -620,7 +674,9 @@ export function renderStudioTopbarObjectsPopover(
       empty.className = 'datanoa-cell-null'
       empty.style.padding = '10px 8px'
       empty.style.textAlign = 'center'
-      empty.textContent = q ? `No objects match "${q}"` : 'No objects available'
+      empty.textContent = q
+        ? t('studio.sidebar.emptyMatch', { query: q })
+        : t('studio.sidebar.emptyUnavailable')
       listEl.appendChild(empty)
       return
     }
@@ -639,8 +695,10 @@ export function renderStudioTopbarObjectsPopover(
         headerBtn.dataset.groupKind = group.kind
       }
       headerBtn.title = q
-        ? 'Clear filter to collapse groups'
-        : `${isCollapsed ? 'Expand' : 'Collapse'} ${group.label} (${group.items.length})`
+        ? t('studio.sidebar.clearFilterCollapse')
+        : isCollapsed
+          ? t('studio.sidebar.expandGroupTitle', { group: group.displayLabel, count: group.items.length })
+          : t('studio.sidebar.collapseGroupTitle', { group: group.displayLabel, count: group.items.length })
 
       const chev = document.createElement('span')
       chev.className = 'datanoa-topbar-group-chev'
@@ -648,7 +706,7 @@ export function renderStudioTopbarObjectsPopover(
 
       const labelSpan = document.createElement('span')
       labelSpan.className = 'datanoa-topbar-group-label'
-      labelSpan.textContent = group.label
+      labelSpan.textContent = group.displayLabel
 
       const countSpan = document.createElement('span')
       countSpan.className = 'datanoa-topbar-group-count'
@@ -776,14 +834,14 @@ export const SCHEMA_OBJECT_GROUPS: ReadonlyArray<{
   label: string
   badge: string
 }> = [
-  { kind: 'table', label: 'Tables', badge: 'TBL' },
-  { kind: 'view', label: 'Views', badge: 'VIEW' },
-  { kind: 'materialized_view', label: 'Materialized Views', badge: 'MAT VIEW' },
-  { kind: 'sequence', label: 'Sequences', badge: 'SEQ' },
-  { kind: 'function', label: 'Functions', badge: 'FN' },
-  { kind: 'procedure', label: 'Procedures', badge: 'PROC' },
-  { kind: 'trigger', label: 'Triggers', badge: 'TRIG' },
-  { kind: 'type', label: 'Types', badge: 'TYPE' },
+  { kind: 'table', get label() { return t('studio.sidebar.groupTables') }, badge: 'TBL' },
+  { kind: 'view', get label() { return t('studio.sidebar.groupViews') }, badge: 'VIEW' },
+  { kind: 'materialized_view', get label() { return t('studio.sidebar.groupMaterializedViews') }, badge: 'MAT VIEW' },
+  { kind: 'sequence', get label() { return t('studio.sidebar.groupSequences') }, badge: 'SEQ' },
+  { kind: 'function', get label() { return t('studio.sidebar.groupFunctions') }, badge: 'FN' },
+  { kind: 'procedure', get label() { return t('studio.sidebar.groupProcedures') }, badge: 'PROC' },
+  { kind: 'trigger', get label() { return t('studio.sidebar.groupTriggers') }, badge: 'TRIG' },
+  { kind: 'type', get label() { return t('studio.sidebar.groupTypes') }, badge: 'TYPE' },
 ]
 
 export function getSidebarObjectGroupLabel(
@@ -791,9 +849,9 @@ export function getSidebarObjectGroupLabel(
   driver?: DatabaseDriverType
 ): string {
   if (kind === 'table') {
-    if (driver === 'mongodb') return 'Collections'
-    if (driver === 'redis') return 'Keyspaces'
-    return 'Tables'
+    if (driver === 'mongodb') return t('studio.sidebar.groupCollections')
+    if (driver === 'redis') return t('studio.sidebar.groupKeyspaces')
+    return t('studio.sidebar.groupTables')
   }
   return SCHEMA_OBJECT_GROUPS.find((g) => g.kind === kind)?.label ?? kind
 }
@@ -828,11 +886,11 @@ export function renderStudioSidebarList(
     emptyConnWrap.className = 'datanoa-sidebar-empty-cta'
     const emptyConnText = document.createElement('div')
     emptyConnText.className = 'datanoa-cell-null'
-    emptyConnText.textContent = 'No database connection selected'
+    emptyConnText.textContent = t('studio.sidebar.emptyNoConn')
     const connectBtn = document.createElement('button')
     connectBtn.type = 'button'
     connectBtn.className = 'datanoa-btn datanoa-btn-primary datanoa-btn-sm'
-    connectBtn.textContent = '+ Connect Database'
+    connectBtn.textContent = t('studio.sidebar.connectDatabaseBtn')
     connectBtn.addEventListener('click', onOpenConnectionModal)
     emptyConnWrap.appendChild(emptyConnText)
     emptyConnWrap.appendChild(connectBtn)
@@ -841,7 +899,9 @@ export function renderStudioSidebarList(
   }
 
   const nonEmptyGroups = SCHEMA_OBJECT_GROUPS.map((group) => ({
-    ...group,
+    kind: group.kind,
+    label: group.label,
+    badge: group.badge,
     items: filtered.filter((o) => o.kind === group.kind),
   })).filter((group) => group.items.length > 0)
 
@@ -855,8 +915,8 @@ export function renderStudioSidebarList(
     const errTitle = document.createElement('div')
     errTitle.className = 'datanoa-sidebar-error-title'
     errTitle.textContent = activeConnection
-      ? `Failed to load schema (${activeConnection.name})`
-      : 'Failed to load schema'
+      ? t('studio.sidebar.schemaErrorConn', { name: activeConnection.name })
+      : t('studio.sidebar.schemaErrorGeneric')
 
     const errMsg = document.createElement('div')
     errMsg.className = 'datanoa-sidebar-error-msg'
@@ -869,7 +929,7 @@ export function renderStudioSidebarList(
       const retryBtn = document.createElement('button')
       retryBtn.type = 'button'
       retryBtn.className = 'datanoa-btn datanoa-btn-sm'
-      retryBtn.textContent = 'Retry'
+      retryBtn.textContent = t('common.retry')
       retryBtn.addEventListener('click', onRetrySchema)
       errActions.appendChild(retryBtn)
     }
@@ -877,7 +937,7 @@ export function renderStudioSidebarList(
       const editBtn = document.createElement('button')
       editBtn.type = 'button'
       editBtn.className = 'datanoa-btn datanoa-btn-sm'
-      editBtn.textContent = 'Edit Connection'
+      editBtn.textContent = t('studio.banner.editConnection')
       editBtn.addEventListener('click', () => onEditConnection(activeConnection))
       errActions.appendChild(editBtn)
     }
@@ -904,7 +964,7 @@ export function renderStudioSidebarList(
     staleBanner.style.padding = '6px 10px'
     const badge = document.createElement('span')
     badge.className = 'datanoa-stale-badge'
-    badge.textContent = 'Cached · Stale'
+    badge.textContent = t('studio.sidebar.cachedStale')
     if (schemaStaleReason) badge.title = schemaStaleReason
     staleBanner.appendChild(badge)
     if (onRetrySchema) {
@@ -912,7 +972,7 @@ export function renderStudioSidebarList(
       retryBtn.type = 'button'
       retryBtn.className = 'datanoa-btn datanoa-btn-sm'
       retryBtn.dataset.sidebarRetryCatalog = 'true'
-      retryBtn.textContent = 'Retry'
+      retryBtn.textContent = t('common.retry')
       retryBtn.addEventListener('click', onRetrySchema)
       staleBanner.appendChild(retryBtn)
     }
@@ -923,7 +983,9 @@ export function renderStudioSidebarList(
     const empty = document.createElement('div')
     empty.className = 'datanoa-cell-null'
     empty.style.padding = '12px'
-    empty.textContent = filterQuery ? `No objects match "${filterQuery}"` : 'No objects'
+    empty.textContent = filterQuery
+      ? t('studio.sidebar.emptyMatch', { query: filterQuery })
+      : t('studio.sidebar.emptyNoObjects')
     sidebarListEl.appendChild(empty)
 
     if (
@@ -937,7 +999,10 @@ export function renderStudioSidebarList(
       const ctaBtn = document.createElement('button')
       ctaBtn.type = 'button'
       ctaBtn.className = 'datanoa-btn datanoa-btn-primary datanoa-btn-sm'
-      ctaBtn.textContent = activeConnection.driver === 'mongodb' ? '+ New Collection' : '+ New Table'
+      ctaBtn.textContent =
+        activeConnection.driver === 'mongodb'
+          ? t('studio.sidebar.newCollectionBtn')
+          : t('studio.sidebar.newTableBtn')
       ctaBtn.addEventListener('click', onOpenCreateTableModal)
       ctaWrap.appendChild(ctaBtn)
       sidebarListEl.appendChild(ctaWrap)
@@ -956,7 +1021,7 @@ export function renderStudioSidebarList(
     header.className = 'datanoa-sidebar-group-header'
     header.setAttribute('aria-expanded', isCollapsed ? 'false' : 'true')
     if (filterQuery) {
-      header.title = 'Clear filter to collapse groups'
+      header.title = t('studio.sidebar.clearFilterCollapse')
     }
 
     const chevron = document.createElement('span')

@@ -22,6 +22,7 @@
   --primary: var(--orca-primary, #e6e6e6);
   --primary-fg: var(--orca-primary-foreground, #000000);
   --primary-hover: color-mix(in srgb, var(--primary) 88%, var(--bg));
+  --accent: var(--info);
   --accent-ring: var(--orca-ring, var(--primary));
   --sel-row-bg: color-mix(in srgb, var(--t1) 5%, var(--bg));
   --sel-range-bg: color-mix(in srgb, var(--accent-ring) 13%, var(--bg));
@@ -109,6 +110,7 @@ html.light, body.light {
   --primary: var(--orca-primary, #0f172a);
   --primary-fg: var(--orca-primary-foreground, #ffffff);
   --primary-hover: color-mix(in srgb, var(--primary) 88%, var(--bg));
+  --accent: var(--info);
   --accent-ring: var(--orca-ring, var(--primary));
   --sel-row-bg: color-mix(in srgb, var(--t1) 5%, var(--bg));
   --sel-range-bg: color-mix(in srgb, var(--accent-ring) 14%, var(--bg));
@@ -183,6 +185,7 @@ html[data-theme-override="light"] body {
   --border: rgba(15, 23, 42, 0.14);
   --primary: #0f172a;
   --primary-fg: #ffffff;
+  --accent: var(--info);
   --accent-ring: var(--primary);
   --btn-bg: color-mix(in srgb, var(--t1) 5%, var(--bg));
   --btn-fg: var(--t1);
@@ -208,6 +211,7 @@ html[data-theme-override="dark"] body {
   --border: rgba(230, 230, 230, 0.12);
   --primary: #e6e6e6;
   --primary-fg: #0b0d10;
+  --accent: var(--info);
   --accent-ring: var(--primary);
   --btn-bg: color-mix(in srgb, var(--t1) 6.5%, var(--bg));
   --btn-fg: var(--t1);
@@ -228,6 +232,54 @@ html[data-theme-override="dark"] body {
   font-size: 11px;
   line-height: 1.4;
   color: var(--t3);
+}
+
+.conn-cap-note {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+
+.conn-cap-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.conn-cap-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--info);
+}
+
+.conn-cap-note[data-tone="warn"] .conn-cap-dot {
+  background: var(--warn);
+}
+
+.conn-cap-note[data-tone="neutral"] .conn-cap-dot {
+  background: var(--t3);
+}
+
+.conn-cap-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--t1);
+}
+
+.conn-cap-detail {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--t2);
 }
 
 *, *::before, *::after {
@@ -301,8 +353,16 @@ button, input, select, textarea {
 }
 
 html.light .struct-combo-popover,
-html.light .col-popover {
+body.light .struct-combo-popover,
+html.light .col-popover,
+body.light .col-popover {
   box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16);
+}
+
+#languageBtn[aria-expanded='true'] {
+  background: var(--active);
+  border-color: var(--btn-hover-border);
+  color: var(--t1);
 }
 
 html.light .btn-danger,
@@ -633,8 +693,16 @@ body.light .btn-cancel:hover:not(:disabled) {
   gap: 5px;
   padding: 0 4px;
   min-width: 0;
+  overflow: hidden;
   white-space: nowrap;
   transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1), color 140ms cubic-bezier(0.22, 1, 0.36, 1), border-color 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nav-tab > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .nav-tab:hover {
@@ -1628,6 +1696,7 @@ body.light .cs-badge[data-tone="prod"] {
   align-items: center;
   gap: 6px;
   width: 100%;
+  min-width: 0;
   min-height: 30px;
   padding: 5px 10px;
   border: 1px solid var(--border);
@@ -1643,6 +1712,11 @@ body.light .cs-badge[data-tone="prod"] {
 }
 
 .engine-group-toggle .engine-group-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--t1);
   font-size: 12px;
 }
@@ -1766,6 +1840,20 @@ body.light .cs-badge[data-tone="prod"] {
 
 #connFormBox.form-fill-height .checkbox-row {
   font-size: 11px;
+}
+
+#connFormBox.form-fill-height .conn-cap-note {
+  gap: 4px;
+  padding: 4px 8px;
+}
+
+#connFormBox.form-fill-height .conn-cap-title {
+  font-size: 11px;
+}
+
+#connFormBox.form-fill-height .conn-cap-detail {
+  font-size: 11px;
+  line-height: 1.35;
 }
 
 #connFormBox.form-fill-height #sqliteFields {
@@ -1927,6 +2015,8 @@ body.light .cs-badge[data-tone="prod"] {
   gap: 5px;
   height: 26px;
   padding: 0 6px;
+  min-width: 0;
+  overflow: hidden;
   border-radius: var(--r-xs);
   border: 1px solid var(--border);
   background: var(--surface);
@@ -1935,6 +2025,13 @@ body.light .cs-badge[data-tone="prod"] {
   font-weight: 500;
   cursor: pointer;
   transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1), border-color 140ms cubic-bezier(0.22, 1, 0.36, 1), color 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.env-pill > span:not(.env-dot) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .env-pill:hover {
@@ -3068,12 +3165,14 @@ body.light .tree-conn-error-msg {
 }
 
 .data-table tr.row-selected td,
-html.light .data-table tr.row-selected td {
+html.light .data-table tr.row-selected td,
+body.light .data-table tr.row-selected td {
   background: var(--sel-row-bg);
 }
 
 .data-table tr.row-selected td.td-rownum,
-html.light .data-table tr.row-selected td.td-rownum {
+html.light .data-table tr.row-selected td.td-rownum,
+body.light .data-table tr.row-selected td.td-rownum {
   background: color-mix(in srgb, var(--accent-ring) 14%, var(--surface));
 }
 
@@ -3099,33 +3198,40 @@ html.light .data-table tr.row-selected td.td-rownum {
 }
 
 .data-table tr.row-selected td.col-pinned,
-html.light .data-table tr.row-selected td.col-pinned {
+html.light .data-table tr.row-selected td.col-pinned,
+body.light .data-table tr.row-selected td.col-pinned {
   background: var(--sel-row-bg);
 }
 
 .data-table tr.row-inserted td,
 .data-table tr.row-inserted td.col-pinned,
 html.light .data-table tr.row-inserted td,
-html.light .data-table tr.row-inserted td.col-pinned {
+html.light .data-table tr.row-inserted td.col-pinned,
+body.light .data-table tr.row-inserted td,
+body.light .data-table tr.row-inserted td.col-pinned {
   background: color-mix(in srgb, var(--ok) 12%, var(--bg));
 }
 
 .data-table tr.row-inserted td.td-rownum,
-html.light .data-table tr.row-inserted td.td-rownum {
+html.light .data-table tr.row-inserted td.td-rownum,
+body.light .data-table tr.row-inserted td.td-rownum {
   background: color-mix(in srgb, var(--ok) 14%, var(--surface));
 }
 
 .data-table tr.row-deleted td,
 .data-table tr.row-deleted td.col-pinned,
 html.light .data-table tr.row-deleted td,
-html.light .data-table tr.row-deleted td.col-pinned {
+html.light .data-table tr.row-deleted td.col-pinned,
+body.light .data-table tr.row-deleted td,
+body.light .data-table tr.row-deleted td.col-pinned {
   background: color-mix(in srgb, var(--danger) 12%, var(--bg));
   text-decoration: line-through;
   color: var(--t3);
 }
 
 .data-table tr.row-deleted td.td-rownum,
-html.light .data-table tr.row-deleted td.td-rownum {
+html.light .data-table tr.row-deleted td.td-rownum,
+body.light .data-table tr.row-deleted td.td-rownum {
   background: color-mix(in srgb, var(--danger) 14%, var(--surface));
   text-decoration: line-through;
   color: var(--t3);
@@ -3136,7 +3242,10 @@ html.light .data-table tr.row-deleted td.td-rownum {
 .data-table tr.row-selected td.col-pinned.cell-edited,
 html.light .data-table td.cell-edited,
 html.light .data-table tr.row-selected td.cell-edited,
-html.light .data-table tr.row-selected td.col-pinned.cell-edited {
+html.light .data-table tr.row-selected td.col-pinned.cell-edited,
+body.light .data-table td.cell-edited,
+body.light .data-table tr.row-selected td.cell-edited,
+body.light .data-table tr.row-selected td.col-pinned.cell-edited {
   background: color-mix(in srgb, var(--info) 16%, var(--bg));
   color: var(--info);
   font-weight: 600;
@@ -3149,7 +3258,11 @@ html.light .data-table tr.row-selected td.col-pinned.cell-edited {
 html.light .data-table td.cell-in-range,
 html.light .data-table tr.row-selected td.cell-in-range,
 html.light .data-table td.col-pinned.cell-in-range,
-html.light .data-table tr.row-selected td.col-pinned.cell-in-range {
+html.light .data-table tr.row-selected td.col-pinned.cell-in-range,
+body.light .data-table td.cell-in-range,
+body.light .data-table tr.row-selected td.cell-in-range,
+body.light .data-table td.col-pinned.cell-in-range,
+body.light .data-table tr.row-selected td.col-pinned.cell-in-range {
   --rt: 0 0 0 0 transparent;
   --rr: 0 0 0 0 transparent;
   --rb: 0 0 0 0 transparent;
@@ -3184,7 +3297,10 @@ html.light .data-table tr.row-selected td.col-pinned.cell-in-range {
 .data-table tr.row-selected td.col-pinned.cell-in-range.cell-selected,
 html.light .data-table td.cell-in-range.cell-selected,
 html.light .data-table tr.row-selected td.cell-in-range.cell-selected,
-html.light .data-table tr.row-selected td.col-pinned.cell-in-range.cell-selected {
+html.light .data-table tr.row-selected td.col-pinned.cell-in-range.cell-selected,
+body.light .data-table td.cell-in-range.cell-selected,
+body.light .data-table tr.row-selected td.cell-in-range.cell-selected,
+body.light .data-table tr.row-selected td.col-pinned.cell-in-range.cell-selected {
   background: var(--sel-focus-bg);
   outline: 1px solid var(--sel-focus);
 }
@@ -3197,14 +3313,18 @@ html.light .data-table tr.row-selected td.col-pinned.cell-in-range.cell-selected
 .data-table td.cell-match,
 .data-table tr.row-selected td.cell-match,
 html.light .data-table td.cell-match,
-html.light .data-table tr.row-selected td.cell-match {
+html.light .data-table tr.row-selected td.cell-match,
+body.light .data-table td.cell-match,
+body.light .data-table tr.row-selected td.cell-match {
   background: color-mix(in srgb, var(--warn) 22%, var(--bg));
 }
 
 .data-table td.cell-match-active,
 .data-table tr.row-selected td.cell-match-active,
 html.light .data-table td.cell-match-active,
-html.light .data-table tr.row-selected td.cell-match-active {
+html.light .data-table tr.row-selected td.cell-match-active,
+body.light .data-table td.cell-match-active,
+body.light .data-table tr.row-selected td.cell-match-active {
   background: color-mix(in srgb, var(--warn) 42%, var(--bg));
   outline: 1.5px solid var(--warn);
   outline-offset: -1.5px;
@@ -3379,12 +3499,16 @@ html.light .data-table tr.row-selected td.cell-match-active {
 
 .col-highlight-row {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 4px;
   padding: 4px;
   border: 1px solid var(--border);
   border-radius: var(--r-xs);
   background: var(--surface);
+}
+
+.col-highlight-row .input {
+  min-width: 0;
 }
 
 .col-highlight-row-actions {
@@ -4280,6 +4404,9 @@ body.light .datanoa-vim-mode-pill[data-vim-mode='visual-block'] {
 .kv-label {
   font-size: 12px;
   color: var(--t3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .kv-value {
@@ -4452,13 +4579,17 @@ body.light .modal-backdrop {
 /* Feedback & Bug Report Modal + Command Palette + Shortcuts Modal */
 .feedback-kind-group {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
 }
 
 .feedback-kind-pill {
   height: 28px;
   padding: 0 10px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   border-radius: var(--r-sm);
   border: 1px solid var(--btn-border);
   background: var(--btn-bg);
@@ -5202,7 +5333,6 @@ body.light .sql-result-tab.active {
   font-size: 11.5px;
   font-weight: 500;
   line-height: 1;
-  text-transform: capitalize;
   cursor: pointer;
 }
 
@@ -5251,7 +5381,6 @@ body.light .sql-result-tab.active {
   align-items: center;
   gap: 4px;
   line-height: 1;
-  text-transform: capitalize;
   cursor: pointer;
 }
 

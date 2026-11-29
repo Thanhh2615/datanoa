@@ -3,8 +3,10 @@
 
 import type { StudioViewMode } from '../protocol.js'
 import { DATANOA_LOGO_DATA_URI } from '../assets/logo.js'
+import { formatNumber, getLocale, t } from '../shared-i18n.js'
 import { createDbLogoSvg, createSvgElement } from './db-icons.js'
 import { renderAiStatusButtonContent } from '../shared-ai-ui.js'
+import { createGlobeIconSvg } from '../shared-language-picker.js'
 import { bindCtrlWheelHorizontalScroll } from '../shared-wheel-scroll.js'
 
 export interface StudioDomRefs {
@@ -110,17 +112,54 @@ export interface StudioDomRefs {
   vimModePillEl: HTMLSpanElement
   statusSelectionEl: HTMLButtonElement
   statusMetricsEl: HTMLSpanElement
+  langBtn: HTMLButtonElement
   shortcutsBtn: HTMLButtonElement
   feedbackBtn: HTMLButtonElement
+  refreshStaticLabels: () => void
 }
 
-const PAGE_SIZE_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
-  { value: '100', label: '100 / page' },
-  { value: '500', label: '500 / page' },
-  { value: '1000', label: '1,000 / page' },
-  { value: '5000', label: '5,000 / page' },
-  { value: '10000', label: '10,000 / page' },
-]
+const PAGE_SIZE_VALUES: ReadonlyArray<string> = ['100', '500', '1000', '5000', '10000']
+
+export function createExplorerLayoutIconSvg(collapsed: boolean): SVGElement {
+  const svg = createSvgElement('svg', {
+    width: '16',
+    height: '16',
+    viewBox: '0 0 16 16',
+    fill: 'none',
+    stroke: 'currentColor',
+    'stroke-width': '1.4',
+    'stroke-linecap': 'round',
+    'aria-hidden': 'true',
+    'data-layout-mode': collapsed ? 'topbar' : 'sidebar',
+  })
+
+  if (collapsed) {
+    // Top horizontal pills bar + divider + workspace area
+    svg.appendChild(createSvgElement('line', { x1: '2.5', y1: '4', x2: '5.2', y2: '4' }))
+    svg.appendChild(createSvgElement('line', { x1: '7.4', y1: '4', x2: '10.1', y2: '4' }))
+    svg.appendChild(createSvgElement('line', { x1: '12.3', y1: '4', x2: '13.5', y2: '4' }))
+    svg.appendChild(createSvgElement('line', { x1: '2.5', y1: '7.5', x2: '13.5', y2: '7.5' }))
+    svg.appendChild(
+      createSvgElement('rect', {
+        x: '2.75',
+        y: '9.75',
+        width: '10.5',
+        height: '3.25',
+        rx: '0.8',
+        'stroke-width': '1.2',
+        opacity: '0.6',
+      })
+    )
+  } else {
+    // Left sidebar spine + vertical explorer tree rows
+    svg.appendChild(createSvgElement('line', { x1: '3', y1: '3', x2: '3', y2: '13' }))
+    svg.appendChild(createSvgElement('line', { x1: '6.5', y1: '4.5', x2: '13', y2: '4.5' }))
+    svg.appendChild(createSvgElement('line', { x1: '6.5', y1: '8', x2: '11.5', y2: '8' }))
+    svg.appendChild(createSvgElement('line', { x1: '6.5', y1: '11.5', x2: '13', y2: '11.5' }))
+  }
+
+  return svg
+}
 
 export function createStudioDomTree(
   initialPageSize: number,
@@ -137,31 +176,19 @@ export function createStudioDomTree(
   const sidebarToggleBtn = document.createElement('button')
   sidebarToggleBtn.type = 'button'
   sidebarToggleBtn.className = 'datanoa-btn datanoa-sidebar-toggle'
-  sidebarToggleBtn.title = 'Switch Table Explorer Mode (Left Sidebar ↔ Top Horizontal Bar)'
-  sidebarToggleBtn.setAttribute('aria-label', 'Switch Table Explorer Mode')
-  const menuSvg = createSvgElement('svg', {
-    width: '14',
-    height: '14',
-    viewBox: '0 0 24 24',
-    fill: 'none',
-    stroke: 'currentColor',
-    'stroke-width': '2',
-    'stroke-linecap': 'round',
-    'aria-hidden': 'true',
-  })
-  menuSvg.appendChild(createSvgElement('line', { x1: '3', y1: '6', x2: '21', y2: '6' }))
-  menuSvg.appendChild(createSvgElement('line', { x1: '3', y1: '12', x2: '21', y2: '12' }))
-  menuSvg.appendChild(createSvgElement('line', { x1: '3', y1: '18', x2: '21', y2: '18' }))
-  sidebarToggleBtn.appendChild(menuSvg)
+  sidebarToggleBtn.title = t('studio.explorer.switchTitle')
+  sidebarToggleBtn.setAttribute('aria-label', t('studio.explorer.switchAria'))
+  sidebarToggleBtn.setAttribute('aria-pressed', 'false')
+  sidebarToggleBtn.appendChild(createExplorerLayoutIconSvg(false))
 
   const brandPill = document.createElement('div')
   brandPill.className = 'datanoa-brand-pill'
   const brandLogo = document.createElement('img')
   brandLogo.className = 'datanoa-brand-logo'
   brandLogo.src = DATANOA_LOGO_DATA_URI
-  brandLogo.alt = 'Datanoa'
+  brandLogo.alt = t('studio.brand.name')
   const brandText = document.createElement('span')
-  brandText.textContent = 'Datanoa Studio'
+  brandText.textContent = t('studio.brand.windowTitle')
   brandPill.appendChild(brandLogo)
   brandPill.appendChild(brandText)
 
@@ -174,10 +201,10 @@ export function createStudioDomTree(
 
   const connSelectEl = document.createElement('select')
   connSelectEl.className = 'datanoa-select'
-  connSelectEl.setAttribute('aria-label', 'Active Database Connection')
+  connSelectEl.setAttribute('aria-label', t('studio.conn.activeTitle'))
   const defaultOpt = document.createElement('option')
   defaultOpt.value = ''
-  defaultOpt.textContent = 'Select Connection...'
+  defaultOpt.textContent = t('studio.conn.selectPlaceholder')
   connSelectEl.appendChild(defaultOpt)
 
   const envPillEl = document.createElement('span')
@@ -186,21 +213,16 @@ export function createStudioDomTree(
 
   const roBadgeEl = document.createElement('span')
   roBadgeEl.className = 'datanoa-ro-badge'
-  roBadgeEl.textContent = 'RO'
-  roBadgeEl.title = 'Read-Only Connection'
+  roBadgeEl.textContent = 'RO' // i18n-ignore: compact read-only badge
   roBadgeEl.style.display = 'none'
 
   const addConnBtn = document.createElement('button')
   addConnBtn.type = 'button'
   addConnBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-add-conn-btn'
-  addConnBtn.textContent = '+ Connect'
-  addConnBtn.title = 'Add a new database connection'
 
   const editConnBtn = document.createElement('button')
   editConnBtn.type = 'button'
   editConnBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-edit-conn-btn'
-  editConnBtn.textContent = 'Edit'
-  editConnBtn.title = 'Edit active database connection'
   editConnBtn.disabled = true
 
   connCluster.appendChild(connLogoEl)
@@ -213,46 +235,35 @@ export function createStudioDomTree(
   const runBtn = document.createElement('button')
   runBtn.type = 'button'
   runBtn.className = 'datanoa-btn datanoa-btn-primary'
-  runBtn.textContent = 'Execute (Ctrl+Enter)'
 
   const runAllBtn = document.createElement('button')
   runAllBtn.type = 'button'
   runAllBtn.className = 'datanoa-btn'
-  runAllBtn.textContent = 'Execute All'
-  runAllBtn.title = 'Execute all SQL statements in console (Ctrl+Shift+Enter)'
 
   const explainBtn = document.createElement('button')
   explainBtn.type = 'button'
   explainBtn.className = 'datanoa-btn'
-  explainBtn.textContent = 'Explain'
 
   const formatSqlBtn = document.createElement('button')
   formatSqlBtn.type = 'button'
   formatSqlBtn.className = 'datanoa-btn'
-  formatSqlBtn.textContent = 'Format SQL'
-  formatSqlBtn.title = 'Format SQL in console (Shift+Alt+F)'
 
   const cancelQueryBtn = document.createElement('button')
   cancelQueryBtn.type = 'button'
   cancelQueryBtn.className = 'datanoa-btn datanoa-btn-danger'
-  cancelQueryBtn.textContent = 'Cancel'
   cancelQueryBtn.style.display = 'none'
 
   const historyBtn = document.createElement('button')
   historyBtn.type = 'button'
   historyBtn.className = 'datanoa-btn'
-  historyBtn.textContent = 'Query History'
 
   const savedQueriesBtn = document.createElement('button')
   savedQueriesBtn.type = 'button'
   savedQueriesBtn.className = 'datanoa-btn'
-  savedQueriesBtn.textContent = 'Saved'
-  savedQueriesBtn.title = 'Saved Queries / SQL Snippets'
 
   const refreshBtn = document.createElement('button')
   refreshBtn.type = 'button'
   refreshBtn.className = 'datanoa-btn'
-  refreshBtn.textContent = 'Refresh'
 
   const sqlToolbarEl = document.createElement('div')
   sqlToolbarEl.className = 'datanoa-sql-toolbar'
@@ -268,8 +279,6 @@ export function createStudioDomTree(
   const findSqlBtn = document.createElement('button')
   findSqlBtn.type = 'button'
   findSqlBtn.className = 'datanoa-btn'
-  findSqlBtn.textContent = 'Find'
-  findSqlBtn.title = 'Find & Replace in SQL Console (Ctrl+F / Ctrl+H)'
   sqlToolbarEl.appendChild(findSqlBtn)
 
   const tabsContainer = document.createElement('div')
@@ -278,28 +287,22 @@ export function createStudioDomTree(
   const splitTabBtn = document.createElement('button')
   splitTabBtn.type = 'button'
   splitTabBtn.className = 'datanoa-tab-btn active'
-  splitTabBtn.textContent = 'Split View'
 
   const gridTabBtn = document.createElement('button')
   gridTabBtn.type = 'button'
   gridTabBtn.className = 'datanoa-tab-btn'
-  gridTabBtn.textContent = 'Data Grid'
 
   const sqlTabBtn = document.createElement('button')
   sqlTabBtn.type = 'button'
   sqlTabBtn.className = 'datanoa-tab-btn'
-  sqlTabBtn.textContent = 'SQL Console'
 
   const inspectorTabBtn = document.createElement('button')
   inspectorTabBtn.type = 'button'
   inspectorTabBtn.className = 'datanoa-tab-btn'
-  inspectorTabBtn.textContent = 'Schema Inspector'
 
   const erTabBtn = document.createElement('button')
   erTabBtn.type = 'button'
   erTabBtn.className = 'datanoa-tab-btn'
-  erTabBtn.textContent = 'ER Diagram'
-  erTabBtn.title = 'Interactive Entity-Relationship Diagram'
 
   const tabButtons: Record<StudioViewMode, HTMLButtonElement> = {
     split: splitTabBtn,
@@ -331,8 +334,8 @@ export function createStudioDomTree(
   const cautionStripCloseBtn = document.createElement('button')
   cautionStripCloseBtn.type = 'button'
   cautionStripCloseBtn.className = 'datanoa-caution-strip-close'
-  cautionStripCloseBtn.setAttribute('aria-label', 'Dismiss warning')
-  cautionStripCloseBtn.title = 'Dismiss warning'
+  cautionStripCloseBtn.setAttribute('aria-label', t('studio.caution.dismissLabel'))
+  cautionStripCloseBtn.title = t('studio.caution.dismissLabel')
   cautionStripCloseBtn.textContent = '×'
 
   cautionStripEl.appendChild(cautionStripTextEl)
@@ -351,13 +354,11 @@ export function createStudioDomTree(
   const searchInputEl = document.createElement('input')
   searchInputEl.className = 'datanoa-search-input'
   searchInputEl.type = 'search'
-  searchInputEl.placeholder = 'Filter objects...'
+  searchInputEl.placeholder = t('studio.sidebar.filterPlaceholder')
 
   const newTableBtn = document.createElement('button')
   newTableBtn.type = 'button'
   newTableBtn.className = 'datanoa-btn datanoa-btn-sm'
-  newTableBtn.textContent = '+ New Table'
-  newTableBtn.title = 'Create a new table visually'
   newTableBtn.disabled = true
 
   const sidebarControls = document.createElement('div')
@@ -365,15 +366,11 @@ export function createStudioDomTree(
 
   const schemaSelectEl = document.createElement('select')
   schemaSelectEl.className = 'datanoa-schema-select'
-  schemaSelectEl.title = 'Switch active database schema'
-  schemaSelectEl.setAttribute('aria-label', 'Active schema')
   schemaSelectEl.style.display = 'none'
 
   const exportDdlBtn = document.createElement('button')
   exportDdlBtn.type = 'button'
   exportDdlBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-export-ddl-btn'
-  exportDdlBtn.textContent = 'Export DDL'
-  exportDdlBtn.title = 'Export full schema DDL as a .sql file'
   exportDdlBtn.disabled = true
 
   sidebarControls.appendChild(schemaSelectEl)
@@ -418,8 +415,6 @@ export function createStudioDomTree(
 
   const topbarSchemaSelectEl = document.createElement('select')
   topbarSchemaSelectEl.className = 'datanoa-schema-select datanoa-topbar-schema-select'
-  topbarSchemaSelectEl.title = 'Switch active database schema'
-  topbarSchemaSelectEl.setAttribute('aria-label', 'Active schema (horizontal bar)')
 
   topbarSchemaWrapEl.appendChild(topbarSchemaIcon)
   topbarSchemaWrapEl.appendChild(topbarSchemaSelectEl)
@@ -430,7 +425,6 @@ export function createStudioDomTree(
   const topbarFilterInputEl = document.createElement('input')
   topbarFilterInputEl.className = 'datanoa-topbar-filter'
   topbarFilterInputEl.type = 'search'
-  topbarFilterInputEl.placeholder = 'Filter objects...'
 
   const topbarCountEl = document.createElement('span')
   topbarCountEl.className = 'datanoa-topbar-count'
@@ -442,7 +436,6 @@ export function createStudioDomTree(
   const topbarPrevBtn = document.createElement('button')
   topbarPrevBtn.type = 'button'
   topbarPrevBtn.className = 'datanoa-topbar-nav-btn'
-  topbarPrevBtn.title = 'Scroll tables left'
   topbarPrevBtn.textContent = '‹'
 
   const topbarTrackEl = document.createElement('div')
@@ -451,22 +444,18 @@ export function createStudioDomTree(
   const topbarNextBtn = document.createElement('button')
   topbarNextBtn.type = 'button'
   topbarNextBtn.className = 'datanoa-topbar-nav-btn'
-  topbarNextBtn.title = 'Scroll tables right'
   topbarNextBtn.textContent = '›'
 
   const topbarAllBtn = document.createElement('button')
   topbarAllBtn.type = 'button'
   topbarAllBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-topbar-all-btn'
-  topbarAllBtn.textContent = 'All (0) ▾'
-  topbarAllBtn.title = 'Browse all objects grouped by type'
+  topbarAllBtn.textContent = t('studio.topbar.allBtn', { count: 0 })
   topbarAllBtn.setAttribute('aria-haspopup', 'listbox')
   topbarAllBtn.setAttribute('aria-expanded', 'false')
 
   const topbarNewTableBtn = document.createElement('button')
   topbarNewTableBtn.type = 'button'
   topbarNewTableBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-topbar-new-table-btn'
-  topbarNewTableBtn.textContent = '+ Table'
-  topbarNewTableBtn.title = 'Create a new table visually'
   topbarNewTableBtn.disabled = true
 
   tableTopbarEl.appendChild(topbarSchemaWrapEl)
@@ -488,10 +477,8 @@ export function createStudioDomTree(
   splitResizerEl.className = 'datanoa-split-resizer'
   splitResizerEl.setAttribute('role', 'separator')
   splitResizerEl.setAttribute('aria-orientation', 'horizontal')
-  splitResizerEl.setAttribute('aria-label', 'Resize SQL Console and Data Grid')
   splitResizerEl.setAttribute('aria-valuemin', '80')
   splitResizerEl.tabIndex = 0
-  splitResizerEl.title = 'Drag to resize SQL Console & Data Grid · Double-click to reset'
 
   const historyDrawerEl = document.createElement('div')
   historyDrawerEl.className = 'datanoa-history-drawer'
@@ -500,12 +487,10 @@ export function createStudioDomTree(
   const historyHead = document.createElement('div')
   historyHead.className = 'datanoa-drawer-head'
   const historyTitle = document.createElement('span')
-  historyTitle.textContent = 'Query History'
 
   const historySearchEl = document.createElement('input')
   historySearchEl.type = 'search'
   historySearchEl.className = 'datanoa-history-search'
-  historySearchEl.placeholder = 'Filter query history...'
 
   const historyHeadActions = document.createElement('div')
   historyHeadActions.className = 'datanoa-btn-group'
@@ -513,12 +498,10 @@ export function createStudioDomTree(
   const clearHistoryBtn = document.createElement('button')
   clearHistoryBtn.type = 'button'
   clearHistoryBtn.className = 'datanoa-btn datanoa-btn-sm'
-  clearHistoryBtn.textContent = 'Clear'
 
   const closeHistoryBtn = document.createElement('button')
   closeHistoryBtn.type = 'button'
   closeHistoryBtn.className = 'datanoa-btn datanoa-btn-sm'
-  closeHistoryBtn.textContent = 'Close'
 
   historyHeadActions.appendChild(historySearchEl)
   historyHeadActions.appendChild(clearHistoryBtn)
@@ -539,7 +522,7 @@ export function createStudioDomTree(
   subLeft.className = 'datanoa-grid-subbar-left'
   const gridSubbarTitleEl = document.createElement('span')
   gridSubbarTitleEl.className = 'datanoa-grid-subbar-title'
-  gridSubbarTitleEl.textContent = 'Select a table'
+  gridSubbarTitleEl.textContent = t('studio.grid.selectTable')
   subLeft.appendChild(gridSubbarTitleEl)
 
   const gridActions = document.createElement('div')
@@ -548,73 +531,60 @@ export function createStudioDomTree(
   const addRowBtn = document.createElement('button')
   addRowBtn.type = 'button'
   addRowBtn.className = 'datanoa-btn datanoa-btn-sm'
-  addRowBtn.textContent = '+ Row'
   addRowBtn.disabled = true
 
   const delRowBtn = document.createElement('button')
   delRowBtn.type = 'button'
   delRowBtn.className = 'datanoa-btn datanoa-btn-sm'
-  delRowBtn.textContent = '− Row'
+  delRowBtn.textContent = t('studio.grid.delRowSingle')
   delRowBtn.disabled = true
 
   const cloneRowBtn = document.createElement('button')
   cloneRowBtn.type = 'button'
   cloneRowBtn.className = 'datanoa-btn datanoa-btn-sm'
-  cloneRowBtn.textContent = 'Clone'
+  cloneRowBtn.textContent = t('studio.toolbar.clone')
   cloneRowBtn.disabled = true
 
   const inspectCellBtn = document.createElement('button')
   inspectCellBtn.type = 'button'
   inspectCellBtn.className = 'datanoa-btn datanoa-btn-sm'
-  inspectCellBtn.textContent = 'Edit Cell'
-  inspectCellBtn.title = 'Open Value / JSON Inspector for the selected cell'
   inspectCellBtn.disabled = true
 
   const dmlPreviewBtn = document.createElement('button')
   dmlPreviewBtn.type = 'button'
   dmlPreviewBtn.className = 'datanoa-btn datanoa-btn-sm'
-  dmlPreviewBtn.textContent = 'DML Preview'
   dmlPreviewBtn.disabled = true
 
   const submitBtn = document.createElement('button')
   submitBtn.type = 'button'
   submitBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-btn-primary'
-  submitBtn.textContent = 'Submit [0]'
+  submitBtn.textContent = t('studio.toolbar.submitBtn', { count: 0 })
   submitBtn.disabled = true
 
   const revertBtn = document.createElement('button')
   revertBtn.type = 'button'
   revertBtn.className = 'datanoa-btn datanoa-btn-sm'
-  revertBtn.textContent = 'Revert'
   revertBtn.disabled = true
 
   const transposeBtn = document.createElement('button')
   transposeBtn.type = 'button'
   transposeBtn.className = 'datanoa-btn datanoa-btn-sm'
-  transposeBtn.textContent = '⇄ Transpose'
 
   const columnsBtn = document.createElement('button')
   columnsBtn.type = 'button'
   columnsBtn.className = 'datanoa-btn datanoa-btn-sm'
-  columnsBtn.textContent = 'Columns'
-  columnsBtn.title = 'Toggle column visibility and pin/freeze columns'
 
   const editTableBtn = document.createElement('button')
   editTableBtn.type = 'button'
   editTableBtn.className = 'datanoa-btn datanoa-btn-sm'
-  editTableBtn.textContent = 'Edit Table'
-  editTableBtn.title = 'Open Schema Inspector & Edit Table Structure (ALTER TABLE)'
 
   const importDataBtn = document.createElement('button')
   importDataBtn.type = 'button'
   importDataBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-import-btn'
-  importDataBtn.textContent = 'Import'
-  importDataBtn.title = 'Import CSV, TSV, JSON, or NDJSON file into this table'
   importDataBtn.disabled = true
 
   const exportSelectEl = document.createElement('select')
   exportSelectEl.className = 'datanoa-select datanoa-select-sm'
-  exportSelectEl.setAttribute('aria-label', 'Export Data Format')
 
   gridActions.appendChild(addRowBtn)
   gridActions.appendChild(delRowBtn)
@@ -636,34 +606,29 @@ export function createStudioDomTree(
   const batchModeBtn = document.createElement('button')
   batchModeBtn.type = 'button'
   batchModeBtn.className = 'datanoa-btn datanoa-btn-sm active'
-  batchModeBtn.textContent = 'Batch: Staged'
-  batchModeBtn.title = 'Toggle between Staged Batch edits and immediate Auto-Commit'
+  batchModeBtn.textContent = t('studio.tx.modeBatchStaged')
 
   const prevBtn = document.createElement('button')
   prevBtn.type = 'button'
   prevBtn.className = 'datanoa-btn datanoa-btn-sm'
-  prevBtn.textContent = 'Prev'
   prevBtn.disabled = true
 
   const gridPageInfoEl = document.createElement('span')
   gridPageInfoEl.className = 'datanoa-page-info'
-  gridPageInfoEl.textContent = 'Page 1'
+  gridPageInfoEl.textContent = t('studio.grid.pageOne')
 
   const nextBtn = document.createElement('button')
   nextBtn.type = 'button'
   nextBtn.className = 'datanoa-btn datanoa-btn-sm'
-  nextBtn.textContent = 'Next'
   nextBtn.disabled = true
 
   const pageSizeSelectEl = document.createElement('select')
   pageSizeSelectEl.className = 'datanoa-select datanoa-select-sm'
-  pageSizeSelectEl.setAttribute('aria-label', 'Rows per page')
-  pageSizeSelectEl.title = 'Rows per page'
-  for (const optDef of PAGE_SIZE_OPTIONS) {
+  for (const val of PAGE_SIZE_VALUES) {
     const opt = document.createElement('option')
-    opt.value = optDef.value
-    opt.textContent = optDef.label
-    if (optDef.value === String(initialPageSize)) {
+    opt.value = val
+    opt.textContent = t('studio.grid.rowsPerPageLabel', { size: formatNumber(Number(val)) })
+    if (val === String(initialPageSize)) {
       opt.selected = true
     }
     pageSizeSelectEl.appendChild(opt)
@@ -687,11 +652,10 @@ export function createStudioDomTree(
   whereGroup.className = 'datanoa-filter-group'
   const whereLbl = document.createElement('span')
   whereLbl.className = 'datanoa-filter-label'
-  whereLbl.textContent = 'WHERE'
+  whereLbl.textContent = 'WHERE' // i18n-ignore: SQL clause keyword
   const whereInputEl = document.createElement('input')
   whereInputEl.className = 'datanoa-filter-input'
   whereInputEl.type = 'text'
-  whereInputEl.placeholder = "status = 'active' (Enter)"
   whereGroup.appendChild(whereLbl)
   whereGroup.appendChild(whereInputEl)
 
@@ -699,25 +663,21 @@ export function createStudioDomTree(
   orderGroup.className = 'datanoa-filter-group'
   const orderLbl = document.createElement('span')
   orderLbl.className = 'datanoa-filter-label'
-  orderLbl.textContent = 'ORDER BY'
+  orderLbl.textContent = 'ORDER BY' // i18n-ignore: SQL clause keyword
   const orderByInputEl = document.createElement('input')
   orderByInputEl.className = 'datanoa-filter-input'
   orderByInputEl.type = 'text'
-  orderByInputEl.placeholder = 'id DESC (Enter)'
   orderGroup.appendChild(orderLbl)
   orderGroup.appendChild(orderByInputEl)
 
   const filterBtn = document.createElement('button')
   filterBtn.type = 'button'
   filterBtn.className = 'datanoa-btn datanoa-btn-sm'
-  filterBtn.textContent = 'Filter'
 
   const clearFilterBtn = document.createElement('button')
   clearFilterBtn.type = 'button'
   clearFilterBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-filter-clear-btn'
   clearFilterBtn.textContent = '×'
-  clearFilterBtn.title = 'Clear WHERE, ORDER BY, and client column filters'
-  clearFilterBtn.setAttribute('aria-label', 'Clear Filters')
 
   const findNavWrap = document.createElement('div')
   findNavWrap.className = 'datanoa-find-nav'
@@ -725,13 +685,10 @@ export function createStudioDomTree(
   const searchModeBtn = document.createElement('button')
   searchModeBtn.type = 'button'
   searchModeBtn.className = 'datanoa-btn datanoa-btn-sm'
-  searchModeBtn.textContent = 'Mode: Filter'
-  searchModeBtn.title = 'Toggle between Client Row Filter and Find & Highlight (Ctrl+F)'
 
   const clientSearchEl = document.createElement('input')
   clientSearchEl.className = 'datanoa-client-search'
   clientSearchEl.type = 'search'
-  clientSearchEl.placeholder = 'Search rows...'
 
   const findCountEl = document.createElement('span')
   findCountEl.className = 'datanoa-page-info'
@@ -742,14 +699,12 @@ export function createStudioDomTree(
   findPrevBtn.type = 'button'
   findPrevBtn.className = 'datanoa-btn datanoa-btn-sm'
   findPrevBtn.textContent = '▲'
-  findPrevBtn.title = 'Previous match (Shift+Enter)'
   findPrevBtn.style.display = 'none'
 
   const findNextBtn = document.createElement('button')
   findNextBtn.type = 'button'
   findNextBtn.className = 'datanoa-btn datanoa-btn-sm'
   findNextBtn.textContent = '▼'
-  findNextBtn.title = 'Next match (Enter)'
   findNextBtn.style.display = 'none'
 
   findNavWrap.appendChild(searchModeBtn)
@@ -772,21 +727,17 @@ export function createStudioDomTree(
   const dmlHead = document.createElement('div')
   dmlHead.className = 'datanoa-drawer-head'
   const dmlHeadTitle = document.createElement('span')
-  dmlHeadTitle.textContent = 'Pending DML Preview'
   const dmlHeadBtns = document.createElement('div')
   dmlHeadBtns.className = 'datanoa-btn-group'
   const dmlApplyBtn = document.createElement('button')
   dmlApplyBtn.type = 'button'
   dmlApplyBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-btn-primary'
-  dmlApplyBtn.textContent = 'Apply'
   const dmlCopyBtn = document.createElement('button')
   dmlCopyBtn.type = 'button'
   dmlCopyBtn.className = 'datanoa-btn datanoa-btn-sm'
-  dmlCopyBtn.textContent = 'Copy SQL'
   const dmlCloseBtn = document.createElement('button')
   dmlCloseBtn.type = 'button'
   dmlCloseBtn.className = 'datanoa-btn datanoa-btn-sm'
-  dmlCloseBtn.textContent = 'Close'
   dmlHeadBtns.appendChild(dmlApplyBtn)
   dmlHeadBtns.appendChild(dmlCopyBtn)
   dmlHeadBtns.appendChild(dmlCloseBtn)
@@ -818,45 +769,36 @@ export function createStudioDomTree(
   const queryBannerRetryBtn = document.createElement('button')
   queryBannerRetryBtn.type = 'button'
   queryBannerRetryBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-error-retry-btn'
-  queryBannerRetryBtn.textContent = 'Retry'
   queryBannerRetryBtn.style.display = 'none'
 
   const queryBannerEditConnBtn = document.createElement('button')
   queryBannerEditConnBtn.type = 'button'
   queryBannerEditConnBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-error-edit-conn-btn'
-  queryBannerEditConnBtn.textContent = 'Edit Connection'
   queryBannerEditConnBtn.style.display = 'none'
 
   const queryBannerBackBtn = document.createElement('button')
   queryBannerBackBtn.type = 'button'
   queryBannerBackBtn.className = 'datanoa-btn datanoa-btn-sm'
-  queryBannerBackBtn.textContent = 'Back to Table'
   queryBannerBackBtn.style.display = 'none'
 
   const queryBannerFixAiBtn = document.createElement('button')
   queryBannerFixAiBtn.type = 'button'
   queryBannerFixAiBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-btn-primary datanoa-fix-ai-btn'
-  queryBannerFixAiBtn.textContent = 'Fix with AI'
-  queryBannerFixAiBtn.title = 'Ask AI SQL Assistant to explain and suggest a fix for this SQL error'
   queryBannerFixAiBtn.style.display = 'none'
 
   const queryBannerCopyBtn = document.createElement('button')
   queryBannerCopyBtn.type = 'button'
   queryBannerCopyBtn.className = 'datanoa-btn datanoa-btn-sm'
-  queryBannerCopyBtn.textContent = 'Copy Error'
   queryBannerCopyBtn.style.display = 'none'
 
   const queryBannerReportBtn = document.createElement('button')
   queryBannerReportBtn.type = 'button'
   queryBannerReportBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-report-issue-btn'
-  queryBannerReportBtn.textContent = 'Report Issue'
-  queryBannerReportBtn.title = 'Report this error on GitHub Issues'
   queryBannerReportBtn.style.display = 'none'
 
   const queryBannerCloseBtn = document.createElement('button')
   queryBannerCloseBtn.type = 'button'
   queryBannerCloseBtn.className = 'datanoa-btn datanoa-btn-sm'
-  queryBannerCloseBtn.textContent = 'Dismiss'
 
   bannerActions.appendChild(queryBannerRetryBtn)
   bannerActions.appendChild(queryBannerEditConnBtn)
@@ -918,22 +860,21 @@ export function createStudioDomTree(
 
   const statusStateEl = document.createElement('span')
   statusStateEl.className = 'datanoa-status-state'
-  statusStateEl.textContent = 'Ready'
+  statusStateEl.textContent = t('studio.status.ready')
 
   const vimModePillEl = document.createElement('span')
   vimModePillEl.className = 'datanoa-vim-mode-pill'
   vimModePillEl.style.display = 'none'
-  vimModePillEl.textContent = 'NORMAL'
+  vimModePillEl.textContent = 'NORMAL' // i18n-ignore: Vim mode indicator badge
 
   const statusSelectionEl = document.createElement('button')
   statusSelectionEl.type = 'button'
   statusSelectionEl.className = 'datanoa-status-selection'
   statusSelectionEl.style.display = 'none'
-  statusSelectionEl.title = 'Click to copy selection statistics to clipboard'
 
   const statusMetricsEl = document.createElement('span')
   statusMetricsEl.className = 'datanoa-status-metrics'
-  statusMetricsEl.textContent = '0 rows'
+  statusMetricsEl.textContent = t('studio.result.zeroRows')
 
   const statusActionsEl = document.createElement('div')
   statusActionsEl.className = 'datanoa-status-actions'
@@ -943,21 +884,139 @@ export function createStudioDomTree(
   aiBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-ai-toolbar-btn datanoa-status-ai-btn tone-neutral'
   renderAiStatusButtonContent(aiBtn, null)
 
+  const langBtn = document.createElement('button')
+  langBtn.type = 'button'
+  langBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-lang-btn'
+  langBtn.setAttribute('aria-haspopup', 'menu')
+  langBtn.setAttribute('aria-expanded', 'false')
+  const langCodeEl = document.createElement('span')
+  langCodeEl.className = 'datanoa-lang-btn-code'
+  langBtn.appendChild(createGlobeIconSvg(12))
+  langBtn.appendChild(langCodeEl)
+
   const shortcutsBtn = document.createElement('button')
   shortcutsBtn.type = 'button'
   shortcutsBtn.className = 'datanoa-btn datanoa-btn-sm'
   shortcutsBtn.textContent = '?'
-  shortcutsBtn.title = 'Keyboard Shortcuts (Ctrl+/)'
-  shortcutsBtn.setAttribute('aria-label', 'Keyboard Shortcuts')
 
   const feedbackBtn = document.createElement('button')
   feedbackBtn.type = 'button'
   feedbackBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-feedback-btn'
-  feedbackBtn.textContent = 'Feedback'
-  feedbackBtn.title = 'Report a Bug or Request a Feature on GitHub'
-  feedbackBtn.setAttribute('aria-label', 'Report a Bug or Request a Feature on GitHub')
+
+  const refreshStaticLabels = (): void => {
+    sidebarToggleBtn.title = t('studio.explorer.switchTitle')
+    sidebarToggleBtn.setAttribute('aria-label', t('studio.explorer.switchAria'))
+    brandLogo.alt = t('studio.brand.name')
+    brandText.textContent = t('studio.brand.windowTitle')
+    connSelectEl.setAttribute('aria-label', t('studio.conn.activeTitle'))
+    const emptyConnOpt = connSelectEl.querySelector('option[value=""]')
+    if (emptyConnOpt) emptyConnOpt.textContent = t('studio.conn.selectPlaceholder')
+    roBadgeEl.title = t('studio.conn.roBadgeTitle')
+    addConnBtn.textContent = t('studio.conn.addBtn')
+    addConnBtn.title = t('studio.conn.addTitle')
+    editConnBtn.textContent = t('common.edit')
+    editConnBtn.title = t('studio.conn.editTitle')
+    runBtn.textContent = t('studio.toolbar.execute')
+    runAllBtn.textContent = t('studio.toolbar.executeAll')
+    runAllBtn.title = t('studio.toolbar.executeAllTitle')
+    explainBtn.textContent = t('studio.toolbar.explain')
+    formatSqlBtn.textContent = t('studio.toolbar.formatSql')
+    formatSqlBtn.title = t('studio.toolbar.formatSqlTitle')
+    cancelQueryBtn.textContent = t('common.cancel')
+    historyBtn.textContent = t('studio.toolbar.history')
+    savedQueriesBtn.textContent = t('studio.toolbar.saved')
+    savedQueriesBtn.title = t('studio.toolbar.savedTitle')
+    refreshBtn.textContent = t('common.refresh')
+    findSqlBtn.textContent = t('studio.toolbar.find')
+    findSqlBtn.title = t('studio.toolbar.findTitle')
+    splitTabBtn.textContent = t('studio.toolbar.viewSplit')
+    gridTabBtn.textContent = t('studio.toolbar.viewGrid')
+    sqlTabBtn.textContent = t('studio.toolbar.viewSql')
+    inspectorTabBtn.textContent = t('studio.toolbar.viewInspector')
+    erTabBtn.textContent = t('studio.toolbar.viewEr')
+    erTabBtn.title = t('studio.toolbar.viewErTitle')
+    cautionStripCloseBtn.setAttribute('aria-label', t('studio.caution.dismissLabel'))
+    cautionStripCloseBtn.title = t('studio.caution.dismissLabel')
+    searchInputEl.placeholder = t('studio.sidebar.filterPlaceholder')
+    schemaSelectEl.title = t('studio.sidebar.activeSchemaTitle')
+    schemaSelectEl.setAttribute('aria-label', t('studio.sidebar.activeSchemaAria'))
+    exportDdlBtn.textContent = t('studio.ddl.exportBtn')
+    exportDdlBtn.title = t('studio.ddl.exportBtnTitle')
+    newTableBtn.textContent = t('studio.sidebar.newTableBtn')
+    newTableBtn.title = t('studio.sidebar.newTableTitle')
+    topbarSchemaSelectEl.title = t('studio.sidebar.activeSchemaTitle')
+    topbarSchemaSelectEl.setAttribute('aria-label', t('studio.topbar.schemaAria'))
+    topbarFilterInputEl.placeholder = t('studio.sidebar.filterPlaceholder')
+    topbarPrevBtn.title = t('studio.topbar.scrollLeft')
+    topbarNextBtn.title = t('studio.topbar.scrollRight')
+    topbarAllBtn.title = t('studio.topbar.allTitle')
+    topbarNewTableBtn.textContent = t('studio.topbar.newTable')
+    topbarNewTableBtn.title = t('studio.sidebar.newTableTitle')
+    splitResizerEl.setAttribute('aria-label', t('studio.resizer.ariaLabel'))
+    splitResizerEl.title = t('studio.resizer.title')
+    historyTitle.textContent = t('studio.history.drawerTitle')
+    historySearchEl.placeholder = t('studio.history.filterPlaceholder')
+    clearHistoryBtn.textContent = t('common.clear')
+    closeHistoryBtn.textContent = t('common.close')
+    addRowBtn.textContent = t('studio.toolbar.addRow')
+    inspectCellBtn.textContent = t('studio.toolbar.editCell')
+    inspectCellBtn.title = t('studio.toolbar.editCellTitle')
+    dmlPreviewBtn.textContent = t('studio.toolbar.dmlPreview')
+    revertBtn.textContent = t('studio.toolbar.revert')
+    transposeBtn.textContent = t('studio.toolbar.transpose')
+    columnsBtn.textContent = t('studio.toolbar.columns')
+    columnsBtn.title = t('studio.toolbar.columnsTitle')
+    editTableBtn.textContent = t('studio.toolbar.editTable')
+    editTableBtn.title = t('studio.toolbar.editTableTitle')
+    importDataBtn.textContent = t('studio.toolbar.import')
+    importDataBtn.title = t('studio.toolbar.importTitle')
+    exportSelectEl.setAttribute('aria-label', t('studio.export.formatSelectTitle'))
+    batchModeBtn.title = t('studio.tx.modeToggleTitle')
+    prevBtn.textContent = t('studio.grid.prev')
+    nextBtn.textContent = t('studio.grid.next')
+    pageSizeSelectEl.setAttribute('aria-label', t('studio.grid.rowsPerPageAria'))
+    pageSizeSelectEl.title = t('studio.grid.rowsPerPageAria')
+    for (const opt of Array.from(pageSizeSelectEl.options || [])) {
+      opt.textContent = t('studio.grid.rowsPerPageLabel', {
+        size: formatNumber(Number(opt.value)),
+      })
+    }
+    whereInputEl.placeholder = t('studio.filter.wherePlaceholder')
+    orderByInputEl.placeholder = t('studio.filter.orderPlaceholder')
+    filterBtn.textContent = t('studio.filter.applyBtn')
+    clearFilterBtn.title = t('studio.filter.clearTitle')
+    clearFilterBtn.setAttribute('aria-label', t('studio.filter.clearTitle'))
+    searchModeBtn.title = t('studio.filter.modeTitle')
+    findPrevBtn.title = t('studio.filter.prevMatchTitle')
+    findNextBtn.title = t('studio.filter.nextMatchTitle')
+    dmlHeadTitle.textContent = t('studio.dml.previewTitle')
+    dmlApplyBtn.textContent = t('studio.dml.applyBtn')
+    dmlCopyBtn.textContent = t('studio.dml.copySqlBtn')
+    dmlCloseBtn.textContent = t('common.close')
+    queryBannerRetryBtn.textContent = t('common.retry')
+    queryBannerEditConnBtn.textContent = t('studio.banner.editConnection')
+    queryBannerBackBtn.textContent = t('studio.banner.backToTable')
+    queryBannerFixAiBtn.textContent = t('studio.banner.fixWithAi')
+    queryBannerFixAiBtn.title = t('studio.banner.fixWithAiTitle')
+    queryBannerCopyBtn.textContent = t('studio.banner.copyError')
+    queryBannerReportBtn.textContent = t('studio.banner.reportIssue')
+    queryBannerReportBtn.title = t('studio.banner.reportIssueTitle')
+    queryBannerCloseBtn.textContent = t('studio.banner.dismiss')
+    statusSelectionEl.title = t('studio.status.selectionCopyTitle')
+    langCodeEl.textContent = getLocale().toUpperCase()
+    const defaultLangTitle = t('common.language.title')
+    langBtn.title = defaultLangTitle
+    langBtn.setAttribute('aria-label', defaultLangTitle)
+    shortcutsBtn.title = t('studio.shortcuts.statusBtnTitle')
+    shortcutsBtn.setAttribute('aria-label', t('studio.shortcuts.statusBtnAria'))
+    feedbackBtn.textContent = t('studio.feedback.statusBtn')
+    feedbackBtn.title = t('studio.feedback.statusBtnTitle')
+    feedbackBtn.setAttribute('aria-label', t('studio.feedback.statusBtnTitle'))
+  }
+  refreshStaticLabels()
 
   statusActionsEl.appendChild(aiBtn)
+  statusActionsEl.appendChild(langBtn)
   statusActionsEl.appendChild(shortcutsBtn)
   statusActionsEl.appendChild(feedbackBtn)
 
@@ -1075,7 +1134,9 @@ export function createStudioDomTree(
     vimModePillEl,
     statusSelectionEl,
     statusMetricsEl,
+    langBtn,
     shortcutsBtn,
     feedbackBtn,
+    refreshStaticLabels,
   }
 }

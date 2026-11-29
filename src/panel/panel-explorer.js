@@ -8,6 +8,7 @@ import {
   formatSqlLiteral,
   formatDdlForDisplay,
   formatConnectionScopedMessage,
+  buildSelectPreviewQuery as buildCoreSelectPreviewQuery,
 } from './panel-core.js'
 import {
   $,
@@ -29,11 +30,12 @@ import {
   computeReorderedFolders,
   computeMovedFolders,
 } from '../shared-connection-order.js'
+import { formatNumber, t, tp } from '../shared-i18n.js'
 
 export function getExplorerObjectGroupLabel(driver) {
-  if (driver === 'redis') return 'Keyspaces'
-  if (driver === 'mongodb') return 'Collections'
-  return 'Tables'
+  if (driver === 'redis') return t('panel.explorer.keyspaces')
+  if (driver === 'mongodb') return t('panel.explorer.collections')
+  return t('panel.explorer.tables')
 }
 
 export function buildCountQueryForObject(conn, obj) {
@@ -46,18 +48,7 @@ export function buildCountQueryForObject(conn, obj) {
 }
 
 function buildSelectPreviewQuery(conn, obj) {
-  const driver = conn?.driver || 'sqlite'
-  if (driver === 'mongodb') {
-    return `db.getCollection(${JSON.stringify(obj.name)}).find({}).limit(100);`
-  }
-  const qTable = quoteTableRef(obj.name, obj.schema, driver)
-  if (driver === 'mssql') {
-    return `SELECT TOP 100 * FROM ${qTable};`
-  }
-  if (driver === 'oracle') {
-    return `SELECT * FROM ${qTable} FETCH FIRST 100 ROWS ONLY;`
-  }
-  return `SELECT * FROM ${qTable} LIMIT 100;`
+  return buildCoreSelectPreviewQuery(conn?.driver || 'sqlite', obj.name, obj.schema)
 }
 
 function buildMongoSampleFieldValue(type) {
@@ -236,7 +227,10 @@ export function createPanelExplorerController(ctx) {
     if (!collapsed) return false
     const sectionKey = getFolderCollapseKey(folderOrderKey)
     if (collapsed.has(sectionKey)) return true
-    if (folderOrderKey !== UNGROUPED_FOLDER_ORDER_KEY && folderOrderKey !== 'General (Ungrouped)') {
+    if (folderOrderKey === UNGROUPED_FOLDER_ORDER_KEY) {
+      return collapsed.has(UNGROUPED_FOLDER_ORDER_KEY) || collapsed.has('General (Ungrouped)')
+    }
+    if (folderOrderKey !== 'General (Ungrouped)') {
       return collapsed.has(folderOrderKey)
     }
     return false
@@ -247,7 +241,10 @@ export function createPanelExplorerController(ctx) {
     const sectionKey = getFolderCollapseKey(folderOrderKey)
     if (isFolderSectionCollapsed(folderOrderKey)) {
       state.collapsedFolders.delete(sectionKey)
-      if (folderOrderKey !== UNGROUPED_FOLDER_ORDER_KEY && folderOrderKey !== 'General (Ungrouped)') {
+      if (folderOrderKey === UNGROUPED_FOLDER_ORDER_KEY) {
+        state.collapsedFolders.delete(UNGROUPED_FOLDER_ORDER_KEY)
+        state.collapsedFolders.delete('General (Ungrouped)')
+      } else if (folderOrderKey !== 'General (Ungrouped)') {
         state.collapsedFolders.delete(folderOrderKey)
       }
     } else {
@@ -296,7 +293,12 @@ export function createPanelExplorerController(ctx) {
     const targetConnId = conn.id
     const isMongo = conn.driver === 'mongodb'
     const sql = buildCountQueryForObject(conn, obj)
-    showBanner(`Counting ${isMongo ? 'documents' : 'rows'} in ${obj.name}...`, 'neutral')
+    showBanner(
+      t(isMongo ? 'panel.explorer.countingDocs' : 'panel.explorer.countingRows', {
+        name: obj.name,
+      }),
+      'neutral'
+    )
     try {
       const res = await rpc(
         'query.run',
@@ -310,10 +312,18 @@ export function createPanelExplorerController(ctx) {
       )
       if (reqSeq !== countRowsSeq || !getConnById(targetConnId)) return
       const cnt = res?.rows?.[0]?.[0]
-      showBanner(`${obj.name}: ${cnt ?? 0} ${isMongo ? 'document(s)' : 'row(s)'}`, 'success')
+      const countNum = typeof cnt === 'number' ? cnt : Number(cnt) || 0
+      showBanner(
+        tp(
+          isMongo ? 'panel.explorer.countResultDocs' : 'panel.explorer.countResultRows',
+          countNum,
+          { name: obj.name, count: formatNumber(countNum) }
+        ),
+        'success'
+      )
     } catch (err) {
       if (reqSeq !== countRowsSeq || !getConnById(targetConnId)) return
-      const msg = `Count failed for ${obj.name}: ${err?.message || err}`
+      const msg = t('panel.explorer.countFailed', { name: obj.name, error: err?.message || err })
       reportConnectionError(targetConnId, conn, msg)
     }
   }
@@ -475,7 +485,7 @@ export function createPanelExplorerController(ctx) {
       retryBtn.type = 'button'
       retryBtn.className = 'mini-btn'
       retryBtn.dataset.action = 'retry-schema'
-      retryBtn.textContent = isReloading ? 'Retrying...' : 'Retry'
+      retryBtn.textContent = isReloading ? t('panel.explorer.retrying') : t('common.retry')
       retryBtn.disabled = isReloading
       if (isReloading) retryBtn.setAttribute('aria-busy', 'true')
       retryBtn.addEventListener('click', (e) => {
@@ -491,7 +501,7 @@ export function createPanelExplorerController(ctx) {
         editBtn.type = 'button'
         editBtn.className = 'mini-btn'
         editBtn.dataset.action = 'edit-connection'
-        editBtn.textContent = 'Edit'
+        editBtn.textContent = t('common.edit')
         editBtn.addEventListener('click', (e) => {
           e.stopPropagation()
           const latest = getConnById(conn.id) || conn
@@ -537,14 +547,21 @@ export function createPanelExplorerController(ctx) {
       connItem.className = `tree-item tree-conn-item${state.activeConnectionId === conn.id ? ' active' : ''}${schemaErr ? ' has-error' : ''}${canReorderRow ? ' is-reorderable' : ''}`
       connItem.setAttribute('role', 'button')
       connItem.tabIndex = 0
-      connItem.title = `${conn.name} (${conn.driver})${conn.folder ? ` — Folder: ${conn.folder}` : ''}${schemaErr ? ` — Error: ${schemaErr}` : ''}`
+      let connTitle = `${conn.name} (${conn.driver})`
+      if (conn.folder) {
+        connTitle = t('panel.explorer.connTitleFolder', { base: connTitle, folder: conn.folder })
+      }
+      if (schemaErr) {
+        connTitle = t('panel.explorer.connTitleError', { base: connTitle, error: schemaErr })
+      }
+      connItem.title = connTitle
       if (canReorderRow) {
         connItem.draggable = true
         connItem.setAttribute('draggable', 'true')
         const grip = document.createElement('span')
         grip.className = 'tree-drag-handle'
         grip.setAttribute('aria-hidden', 'true')
-        grip.title = 'Drag to reorder within folder'
+        grip.title = t('panel.explorer.dragReorderConnTitle')
         grip.innerHTML =
           '<svg width="10" height="12" viewBox="0 0 10 12" fill="currentColor" aria-hidden="true"><circle cx="3" cy="2" r="1"></circle><circle cx="7" cy="2" r="1"></circle><circle cx="3" cy="6" r="1"></circle><circle cx="7" cy="6" r="1"></circle><circle cx="3" cy="10" r="1"></circle><circle cx="7" cy="10" r="1"></circle></svg>'
         connItem.appendChild(grip)
@@ -574,7 +591,7 @@ export function createPanelExplorerController(ctx) {
         errDot.className = 'conn-status-dot error'
         errDot.setAttribute('role', 'img')
         errDot.title = schemaErr
-        errDot.setAttribute('aria-label', `Connection error: ${schemaErr}`)
+        errDot.setAttribute('aria-label', t('panel.explorer.connErrAria', { error: schemaErr }))
         connItem.appendChild(errDot)
       } else {
         announcedSchemaErrors.delete(conn.id)
@@ -583,7 +600,7 @@ export function createPanelExplorerController(ctx) {
       if (state.schemaLoading.has(conn.id) && objects.length > 0) {
         const sp = document.createElement('span')
         sp.className = 'btn-spinner btn-spinner-sm'
-        sp.title = 'Refreshing schema...'
+        sp.title = t('panel.explorer.refreshingSchemaTitle')
         sp.setAttribute('aria-hidden', 'true')
         connItem.appendChild(sp)
       }
@@ -594,7 +611,7 @@ export function createPanelExplorerController(ctx) {
       if (conn.readOnly) {
         const ro = document.createElement('span')
         ro.className = 'badge badge-ro'
-        ro.textContent = 'RO'
+        ro.textContent = 'RO' // i18n-ignore: Short Read-Only connection badge
         connItem.appendChild(ro)
       }
 
@@ -605,8 +622,8 @@ export function createPanelExplorerController(ctx) {
       menuBtn.className = 'mini-btn'
       menuBtn.draggable = false
       menuBtn.setAttribute('draggable', 'false')
-      menuBtn.title = 'Connection Actions'
-      menuBtn.setAttribute('aria-label', 'Connection Actions')
+      menuBtn.title = t('panel.explorer.connActionsTitle')
+      menuBtn.setAttribute('aria-label', t('panel.explorer.connActionsTitle'))
       menuBtn.textContent = '⋮'
       menuBtn.addEventListener('click', (e) => {
         e.stopPropagation()
@@ -776,7 +793,7 @@ export function createPanelExplorerController(ctx) {
           sp.className = 'btn-spinner btn-spinner-sm'
           sp.setAttribute('aria-hidden', 'true')
           const txt = document.createElement('span')
-          txt.textContent = 'Loading schema...'
+          txt.textContent = t('panel.explorer.loadingSchema')
           loadingMsg.append(sp, txt)
           childrenBox.appendChild(loadingMsg)
           for (const w of ['72%', '58%', '64%']) {
@@ -799,13 +816,13 @@ export function createPanelExplorerController(ctx) {
             staleBanner.className = 'datanoa-sidebar-stale-banner'
             const badge = document.createElement('span')
             badge.className = 'datanoa-stale-badge'
-            badge.textContent = 'Cached · Stale'
+            badge.textContent = t('panel.explorer.cachedStale')
             if (staleInfo.staleReason) badge.title = staleInfo.staleReason
             const retryBtn = document.createElement('button')
             retryBtn.type = 'button'
             retryBtn.className = 'mini-btn datanoa-stale-retry-btn'
-            retryBtn.textContent = 'Retry'
-            retryBtn.title = 'Force refresh schema catalog from database'
+            retryBtn.textContent = t('common.retry')
+            retryBtn.title = t('panel.explorer.forceRefreshTitle')
             retryBtn.addEventListener('click', (e) => {
               e.stopPropagation()
               void loadSchema(conn.id, { force: true, forceRefresh: true })
@@ -820,8 +837,8 @@ export function createPanelExplorerController(ctx) {
             const erBtn = document.createElement('button')
             erBtn.type = 'button'
             erBtn.className = 'mini-btn datanoa-er-studio-btn'
-            erBtn.textContent = 'Open ER Diagram in Studio ↗'
-            erBtn.title = 'Open interactive ER Diagram view in Full Studio'
+            erBtn.textContent = t('panel.explorer.openErBtn')
+            erBtn.title = t('panel.explorer.openErTitle')
             erBtn.addEventListener('click', (e) => {
               e.stopPropagation()
               const connSchema = state.selectedSchemaByConn?.[conn.id]
@@ -837,7 +854,9 @@ export function createPanelExplorerController(ctx) {
 
           const listToShow = q && !connMatches ? matchingObjs : q ? matchingObjs : objects
           const tables = listToShow.filter((o) => o.kind === 'table')
-          const views = listToShow.filter((o) => o.kind === 'view')
+          const views = listToShow.filter(
+            (o) => o.kind === 'view' || o.kind === 'materialized_view'
+          )
 
           const renderObjGroup = (label, list, isView) => {
             if (list.length === 0) return
@@ -890,7 +909,7 @@ export function createPanelExplorerController(ctx) {
               const browseBtn = document.createElement('button')
               browseBtn.type = 'button'
               browseBtn.className = 'mini-btn'
-              browseBtn.textContent = 'Data'
+              browseBtn.textContent = t('panel.tabs.data')
               browseBtn.addEventListener('click', (e) => {
                 e.stopPropagation()
                 selectTableAndOpen(conn.id, obj.name, obj.schema, true)
@@ -898,7 +917,10 @@ export function createPanelExplorerController(ctx) {
               const moreBtn = document.createElement('button')
               moreBtn.type = 'button'
               moreBtn.className = 'mini-btn'
-              moreBtn.title = conn.driver === 'mongodb' ? 'Collection Actions' : 'Table Actions'
+              moreBtn.title =
+                conn.driver === 'mongodb'
+                  ? t('panel.explorer.colActionsTitle')
+                  : t('panel.explorer.tblActionsTitle')
               moreBtn.setAttribute('aria-label', moreBtn.title)
               moreBtn.textContent = '⋮'
               moreBtn.addEventListener('click', (e) => {
@@ -921,6 +943,7 @@ export function createPanelExplorerController(ctx) {
 
               itemBtn.addEventListener('click', activateObj)
               itemBtn.addEventListener('keydown', (e) => {
+                if (e.target !== itemBtn) return
                 if (e.key === 'Enter' || e.key === ' ') {
                   e.preventDefault()
                   activateObj()
@@ -972,7 +995,7 @@ export function createPanelExplorerController(ctx) {
                     if (col.isPrimaryKey) {
                       const pk = document.createElement('span')
                       pk.className = 'badge badge-pk'
-                      pk.textContent = 'PK'
+                      pk.textContent = 'PK' // i18n-ignore: Primary key badge abbreviation
                       right.appendChild(pk)
                     }
                     const cType = document.createElement('span')
@@ -987,7 +1010,9 @@ export function createPanelExplorerController(ctx) {
                 if (details.indexes?.length) {
                   const idxHead = document.createElement('div')
                   idxHead.className = 'tree-group-head'
-                  idxHead.textContent = `Indexes (${details.indexes.length})`
+                  idxHead.textContent = t('panel.explorer.indexesHeader', {
+                    count: formatNumber(details.indexes.length),
+                  })
                   metaBox.appendChild(idxHead)
                   for (const idx of details.indexes) {
                     const leaf = document.createElement('div')
@@ -995,10 +1020,10 @@ export function createPanelExplorerController(ctx) {
                     const n = document.createElement('span')
                     n.className = 'col-leaf-name'
                     n.textContent = idx.name
-                    const t = document.createElement('span')
-                    t.className = 'col-leaf-type'
-                    t.textContent = idx.columns.join(', ')
-                    leaf.append(n, t)
+                    const tEl = document.createElement('span')
+                    tEl.className = 'col-leaf-type'
+                    tEl.textContent = idx.columns.join(', ')
+                    leaf.append(n, tEl)
                     metaBox.appendChild(leaf)
                   }
                 }
@@ -1006,7 +1031,9 @@ export function createPanelExplorerController(ctx) {
                 if (details.foreignKeys?.length) {
                   const fkHead = document.createElement('div')
                   fkHead.className = 'tree-group-head'
-                  fkHead.textContent = `Foreign Keys (${details.foreignKeys.length})`
+                  fkHead.textContent = t('panel.explorer.foreignKeysHeader', {
+                    count: formatNumber(details.foreignKeys.length),
+                  })
                   metaBox.appendChild(fkHead)
                   for (const fk of details.foreignKeys) {
                     const leaf = document.createElement('div')
@@ -1027,7 +1054,7 @@ export function createPanelExplorerController(ctx) {
           }
 
           renderObjGroup(getExplorerObjectGroupLabel(conn.driver), tables, false)
-          renderObjGroup('Views', views, true)
+          renderObjGroup(t('panel.explorer.views'), views, true)
 
           if (tables.length === 0 && views.length === 0 && (!schemaErr || objects.length > 0)) {
             const none = document.createElement('div')
@@ -1042,11 +1069,11 @@ export function createPanelExplorerController(ctx) {
             none.textContent =
               objects.length === 0
                 ? !schemaErr && selectedSchema && hasMultiSchemasAvail
-                  ? `No tables or views in "${selectedSchema}"`
+                  ? t('panel.explorer.noTablesInSchema', { schema: selectedSchema })
                   : conn.driver === 'mongodb'
-                    ? 'No collections found'
-                    : 'No tables found'
-                : 'No matching objects'
+                    ? t('panel.explorer.noCollections')
+                    : t('panel.explorer.noTables')
+                : t('panel.explorer.noMatchingObjects')
             childrenBox.appendChild(none)
           }
         }
@@ -1111,7 +1138,13 @@ export function createPanelExplorerController(ctx) {
       folderHead.className = `tree-item tree-folder-item${canReorderFolder ? ' is-reorderable' : ''}`
       folderHead.setAttribute('role', 'button')
       folderHead.tabIndex = 0
-      folderHead.title = `Folder "${folderLabel}" (${nodes.length} connection(s)) — Click to ${isCollapsed ? 'expand' : 'collapse'}`
+      folderHead.title = tp(
+        isCollapsed
+          ? 'panel.explorer.folderHeadTitleExpand'
+          : 'panel.explorer.folderHeadTitleCollapse',
+        nodes.length,
+        { name: folderLabel, count: formatNumber(nodes.length) }
+      )
 
       if (canReorderFolder) {
         folderHead.draggable = true
@@ -1119,7 +1152,7 @@ export function createPanelExplorerController(ctx) {
         const grip = document.createElement('span')
         grip.className = 'tree-drag-handle'
         grip.setAttribute('aria-hidden', 'true')
-        grip.title = 'Drag to reorder folder'
+        grip.title = t('panel.explorer.dragReorderFolderTitle')
         grip.innerHTML =
           '<svg width="10" height="12" viewBox="0 0 10 12" fill="currentColor" aria-hidden="true"><circle cx="3" cy="2" r="1"></circle><circle cx="7" cy="2" r="1"></circle><circle cx="3" cy="6" r="1"></circle><circle cx="7" cy="6" r="1"></circle><circle cx="3" cy="10" r="1"></circle><circle cx="7" cy="10" r="1"></circle></svg>'
         folderHead.appendChild(grip)
@@ -1152,8 +1185,8 @@ export function createPanelExplorerController(ctx) {
         fMenuBtn.className = 'mini-btn'
         fMenuBtn.draggable = false
         fMenuBtn.setAttribute('draggable', 'false')
-        fMenuBtn.title = 'Folder Actions'
-        fMenuBtn.setAttribute('aria-label', 'Folder Actions')
+        fMenuBtn.title = t('panel.explorer.folderActionsTitle')
+        fMenuBtn.setAttribute('aria-label', t('panel.explorer.folderActionsTitle'))
         fMenuBtn.textContent = '⋮'
         fMenuBtn.addEventListener('click', (e) => {
           e.stopPropagation()
@@ -1346,7 +1379,7 @@ export function createPanelExplorerController(ctx) {
 
     for (const sectionKey of sortedSectionKeys) {
       if (sectionKey === UNGROUPED_FOLDER_ORDER_KEY) {
-        renderFolderSection(UNGROUPED_FOLDER_ORDER_KEY, 'General (Ungrouped)', ungrouped)
+        renderFolderSection(UNGROUPED_FOLDER_ORDER_KEY, t('panel.explorer.ungrouped'), ungrouped)
       } else {
         renderFolderSection(sectionKey, sectionKey, byFolder.get(sectionKey))
       }
@@ -1441,14 +1474,14 @@ export function createPanelExplorerController(ctx) {
     }
 
     if (target.type === 'dataDownload') {
-      addHeader('Download Current Page')
+      addHeader(t('panel.ctx.downloadPage'))
       const formats = [
-        { fmt: 'csv', label: 'CSV (.csv)', ext: 'csv', mime: 'text/csv;charset=utf-8' },
-        { fmt: 'json', label: 'JSON (.json)', ext: 'json', mime: 'application/json;charset=utf-8' },
-        { fmt: 'ndjson', label: 'NDJSON (.ndjson)', ext: 'ndjson', mime: 'application/x-ndjson;charset=utf-8' },
-        { fmt: 'sql-insert', label: 'SQL INSERT (.sql)', ext: 'sql', mime: 'text/sql;charset=utf-8' },
-        { fmt: 'tsv', label: 'TSV (.tsv)', ext: 'tsv', mime: 'text/tab-separated-values;charset=utf-8' },
-        { fmt: 'markdown', label: 'Markdown (.md)', ext: 'md', mime: 'text/markdown;charset=utf-8' },
+        { fmt: 'csv', label: 'CSV (.csv)', ext: 'csv', mime: 'text/csv;charset=utf-8' }, // i18n-ignore: Technical data format name
+        { fmt: 'json', label: 'JSON (.json)', ext: 'json', mime: 'application/json;charset=utf-8' }, // i18n-ignore: Technical data format name
+        { fmt: 'ndjson', label: 'NDJSON (.ndjson)', ext: 'ndjson', mime: 'application/x-ndjson;charset=utf-8' }, // i18n-ignore: Technical data format name
+        { fmt: 'sql-insert', label: 'SQL INSERT (.sql)', ext: 'sql', mime: 'text/sql;charset=utf-8' }, // i18n-ignore: Technical data format name
+        { fmt: 'tsv', label: 'TSV (.tsv)', ext: 'tsv', mime: 'text/tab-separated-values;charset=utf-8' }, // i18n-ignore: Technical data format name
+        { fmt: 'markdown', label: 'Markdown (.md)', ext: 'md', mime: 'text/markdown;charset=utf-8' }, // i18n-ignore: Technical data format name
       ]
       for (const f of formats) {
         addItem(f.label, () => exportCurrentDataPage(f.fmt, true, f.ext, f.mime))
@@ -1458,13 +1491,13 @@ export function createPanelExplorerController(ctx) {
     }
 
     if (target.type === 'sqlDownload') {
-      addHeader('Download Query Result')
+      addHeader(t('panel.ctx.downloadResult'))
       const formats = [
-        { fmt: 'csv', label: 'CSV (.csv)', ext: 'csv', mime: 'text/csv;charset=utf-8' },
-        { fmt: 'json', label: 'JSON (.json)', ext: 'json', mime: 'application/json;charset=utf-8' },
-        { fmt: 'sql-insert', label: 'SQL INSERT (.sql)', ext: 'sql', mime: 'text/sql;charset=utf-8' },
-        { fmt: 'tsv', label: 'TSV (.tsv)', ext: 'tsv', mime: 'text/tab-separated-values;charset=utf-8' },
-        { fmt: 'markdown', label: 'Markdown (.md)', ext: 'md', mime: 'text/markdown;charset=utf-8' },
+        { fmt: 'csv', label: 'CSV (.csv)', ext: 'csv', mime: 'text/csv;charset=utf-8' }, // i18n-ignore: Technical data format name
+        { fmt: 'json', label: 'JSON (.json)', ext: 'json', mime: 'application/json;charset=utf-8' }, // i18n-ignore: Technical data format name
+        { fmt: 'sql-insert', label: 'SQL INSERT (.sql)', ext: 'sql', mime: 'text/sql;charset=utf-8' }, // i18n-ignore: Technical data format name
+        { fmt: 'tsv', label: 'TSV (.tsv)', ext: 'tsv', mime: 'text/tab-separated-values;charset=utf-8' }, // i18n-ignore: Technical data format name
+        { fmt: 'markdown', label: 'Markdown (.md)', ext: 'md', mime: 'text/markdown;charset=utf-8' }, // i18n-ignore: Technical data format name
       ]
       for (const f of formats) {
         addItem(f.label, () => exportCurrentSqlResult(f.fmt, true, f.ext, f.mime))
@@ -1478,9 +1511,9 @@ export function createPanelExplorerController(ctx) {
       const isConnRo = Boolean(conn?.readOnly)
       const pd = state.pageData
       const canMutate = !isConnRo && !isSubmittingChanges() && !isActiveDataObjectView?.() && Boolean(pd)
-      addHeader(state.activeTable || 'Data Grid')
-      addItem('Paste as New Row(s) (Ctrl+V)', () => void triggerPanelPasteNewRows(), false, !canMutate)
-      addItem('+ Add Blank Row', () => addBlankDataRow?.(), false, !canMutate)
+      addHeader(state.activeTable || t('panel.ctx.dataGridDefault'))
+      addItem(t('panel.ctx.pasteNewRows'), () => void triggerPanelPasteNewRows(), false, !canMutate)
+      addItem(t('panel.ctx.addBlankRow'), () => addBlankDataRow?.(), false, !canMutate)
       positionMenu()
       return
     }
@@ -1492,8 +1525,12 @@ export function createPanelExplorerController(ctx) {
       const isConnRo = Boolean(conn?.readOnly)
       const pd = state.pageData
       const canMutate = !isConnRo && !isSubmittingChanges() && !isActiveDataObjectView?.() && Boolean(pd)
-      addHeader(`${col.name}${cellCount > 1 ? ` · ${cellCount} cells` : ''}`)
-      addItem('Edit in Value Inspector', () => {
+      addHeader(
+        cellCount > 1
+          ? tp('panel.ctx.colCellCount', cellCount, { col: col.name, count: formatNumber(cellCount) })
+          : col.name
+      )
+      addItem(t('panel.ctx.editInInspector'), () => {
         state.selectedRowKey = entry.rowKey
         state.selectedCol = col.name
         state.inspectorOpen = true
@@ -1503,48 +1540,51 @@ export function createPanelExplorerController(ctx) {
         $('valueInspectorText')?.focus()
       })
       addSep()
-      addItem('Copy (TSV)', () => copyDataSelection('tsv', false))
-      addItem('Copy with Headers', () => copyDataSelection('tsv', true))
-      addItem('Copy CSV', () => copyDataSelection('csv', true))
-      addItem('Copy JSON', () => copyDataSelection('json', true))
-      addItem('Copy as SQL IN (...)', () => copyDataSelection('sql-in', false))
-      addItem('Copy as SQL INSERT', () => copyDataSelection('sql-insert', false))
-      addItem('Paste (Overwrite & Insert Overflow) (Ctrl+V)', () => void triggerPanelPasteSmart(), false, !canMutate)
-      addItem('Paste as New Row(s) (Ctrl+Shift+V)', () => void triggerPanelPasteNewRows(), false, !canMutate)
+      addItem(t('panel.ctx.copyTsv'), () => copyDataSelection('tsv', false))
+      addItem(t('panel.ctx.copyWithHeaders'), () => copyDataSelection('tsv', true))
+      addItem(t('panel.ctx.copyCsv'), () => copyDataSelection('csv', true))
+      addItem(t('panel.ctx.copyJson'), () => copyDataSelection('json', true))
+      addItem(t('panel.ctx.copySqlIn'), () => copyDataSelection('sql-in', false))
+      addItem(t('panel.ctx.copySqlInsert'), () => copyDataSelection('sql-insert', false))
+      addItem(t('panel.ctx.pasteSmart'), () => void triggerPanelPasteSmart(), false, !canMutate)
+      addItem(t('panel.ctx.pasteNewRowsCtrlShiftV'), () => void triggerPanelPasteNewRows(), false, !canMutate)
       addSep()
       addItem(
-        `Bulk Set NULL (${cellCount} cell${cellCount === 1 ? '' : 's'})`,
+        tp('panel.ctx.bulkSetNull', cellCount, { count: formatNumber(cellCount) }),
         () => bulkSetSelectedCellsValue(null),
         false,
         !canMutate
       )
-      addItem('Bulk Fill Value...', () => openBulkFillModal(), false, !canMutate)
+      addItem(t('panel.ctx.bulkFillValue'), () => openBulkFillModal(), false, !canMutate)
       addSep()
       const qCol = quoteIdent(col.name, driver)
       if (val === null || val === undefined) {
-        addItem(`Filter WHERE ${col.name} IS NULL`, () => applyQuickWhere(`${qCol} IS NULL`))
-        addItem(`Filter WHERE ${col.name} IS NOT NULL`, () => applyQuickWhere(`${qCol} IS NOT NULL`))
+        addItem(t('panel.ctx.filterIsNull', { col: col.name }), () => applyQuickWhere(`${qCol} IS NULL`))
+        addItem(t('panel.ctx.filterIsNotNull', { col: col.name }), () => applyQuickWhere(`${qCol} IS NOT NULL`))
       } else {
         const lit = formatSqlLiteral(val, driver)
-        addItem(`Filter WHERE ${col.name} = val`, () => applyQuickWhere(`${qCol} = ${lit}`))
-        addItem(`Filter WHERE ${col.name} != val`, () => applyQuickWhere(`${qCol} != ${lit}`))
-        addItem(`Filter WHERE ${col.name} IS NULL`, () => applyQuickWhere(`${qCol} IS NULL`))
+        addItem(t('panel.ctx.filterEq', { col: col.name }), () => applyQuickWhere(`${qCol} = ${lit}`))
+        addItem(t('panel.ctx.filterNeq', { col: col.name }), () => applyQuickWhere(`${qCol} != ${lit}`))
+        addItem(t('panel.ctx.filterIsNull', { col: col.name }), () => applyQuickWhere(`${qCol} IS NULL`))
       }
       if (fkInfo && val !== null && val !== undefined) {
         addSep()
-        addItem(`Go to ${fkInfo.referencedTable}.${fkInfo.referencedColumn}`, () =>
-          jumpToForeignKeyTarget(fkInfo.referencedTable, fkInfo.referencedColumn, val)
+        addItem(
+          t('panel.ctx.goToFk', { table: fkInfo.referencedTable, col: fkInfo.referencedColumn }),
+          () => jumpToForeignKeyTarget(fkInfo.referencedTable, fkInfo.referencedColumn, val)
         )
       }
       addSep()
       addItem(
-        rowCount > 1 ? `Clone ${rowCount} Rows` : 'Clone Row',
+        rowCount > 1 ? t('panel.ctx.cloneRows', { count: formatNumber(rowCount) }) : t('panel.ctx.cloneRow'),
         () => cloneSelectedRows(),
         false,
         !canMutate
       )
       addItem(
-        rowCount > 1 ? `Mark ${rowCount} Rows Deleted / Restore` : 'Mark Row Deleted / Restore',
+        rowCount > 1
+          ? t('panel.ctx.markDeletedRows', { count: formatNumber(rowCount) })
+          : t('panel.ctx.markDeletedRow'),
         () => toggleDeleteSelectedRows(),
         true,
         !canMutate || (!entry.isInsert && !pd?.canEdit)
@@ -1559,35 +1599,43 @@ export function createPanelExplorerController(ctx) {
       const pinnedSet = getPinnedColsSet(tblKey)
       const isPinned = pinnedSet.has(col.name)
       const dataGridSel = getDataGridSel()
-      addHeader(`Column · ${col.name}`)
-      addItem('Select Column', () => dataGridSel?.selectCol(colIdx))
-      addItem('Copy Column Name', () => copyText(col.name, `Copied "${col.name}"`))
-      addItem('Copy as SQL IN (...)', () => {
+      addHeader(t('panel.ctx.columnHeader', { col: col.name }))
+      addItem(t('panel.ctx.selectColumn'), () => dataGridSel?.selectCol(colIdx))
+      addItem(t('panel.ctx.copyColumnName'), () =>
+        copyText(col.name, t('panel.ctx.copiedName', { name: col.name }))
+      )
+      addItem(t('panel.ctx.copySqlIn'), () => {
         dataGridSel?.selectCol(colIdx)
         copyDataSelection('sql-in', false)
       })
       addSep()
-      addItem(isPinned ? 'Unpin Column' : 'Pin Column', () => toggleColumnPinned(col.name))
-      addItem('Hide Column', () => toggleColumnHidden(col.name))
-      addItem('Auto-fit Column', () => autoFitDataColumn(col.name))
+      addItem(t(isPinned ? 'panel.ctx.unpinColumn' : 'panel.ctx.pinColumn'), () =>
+        toggleColumnPinned(col.name)
+      )
+      addItem(t('panel.ctx.hideColumn'), () => toggleColumnHidden(col.name))
+      addItem(t('panel.ctx.autoFitColumn'), () => autoFitDataColumn(col.name))
       positionMenu()
       return
     }
 
     if (target.type === 'sqlCell') {
       const { colName, cellCount } = target
-      addHeader(`${colName}${cellCount > 1 ? ` · ${cellCount} cells` : ''}`)
-      addItem('Copy (TSV)', () => copySqlSelection('tsv', false))
-      addItem('Copy with Headers', () => copySqlSelection('tsv', true))
-      addItem('Copy CSV', () => copySqlSelection('csv', true))
-      addItem('Copy JSON', () => copySqlSelection('json', true))
-      addItem('Copy as SQL IN (...)', () => copySqlSelection('sql-in', false))
-      addItem('Copy as SQL INSERT', () => copySqlSelection('sql-insert', false))
+      addHeader(
+        cellCount > 1
+          ? tp('panel.ctx.colCellCount', cellCount, { col: colName, count: formatNumber(cellCount) })
+          : colName
+      )
+      addItem(t('panel.ctx.copyTsv'), () => copySqlSelection('tsv', false))
+      addItem(t('panel.ctx.copyWithHeaders'), () => copySqlSelection('tsv', true))
+      addItem(t('panel.ctx.copyCsv'), () => copySqlSelection('csv', true))
+      addItem(t('panel.ctx.copyJson'), () => copySqlSelection('json', true))
+      addItem(t('panel.ctx.copySqlIn'), () => copySqlSelection('sql-in', false))
+      addItem(t('panel.ctx.copySqlInsert'), () => copySqlSelection('sql-insert', false))
       addSep()
-      addItem('Download CSV', () =>
+      addItem(t('panel.ctx.downloadCsv'), () =>
         exportCurrentSqlResult('csv', true, 'csv', 'text/csv;charset=utf-8')
       )
-      addItem('Download JSON', () =>
+      addItem(t('panel.ctx.downloadJson'), () =>
         exportCurrentSqlResult('json', true, 'json', 'application/json;charset=utf-8')
       )
       positionMenu()
@@ -1596,14 +1644,11 @@ export function createPanelExplorerController(ctx) {
 
     if (target.type === 'folder') {
       const folderName = String(target.folderName || '').trim()
-      const folderOrderKey = String(
-        target.folderOrderKey ||
-          (folderName === 'General (Ungrouped)' ? UNGROUPED_FOLDER_ORDER_KEY : folderName)
-      ).trim()
+      const folderOrderKey = String(target.folderOrderKey || folderName).trim()
       if (!folderName || !folderOrderKey) return
       addHeader(folderName)
       const isCollapsed = isFolderSectionCollapsed(folderOrderKey)
-      addItem(isCollapsed ? 'Expand Folder' : 'Collapse Folder', () => {
+      addItem(t(isCollapsed ? 'panel.ctx.expandFolder' : 'panel.ctx.collapseFolder'), () => {
         toggleFolderSectionCollapsed(folderOrderKey)
         savePanelViewState?.()
         renderExplorer()
@@ -1613,27 +1658,27 @@ export function createPanelExplorerController(ctx) {
       if (folderBounds.found && folderBounds.total > 1) {
         addSep()
         const filterActive = state.filter.trim().length > 0
-        const filterTip = 'Clear filter to reorder folders'
+        const filterTip = t('panel.ctx.clearFilterReorderFolders')
         addItem(
-          'Move Folder Up',
+          t('panel.ctx.moveFolderUp'),
           () => moveFolderDirection(folderOrderKey, 'up', 'menu'),
           false,
           filterActive || !folderBounds.canMoveUp,
           {
             action: 'move-folder-up',
             shortcut: 'Alt+↑',
-            title: filterActive ? filterTip : 'Move folder up (Alt+↑)',
+            title: filterActive ? filterTip : t('panel.ctx.moveFolderUpTitle'),
           }
         )
         addItem(
-          'Move Folder Down',
+          t('panel.ctx.moveFolderDown'),
           () => moveFolderDirection(folderOrderKey, 'down', 'menu'),
           false,
           filterActive || !folderBounds.canMoveDown,
           {
             action: 'move-folder-down',
             shortcut: 'Alt+↓',
-            title: filterActive ? filterTip : 'Move folder down (Alt+↓)',
+            title: filterActive ? filterTip : t('panel.ctx.moveFolderDownTitle'),
           }
         )
       }
@@ -1646,16 +1691,16 @@ export function createPanelExplorerController(ctx) {
     const isRedis = conn?.driver === 'redis'
     if (target.type === 'object' && obj) {
       addHeader(`${conn.name} · ${obj.name}`)
-      addItem('Open Data', () => selectTableAndOpen(conn.id, obj.name, obj.schema, true))
+      addItem(t('panel.ctx.openData'), () => selectTableAndOpen(conn.id, obj.name, obj.schema, true))
       if (obj.kind === 'table' && !isRedis && !isMongo) {
-        addItem('Edit Table Structure', async () => {
+        addItem(t('panel.ctx.editTableStructure'), async () => {
           await selectTableAndOpen(conn.id, obj.name, obj.schema, false)
           switchTab('structure')
         })
       }
       if (obj.kind === 'table' && !isRedis) {
         addItem(
-          'Import Data...',
+          t('panel.ctx.importData'),
           () =>
             openFullStudio({
               connectionId: conn.id,
@@ -1668,10 +1713,10 @@ export function createPanelExplorerController(ctx) {
           Boolean(conn.readOnly)
         )
       }
-      addItem('Open in Full Studio ↗', () =>
+      addItem(t('panel.ctx.openInFullStudio'), () =>
         openFullStudio({ connectionId: conn.id, table: obj.name, schema: obj.schema })
       )
-      addItem('Jump to Console', async () => {
+      addItem(t('panel.ctx.jumpToConsole'), async () => {
         resetSqlSafetyBannerDismissal?.()
         await selectTableAndOpen(conn.id, obj.name, obj.schema, false)
         const details = state.tableDetails[makeTableKey(conn.id, obj.name, obj.schema)]
@@ -1680,81 +1725,133 @@ export function createPanelExplorerController(ctx) {
         switchTab('sql')
       })
       addSep()
-      addItem(isMongo ? 'Copy Collection Name' : 'Copy Table Name', () =>
-        copyText(obj.name, `Copied "${obj.name}"`)
+      addItem(
+        t(isMongo ? 'panel.ctx.copyCollectionName' : 'panel.ctx.copyTableName'),
+        () => copyText(obj.name, t('panel.ctx.copiedName', { name: obj.name }))
       )
       if (!isRedis) {
-        addItem(isMongo ? 'Copy Find Query' : 'Copy SELECT *', () => {
-          void copyText(buildSelectPreviewQuery(conn, obj), `Copied query for ${obj.name}`)
+        addItem(t(isMongo ? 'panel.ctx.copyFindQuery' : 'panel.ctx.copySelectAll'), () => {
+          void copyText(
+            buildSelectPreviewQuery(conn, obj),
+            t('panel.ctx.copiedQueryFor', { name: obj.name })
+          )
         })
-        addItem(isMongo ? 'Count Docs' : 'Count Rows', () => countRowsForTable(conn, obj))
+        addItem(t(isMongo ? 'panel.ctx.countDocs' : 'panel.ctx.countRows'), () =>
+          countRowsForTable(conn, obj)
+        )
       }
       addSep()
       const runSqlTemplateAction = async (kind) => {
         const reqSeq = ++sqlGenSeq
         const targetConnId = conn.id
-        await selectTableAndOpen(targetConnId, obj.name, obj.schema, false)
+        const targetTable = obj.name
+        await selectTableAndOpen(targetConnId, targetTable, obj.schema, false)
         if (reqSeq !== sqlGenSeq) return
         const connAfterSelect = state.activeConnectionId
-        let details = state.tableDetails[makeTableKey(targetConnId, obj.name, obj.schema)]
+        const tableAfterSelect = state.activeTable
+        const schemaAfterSelect = state.activeSchema || ''
+        const tabAfterSelect = state.tab
+        let details = state.tableDetails[makeTableKey(targetConnId, targetTable, obj.schema)]
         if (!details) {
           details = await rpc('schema.tableDetails', {
             connectionId: targetConnId,
-            table: obj.name,
+            table: targetTable,
             ...(obj.schema ? { schema: obj.schema } : {}),
           }).catch(() => null)
         }
-        if (reqSeq !== sqlGenSeq || state.activeConnectionId !== connAfterSelect) return
+        if (
+          reqSeq !== sqlGenSeq ||
+          state.activeConnectionId !== connAfterSelect ||
+          state.activeTable !== tableAfterSelect ||
+          (state.activeSchema || '') !== schemaAfterSelect ||
+          state.tab !== tabAfterSelect
+        ) {
+          return
+        }
         const latestConn = getConnById(targetConnId) || conn
         setSqlText(generateSqlForTable(kind, latestConn, obj, details))
         switchTab('sql')
       }
-      addItem(isMongo ? 'Generate Find' : 'Generate SELECT', () => runSqlTemplateAction('select'))
-      addItem(isMongo ? 'Generate Insert' : 'Generate INSERT', () => runSqlTemplateAction('insert'))
-      addItem(isMongo ? 'Generate Update' : 'Generate UPDATE', () => runSqlTemplateAction('update'))
-      addItem(isMongo ? 'Inspect Schema & Indexes' : 'Generate CREATE DDL', async () => {
-        const reqSeq = ++sqlGenSeq
-        const targetConnId = conn.id
-        await selectTableAndOpen(targetConnId, obj.name, obj.schema, false)
-        if (reqSeq !== sqlGenSeq) return
-        const connAfterSelect = state.activeConnectionId
-        if (isMongo) {
-          switchTab('structure')
-          return
-        }
-        try {
-          const ddlRes = await rpc(
-            'schema.generateDdl',
-            {
-              connectionId: targetConnId,
-              table: obj.name,
-              ...(obj.schema ? { schema: obj.schema } : {}),
-            },
-            { timeoutMs: QUERY_TIMEOUT_MS }
-          )
-          if (reqSeq !== sqlGenSeq || state.activeConnectionId !== connAfterSelect) return
-          if (ddlRes?.ddl) {
-            setSqlText(formatDdlForDisplay(ddlRes.ddl))
-            switchTab('sql')
+      addItem(t(isMongo ? 'panel.ctx.generateFind' : 'panel.ctx.generateSelect'), () =>
+        runSqlTemplateAction('select')
+      )
+      addItem(t(isMongo ? 'panel.ctx.generateInsert' : 'panel.ctx.generateInsertSql'), () =>
+        runSqlTemplateAction('insert')
+      )
+      addItem(t(isMongo ? 'panel.ctx.generateUpdate' : 'panel.ctx.generateUpdateSql'), () =>
+        runSqlTemplateAction('update')
+      )
+      addItem(
+        t(isMongo ? 'panel.ctx.inspectSchemaIndexes' : 'panel.ctx.generateCreateDdl'),
+        async () => {
+          const reqSeq = ++sqlGenSeq
+          const targetConnId = conn.id
+          const targetTable = obj.name
+          await selectTableAndOpen(targetConnId, targetTable, obj.schema, false)
+          if (reqSeq !== sqlGenSeq) return
+          const connAfterSelect = state.activeConnectionId
+          const tableAfterSelect = state.activeTable
+          const schemaAfterSelect = state.activeSchema || ''
+          const tabAfterSelect = state.tab
+          if (isMongo) {
+            switchTab('structure')
+            return
           }
-        } catch (err) {
-          if (reqSeq !== sqlGenSeq || state.activeConnectionId !== connAfterSelect) return
-          const msg = err?.message || 'Failed to generate DDL'
-          reportConnectionError(targetConnId, conn, msg)
+          try {
+            const ddlRes = await rpc(
+              'schema.generateDdl',
+              {
+                connectionId: targetConnId,
+                table: targetTable,
+                ...(obj.schema ? { schema: obj.schema } : {}),
+              },
+              { timeoutMs: QUERY_TIMEOUT_MS }
+            )
+            if (
+              reqSeq !== sqlGenSeq ||
+              state.activeConnectionId !== connAfterSelect ||
+              state.activeTable !== tableAfterSelect ||
+              (state.activeSchema || '') !== schemaAfterSelect ||
+              state.tab !== tabAfterSelect
+            ) {
+              return
+            }
+            if (ddlRes?.ddl) {
+              setSqlText(formatDdlForDisplay(ddlRes.ddl))
+              switchTab('sql')
+            }
+          } catch (err) {
+            if (
+              reqSeq !== sqlGenSeq ||
+              state.activeConnectionId !== connAfterSelect ||
+              state.activeTable !== tableAfterSelect ||
+              (state.activeSchema || '') !== schemaAfterSelect
+            ) {
+              return
+            }
+            const msg = err?.message || t('panel.ctx.failedGenerateDdl')
+            reportConnectionError(targetConnId, conn, msg)
+          }
         }
-      })
+      )
       if (!isRedis) {
         addSep()
         if (obj.kind === 'table') {
           addItem(
-            isMongo ? 'Truncate Collection...' : 'Truncate Table...',
+            t(isMongo ? 'panel.ctx.truncateCollection' : 'panel.ctx.truncateTable'),
             () => openDangerTableModal('truncate', conn, obj),
             true,
             Boolean(conn.readOnly)
           )
         }
         addItem(
-          isMongo ? 'Drop Collection...' : obj.kind === 'view' ? 'Drop View...' : 'Drop Table...',
+          t(
+            isMongo
+              ? 'panel.ctx.dropCollection'
+              : obj.kind === 'view'
+                ? 'panel.ctx.dropView'
+                : 'panel.ctx.dropTable'
+          ),
           () => openDangerTableModal('drop', conn, obj),
           true,
           Boolean(conn.readOnly)
@@ -1763,9 +1860,9 @@ export function createPanelExplorerController(ctx) {
       addSep()
     } else {
       addHeader(conn.name)
-      addItem('Open in Full Studio ↗', () => openFullStudio({ connectionId: conn.id }))
+      addItem(t('panel.ctx.openInFullStudio'), () => openFullStudio({ connectionId: conn.id }))
       if (!isRedis) {
-        addItem('Open ER Diagram in Studio ↗', () =>
+        addItem(t('panel.ctx.openErDiagram'), () =>
           openFullStudio({
             connectionId: conn.id,
             ...(state.selectedSchemaByConn?.[conn.id]
@@ -1776,12 +1873,12 @@ export function createPanelExplorerController(ctx) {
         )
       }
       if (!isRedis && !conn.readOnly) {
-        addItem(isMongo ? '+ New Collection...' : '+ New Table...', () => {
+        addItem(t(isMongo ? 'panel.ctx.newCollection' : 'panel.ctx.newTable'), () => {
           if (state.activeConnectionId !== conn.id) activateConnection(conn.id)
           openCreateTableModal()
         })
       }
-      addItem('Jump to Console', () => {
+      addItem(t('panel.ctx.jumpToConsole'), () => {
         if (state.activeConnectionId !== conn.id) {
           activateConnection(conn.id)
         } else {
@@ -1795,38 +1892,38 @@ export function createPanelExplorerController(ctx) {
       const reorderBounds = getConnectionReorderBounds(state.connections, conn.id)
       if (reorderBounds.found && reorderBounds.total > 1) {
         const filterActive = state.filter.trim().length > 0
-        const filterTip = 'Clear filter to reorder connections'
+        const filterTip = t('panel.ctx.clearFilterReorderConns')
         addItem(
-          'Move Up',
+          t('panel.ctx.moveUp'),
           () => moveConnectionDirection(conn.id, 'up', 'menu'),
           false,
           filterActive || !reorderBounds.canMoveUp,
           {
             action: 'move-conn-up',
             shortcut: 'Alt+↑',
-            title: filterActive ? filterTip : 'Move connection up within folder (Alt+↑)',
+            title: filterActive ? filterTip : t('panel.ctx.moveConnUpTitle'),
           }
         )
         addItem(
-          'Move Down',
+          t('panel.ctx.moveDown'),
           () => moveConnectionDirection(conn.id, 'down', 'menu'),
           false,
           filterActive || !reorderBounds.canMoveDown,
           {
             action: 'move-conn-down',
             shortcut: 'Alt+↓',
-            title: filterActive ? filterTip : 'Move connection down within folder (Alt+↓)',
+            title: filterActive ? filterTip : t('panel.ctx.moveConnDownTitle'),
           }
         )
         addSep()
       }
     }
 
-    addItem('Edit Connection', () => populateFormFromProfile(conn, 'edit'))
-    addItem('Duplicate Connection', () => populateFormFromProfile(conn, 'duplicate'))
-    addItem('Refresh Schema', () => loadSchema(conn.id))
+    addItem(t('panel.ctx.editConnection'), () => populateFormFromProfile(conn, 'edit'))
+    addItem(t('panel.ctx.duplicateConnection'), () => populateFormFromProfile(conn, 'duplicate'))
+    addItem(t('panel.ctx.refreshSchema'), () => loadSchema(conn.id))
     addSep()
-    addItem('Delete Connection', () => openDeleteConfirmModal(conn), true)
+    addItem(t('panel.ctx.deleteConnection'), () => openDeleteConfirmModal(conn), true)
 
     positionMenu()
   }

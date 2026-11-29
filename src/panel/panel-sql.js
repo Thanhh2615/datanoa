@@ -40,6 +40,7 @@ import {
 } from '../shared-bind-params-modal.js'
 import { resolveExecutionErrorFixTarget } from '../shared-sql-diagnostics.js'
 import { containsSensitiveSqlText } from '../shared-sql-safety.js'
+import { getLocale, formatNumber, t, tp } from '../shared-i18n.js'
 import {
   getEffectiveResultSets,
   getDefaultResultSetIndex,
@@ -72,26 +73,26 @@ export function getPanelDangerFindingBadgeLabel(kind, driver) {
   if (driver === 'mongodb') {
     switch (kind) {
       case 'delete_without_where':
-        return 'DELETE ALL DOCUMENTS'
+        return t('panel.dangerSql.badge.mongoDelete')
       case 'update_without_where':
-        return 'UPDATE ALL DOCUMENTS'
+        return t('panel.dangerSql.badge.mongoUpdate')
       case 'drop':
-        return 'DROP COLLECTION / DB'
+        return t('panel.dangerSql.badge.mongoDrop')
       default:
-        return 'DESTRUCTIVE COMMAND'
+        return t('panel.dangerSql.badge.mongoOther')
     }
   }
   switch (kind) {
     case 'delete_without_where':
-      return 'DELETE WITHOUT WHERE'
+      return t('panel.dangerSql.badge.sqlDelete')
     case 'update_without_where':
-      return 'UPDATE WITHOUT WHERE'
+      return t('panel.dangerSql.badge.sqlUpdate')
     case 'drop':
-      return 'DROP OBJECT'
+      return t('panel.dangerSql.badge.sqlDrop')
     case 'truncate':
-      return 'TRUNCATE TABLE'
+      return t('panel.dangerSql.badge.sqlTruncate')
     default:
-      return 'DESTRUCTIVE SQL'
+      return t('panel.dangerSql.badge.sqlOther')
   }
 }
 
@@ -217,23 +218,17 @@ export function createPanelSqlController(ctx) {
     const envTag = String(conn?.colorTag || '').trim().toLowerCase()
     const isProd = envTag === 'prod' || envTag === 'production'
     const isStaging = envTag === 'staging'
-    const connName = conn?.name || 'Active Connection'
+    const connName = conn?.name || t('panel.dangerSql.activeConnFallback')
 
     // Fail-closed: never auto-confirm if required confirmation modal DOM is missing
     if (!modal || !cancelBtn || !execBtn || !checkEl || (isProd && !inputEl)) {
       pendingDangerSqlConfirm = null
-      showBanner?.(
-        'Cannot open destructive SQL confirmation modal — execution aborted for safety.',
-        'danger'
-      )
+      showBanner?.(t('panel.dangerSql.missingModalError'), 'danger')
       return
     }
     if (!ensureDangerSqlModalListeners()) {
       pendingDangerSqlConfirm = null
-      showBanner?.(
-        'Cannot open destructive SQL confirmation modal — execution aborted for safety.',
-        'danger'
-      )
+      showBanner?.(t('panel.dangerSql.missingModalError'), 'danger')
       return
     }
 
@@ -241,18 +236,20 @@ export function createPanelSqlController(ctx) {
 
     const badgeEl = $('dangerSqlBadge')
     if (badgeEl) {
-      badgeEl.textContent = `${findings.length} ${findings.length === 1 ? 'warning' : 'warnings'}`
+      badgeEl.textContent = tp('panel.dangerSql.warningBadge', findings.length, {
+        count: formatNumber(findings.length),
+      })
     }
 
     const envWarnEl = $('dangerSqlEnvWarn')
     if (envWarnEl) {
       if (isProd) {
         envWarnEl.className = 'banner danger'
-        envWarnEl.textContent = `[PRODUCTION CONNECTION]: "${connName}". Any destructive changes directly affect live production data!`
+        envWarnEl.textContent = t('panel.dangerSql.envProdWarn', { name: connName })
         envWarnEl.hidden = false
       } else if (isStaging) {
         envWarnEl.className = 'banner warn'
-        envWarnEl.textContent = `[STAGING CONNECTION]: "${connName}".`
+        envWarnEl.textContent = t('panel.dangerSql.envStagingWarn', { name: connName })
         envWarnEl.hidden = false
       } else {
         envWarnEl.hidden = true
@@ -272,7 +269,9 @@ export function createPanelSqlController(ctx) {
         b.textContent = getDangerFindingBadgeLabel(finding.kind, conn?.driver)
         const msg = document.createElement('span')
         msg.className = 'banner-text'
-        msg.textContent = finding.message
+        msg.textContent = finding.messageKey
+          ? t(finding.messageKey, finding.messageParams)
+          : finding.message || ''
         row.append(b, msg)
         findingsEl.appendChild(row)
       }
@@ -289,9 +288,10 @@ export function createPanelSqlController(ctx) {
     if (gateEl) gateEl.hidden = false
     if (checkTextEl) {
       checkTextEl.textContent = isProd
-        ? 'I understand this query modifies live production data'
-        : 'I understand this query may permanently modify or delete data'
+        ? t('panel.dangerSql.checkProd')
+        : t('panel.dangerSql.checkGeneric')
     }
+    renderDangerSqlConfirmPrompt()
     if (inputWrapEl) {
       inputWrapEl.hidden = !isProd
     } else if (inputEl) {
@@ -303,6 +303,33 @@ export function createPanelSqlController(ctx) {
 
     modal.hidden = false
     cancelBtn.focus?.()
+  }
+
+  function renderDangerSqlConfirmPrompt() {
+    const promptEl = $('dangerSqlConfirmPrompt')
+    if (!promptEl) return
+    const marker = '__DATANOA_CONFIRM__'
+    const tpl = t('panel.dangerSql.typeConfirmPrompt', { token: marker })
+    const parts = tpl.split(marker)
+    promptEl.textContent = ''
+    if (parts[0]) {
+      promptEl.appendChild(document.createTextNode(parts[0]))
+    }
+    const strong = document.createElement('strong')
+    strong.setAttribute('data-i18n-ignore', 'Required uppercase confirmation keyword CONFIRM')
+    strong.textContent = 'CONFIRM' // i18n-ignore: Required uppercase confirmation keyword
+    promptEl.appendChild(strong)
+    for (let i = 1; i < parts.length; i++) {
+      if (i > 1) {
+        const extraStrong = document.createElement('strong')
+        extraStrong.setAttribute('data-i18n-ignore', 'Required uppercase confirmation keyword CONFIRM')
+        extraStrong.textContent = 'CONFIRM' // i18n-ignore: Required uppercase confirmation keyword
+        promptEl.appendChild(extraStrong)
+      }
+      if (parts[i]) {
+        promptEl.appendChild(document.createTextNode(parts[i]))
+      }
+    }
   }
   let suppressCmSync = false
   let currentSchemaMap = {}
@@ -336,7 +363,7 @@ export function createPanelSqlController(ctx) {
     if (!snap || snap.preset !== 'vim' || !snap.badge) {
       pill.hidden = true
       pill.dataset.vimMode = 'normal'
-      pill.textContent = 'NORMAL'
+      pill.textContent = 'NORMAL' // i18n-ignore: Vim mode status indicator
       return
     }
     pill.hidden = false
@@ -416,7 +443,12 @@ export function createPanelSqlController(ctx) {
             const msg =
               err instanceof Error
                 ? err.message
-                : String(err || (errMode === 'complete' ? 'AI completion failed' : 'Inline AI edit failed'))
+                : String(
+                    err ||
+                      (errMode === 'complete'
+                        ? t('panel.sql.aiCompleteFailed')
+                        : t('panel.sql.aiEditFailed'))
+                  )
             const targetConnId = ctx?.connectionId ?? state.activeConnectionId
             const conn = targetConnId ? getConnById?.(targetConnId) || null : null
             const rawPolicy = conn?.aiPolicy
@@ -431,7 +463,9 @@ export function createPanelSqlController(ctx) {
             const isNever = /\bpolicy:\s*never\b|disabled for this connection/i.test(msg) || effectivePolicy === 'never'
             if (isBlocked && !isNever && targetConnId) {
               const retryLabel =
-                errMode === 'complete' ? 'Confirm & Retry AI Completion' : 'Confirm & Retry AI Edit'
+                errMode === 'complete'
+                  ? t('panel.sql.aiConfirmComplete')
+                  : t('panel.sql.aiConfirmEdit')
               const boundPrefix = typeof ctx?.prefix === 'string' ? ctx.prefix : ''
               const boundSuffix = typeof ctx?.suffix === 'string' ? ctx.suffix : ''
               showBanner(msg, 'warn', {
@@ -865,15 +899,15 @@ export function createPanelSqlController(ctx) {
     if (conn.readOnly && isProdConn) {
       kind = 'prod-ro'
       cls = 'banner warn'
-      msg = 'PROD + READ-ONLY — Mutating SQL, MQL, and Redis commands are blocked by worker policy.'
+      msg = t('panel.sql.prodRoPolicyBanner')
     } else if (isProdConn) {
       kind = 'prod'
       cls = 'banner warn'
-      msg = 'PROD environment — review statements carefully before executing.'
+      msg = t('panel.sql.prodPolicyBanner')
     } else if (conn.readOnly) {
       kind = 'ro'
       cls = 'banner warn'
-      msg = 'READ-ONLY connection — mutating commands and DDL are blocked.'
+      msg = t('panel.sql.roPolicyBanner')
     }
 
     const bannerKey = kind ? `${conn.id}:${kind}` : null
@@ -911,10 +945,14 @@ export function createPanelSqlController(ctx) {
       tabEl.setAttribute('aria-selected', String(tab.id === activeId))
       tabEl.tabIndex = 0
 
+      const displayTitle =
+        Number.isInteger(tab.defaultIndex) && tab.defaultIndex > 0
+          ? t('panel.sql.tabs.defaultTitle', { n: tab.defaultIndex })
+          : tab.title
       const titleSpan = document.createElement('span')
       titleSpan.className = 'sql-console-tab-title'
-      titleSpan.textContent = tab.title
-      titleSpan.title = `${tab.title} (Double-click or press F2 to rename)`
+      titleSpan.textContent = displayTitle
+      titleSpan.title = t('panel.sql.tabs.renameTitle', { title: displayTitle })
 
       const startRename = (e) => {
         e.stopPropagation()
@@ -922,7 +960,7 @@ export function createPanelSqlController(ctx) {
         const input = document.createElement('input')
         input.type = 'text'
         input.className = 'sql-console-tab-rename'
-        input.value = tab.title
+        input.value = displayTitle
         input.maxLength = 40
         titleSpan.replaceWith(input)
         let committed = false
@@ -966,8 +1004,9 @@ export function createPanelSqlController(ctx) {
         closeBtn.type = 'button'
         closeBtn.className = 'sql-console-tab-close'
         closeBtn.textContent = '×'
-        closeBtn.title = `Close ${tab.title}`
-        closeBtn.setAttribute('aria-label', `Close ${tab.title}`)
+        const closeTitle = t('panel.sql.tabs.closeTitle', { title: tab.title })
+        closeBtn.title = closeTitle
+        closeBtn.setAttribute('aria-label', closeTitle)
         closeBtn.addEventListener('click', (e) => {
           e.stopPropagation()
           closeConsoleTab(tab.id)
@@ -982,8 +1021,9 @@ export function createPanelSqlController(ctx) {
     addBtn.type = 'button'
     addBtn.className = 'sql-console-tab-add'
     addBtn.textContent = '+'
-    addBtn.title = 'New SQL Console Tab'
-    addBtn.setAttribute('aria-label', 'New SQL Console Tab')
+    const newTabTitle = t('panel.sql.tabs.newTitle')
+    addBtn.title = newTabTitle
+    addBtn.setAttribute('aria-label', newTabTitle)
     addBtn.addEventListener('click', () => addConsoleTab())
     bar.appendChild(addBtn)
   }
@@ -1162,20 +1202,14 @@ export function createPanelSqlController(ctx) {
           if (cmEditor?.replaceSqlRange) {
             const replaced = cmEditor.replaceSqlRange(target, sql, fixDialect)
             if (!replaced) {
-              showBanner(
-                'Could not safely match failed statement in multi-statement script — use Copy SQL to apply manually.',
-                'warn'
-              )
+              showBanner(t('panel.sql.aiReplaceMultiFail'), 'warn')
               return
             }
             consoleTabs.updateActiveSql(cmEditor.getValue(), cmEditor.getCursorOffset())
             savePanelViewState?.()
           } else {
             if (!expectedEdit) {
-              showBanner(
-                'Could not safely match failed statement in multi-statement script — use Copy SQL to apply manually.',
-                'warn'
-              )
+              showBanner(t('panel.sql.aiReplaceMultiFail'), 'warn')
               return
             }
             setSqlText(
@@ -1192,10 +1226,10 @@ export function createPanelSqlController(ctx) {
             )
           }
           clearAiFixPanel()
-          showBanner('Replaced query with AI fix (Ctrl+Z to undo)', 'success')
+          showBanner(t('panel.sql.aiReplacedSuccess'), 'success')
         },
         onCopySql: (sql) => {
-          void copyText(sql, 'Fixed SQL copied')
+          void copyText(sql, t('panel.sql.aiFixedCopied'))
         },
         onFixQuery: (fixOpts) => {
           void handleFixWithAiClick(fixOpts)
@@ -1227,7 +1261,7 @@ export function createPanelSqlController(ctx) {
     const failedSql = String(b.failedSql || rsState?.statementSql || tab.executedSql || '').trim()
     if (!failedSql) return
 
-    const errorMessage = String(b.errorMessage || b.text || 'Query failed')
+    const errorMessage = String(b.errorMessage || b.text || t('panel.results.queryFailed'))
     const fixTargetRange = b.fixTargetRange || null
     const originTabId = tab.id
     const originResultSetIndex = idx
@@ -1241,8 +1275,7 @@ export function createPanelSqlController(ctx) {
       aiFixState = {
         phase: 'error',
         result: null,
-        error:
-          'Explain & Fix AI is not configured or disabled. Enable Explain & Fix in AI Settings to fix SQL errors.',
+        error: t('panel.sql.aiNotConfigured'),
         failedSql,
         errorMessage,
         fixTargetRange,
@@ -1281,7 +1314,7 @@ export function createPanelSqlController(ctx) {
       aiFixState = {
         phase: 'error',
         result: null,
-        error: 'AI assistance is disabled for this connection (policy: never).',
+        error: t('panel.sql.aiPolicyNever'),
         failedSql,
         errorMessage,
         fixTargetRange,
@@ -1324,8 +1357,7 @@ export function createPanelSqlController(ctx) {
       aiFixState = {
         phase: 'error',
         result: null,
-        error:
-          'Query or error message appears to contain sensitive credentials/secrets and was not sent to AI.',
+        error: t('panel.sql.aiSensitiveBlocked'),
         failedSql,
         errorMessage,
         fixTargetRange,
@@ -1376,7 +1408,7 @@ export function createPanelSqlController(ctx) {
           schemaMap: isSameActiveConn ? currentSchemaMap : {},
           ...(options?.confirmed === true ? { confirmed: true } : {}),
           language: ai?.explainLanguage || 'auto',
-          uiLocale: typeof window !== 'undefined' ? window.orca?.locale : undefined,
+          uiLocale: getLocale(),
         },
         { signal: ac.signal, timeoutMs: 65000 }
       )
@@ -1838,20 +1870,14 @@ export function createPanelSqlController(ctx) {
           if (cmEditor?.replaceSqlRange) {
             const replaced = cmEditor.replaceSqlRange(target, sql, dialect)
             if (!replaced) {
-              showBanner(
-                'Could not safely match target query in multi-statement script — use Copy SQL to apply manually.',
-                'warn'
-              )
+              showBanner(t('panel.sql.aiOptimizeMatchFail'), 'warn')
               return
             }
             consoleTabs.updateActiveSql(cmEditor.getValue(), cmEditor.getCursorOffset())
             savePanelViewState?.()
           } else {
             if (!expectedEdit) {
-              showBanner(
-                'Could not safely match target query in multi-statement script — use Copy SQL to apply manually.',
-                'warn'
-              )
+              showBanner(t('panel.sql.aiOptimizeMatchFail'), 'warn')
               return
             }
             setSqlText(
@@ -1890,17 +1916,20 @@ export function createPanelSqlController(ctx) {
           }
           saveActiveConsoleTabState()
           cmEditor?.focus()
-          showBanner('Replaced target query with optimized SQL (Ctrl+Z to undo)', 'neutral')
+          showBanner(t('panel.sql.aiOptimizedReplaced'), 'neutral')
         },
         onOpenNewTab: (sql) => {
           addConsoleTab()
           setSqlText(sql)
           saveActiveConsoleTabState()
           cmEditor?.focus()
-          showBanner('Opened optimized SQL in a new tab', 'neutral')
+          showBanner(t('panel.sql.aiOptimizedNewTab'), 'neutral')
         },
         onCopyText: (text, label) => {
-          void copyText(text, `${label || 'Text'} copied`)
+          void copyText(
+            text,
+            t('panel.sql.aiTextCopied', { label: label || t('panel.sql.aiTextFallback') })
+          )
         },
         onToggleCollapsed: () => {
           const cur = consoleTabs.getResultTabState(idx, tab.id)
@@ -1935,8 +1964,7 @@ export function createPanelSqlController(ctx) {
         resultSetIndex,
         {
           ...rsState,
-          explainAnalysisError:
-            'Explain & Fix AI is not configured or disabled. Enable Explain & Fix in AI Settings to analyze query plans.',
+          explainAnalysisError: t('panel.sql.aiExplainNotConfigured'),
           explainAnalysisCollapsed: false,
           explainViewMode: 'ai',
         },
@@ -1956,8 +1984,7 @@ export function createPanelSqlController(ctx) {
         resultSetIndex,
         {
           ...rsState,
-          explainAnalysisError:
-            'Query appears to contain sensitive credentials/secrets and was not sent to AI.',
+          explainAnalysisError: t('panel.sql.aiExplainSensitiveBlocked'),
           explainAnalysisCollapsed: false,
           explainViewMode: 'ai',
         },
@@ -2002,7 +2029,7 @@ export function createPanelSqlController(ctx) {
             ? { confirmed: Boolean(analyzeOpts.confirmed) }
             : {}),
           language: ai?.explainLanguage || 'auto',
-          uiLocale: typeof window !== 'undefined' ? window.orca?.locale : undefined,
+          uiLocale: getLocale(),
         },
         { signal: ac.signal, timeoutMs: 65000 }
       )
@@ -2082,16 +2109,26 @@ export function createPanelSqlController(ctx) {
       btn.setAttribute('role', 'tab')
       btn.setAttribute('aria-selected', String(idx === activeIdx))
       btn.title = rsState?.statementSql || rs.sql || rs.sqlPreview || ''
+      const indexStr = formatNumber(idx + 1)
       if (rs.isError) {
-        btn.textContent = `Result ${idx + 1} · Error`
+        btn.textContent = t('panel.sql.resultTabError', { index: indexStr })
       } else if (rsState?.isExplain) {
         const n = rs.rowCount ?? rs.rows?.length ?? 0
-        btn.textContent = `Result ${idx + 1} · ${n} ${n === 1 ? 'step' : 'steps'}`
+        btn.textContent = tp('panel.sql.resultTabExplain', n, {
+          index: indexStr,
+          count: formatNumber(n),
+        })
       } else if (rs.isSelect) {
         const n = rs.rowCount ?? rs.rows?.length ?? 0
-        btn.textContent = `Result ${idx + 1} · ${n} ${n === 1 ? 'row' : 'rows'}`
+        btn.textContent = tp('panel.sql.resultTabRows', n, {
+          index: indexStr,
+          count: formatNumber(n),
+        })
       } else {
-        btn.textContent = `Result ${idx + 1} · ${rs.affectedRows ?? 0} affected`
+        btn.textContent = t('panel.sql.resultTabAffected', {
+          index: indexStr,
+          count: formatNumber(rs.affectedRows ?? 0),
+        })
       }
       btn.addEventListener('click', () => selectPanelResultSetIndex(idx))
       bar.appendChild(btn)
@@ -2350,14 +2387,20 @@ export function createPanelSqlController(ctx) {
     if (!text) return false
     setLastPanelCopiedText(text)
     const cnt = coords.length
-    void copyText(text, `Copied ${cnt} cell${cnt === 1 ? '' : 's'} as ${format.toUpperCase()}`)
+    void copyText(
+      text,
+      tp('panel.sql.copiedCells', cnt, {
+        count: formatNumber(cnt),
+        format: format.toUpperCase(),
+      })
+    )
     return true
   }
 
   function exportCurrentSqlResult(format, asDownload, ext, mime) {
     const res = state.lastSqlResult
     if (!res || !Array.isArray(res.columns) || res.columns.length === 0) {
-      showBanner('Execute a query returning rows before exporting.', 'warn')
+      showBanner(t('panel.sql.needRowsForExport'), 'warn')
       return
     }
     const conn = getActiveConn()
@@ -2370,7 +2413,7 @@ export function createPanelSqlController(ctx) {
       const rowIndices = sqlGridSel.getSelectedRowIndices()
       if (rowIndices.length > 0 && rowIndices.length < sortedRows.length) {
         exportRows = rowIndices.map((i) => sortedRows[i]).filter(Boolean)
-        selectionPrefix = 'Selected '
+        selectionPrefix = t('panel.sql.selectedPrefix')
       }
     }
     const content = formatExportData({
@@ -2379,17 +2422,32 @@ export function createPanelSqlController(ctx) {
       format,
       tableName: 'query_result',
       driver: conn?.driver || 'sqlite',
+      sanitizeSpreadsheetFormulas: Boolean(asDownload),
     })
     if (asDownload) {
-      downloadTextFile(`query_result.${ext}`, content, mime)
-      showBanner(
-        `Downloaded ${selectionPrefix}query_result.${ext} (${exportRows.length} rows)`,
-        'success'
+      void Promise.resolve(downloadTextFile(`query_result.${ext}`, content, mime)).then(
+        (status) => {
+          if (status === 'cancelled') return
+          showBanner(
+            status === 'failed'
+              ? t('panel.data.downloadFailed')
+              : t('panel.sql.downloadedResult', {
+                  prefix: selectionPrefix,
+                  ext,
+                  count: formatNumber(exportRows.length),
+                }),
+            status === 'failed' ? 'danger' : 'success'
+          )
+        }
       )
     } else {
       void copyText(
         content,
-        `Copied ${selectionPrefix}${exportRows.length} SQL result row(s) as ${format.toUpperCase()}`
+        t('panel.sql.copiedResultRows', {
+          prefix: selectionPrefix,
+          count: formatNumber(exportRows.length),
+          format: format.toUpperCase(),
+        })
       )
     }
   }
@@ -2421,7 +2479,7 @@ export function createPanelSqlController(ctx) {
       td.dataset.rowIdx = String(rowIdx)
       td.dataset.colIdx = String(colIdx)
       if (val === null || val === undefined) {
-        td.textContent = 'NULL'
+        td.textContent = 'NULL' // i18n-ignore: SQL NULL literal badge
         td.className = 'cell-null'
       } else if (typeof val === 'object') {
         const s = JSON.stringify(val)
@@ -2583,7 +2641,7 @@ export function createPanelSqlController(ctx) {
     thIdx.style.width = `${state.sqlRowNumWidth}px`
     thIdx.style.left = '0px'
     thIdx.dataset.cornerSelect = '1'
-    thIdx.title = 'Click to Select All (Ctrl+A)'
+    thIdx.title = t('panel.data.selectAllTitle')
     const idxInner = document.createElement('div')
     idxInner.className = 'th-inner'
     const idxLbl = document.createElement('span')
@@ -2693,7 +2751,7 @@ export function createPanelSqlController(ctx) {
       emptyTd.className = 'cell-null'
       emptyTd.style.textAlign = 'center'
       emptyTd.style.padding = '16px 12px'
-      emptyTd.textContent = 'Query returned no rows.'
+      emptyTd.textContent = t('panel.sql.resultEmpty')
       emptyTr.appendChild(emptyTd)
       tbody.appendChild(emptyTr)
       tbl.appendChild(tbody)
@@ -2876,7 +2934,7 @@ export function createPanelSqlController(ctx) {
     for (let i = 0; i < statements.length; i++) {
       if (runSeq !== sqlRunSeq || state.activeConnectionId !== runConnId) return null
       if (cancelledSqlRunSeq === runSeq) {
-        const cancelErr = new Error('EXPLAIN execution was cancelled')
+        const cancelErr = new Error(t('panel.sql.explainCancelledErr'))
         cancelErr.code = 'cancelled'
         throw cancelErr
       }
@@ -2889,7 +2947,14 @@ export function createPanelSqlController(ctx) {
             : undefined
       const workerQid = statements.length === 1 ? queryId : `${queryId}_${i}`
       state.activeWorkerQueryId = workerQid
-      onProgress(statements.length > 1 ? `Explaining ${i + 1}/${statements.length}` : 'Explaining')
+      onProgress(
+        statements.length > 1
+          ? t('panel.sql.explainingStep', {
+              current: formatNumber(i + 1),
+              total: formatNumber(statements.length),
+            })
+          : t('panel.sql.explaining')
+      )
       const stmtStart = performance.now()
       try {
         const singleRes = await rpc(
@@ -2904,7 +2969,7 @@ export function createPanelSqlController(ctx) {
         )
         if (runSeq !== sqlRunSeq || state.activeConnectionId !== runConnId) return null
         if (cancelledSqlRunSeq === runSeq) {
-          const cancelErr = new Error('EXPLAIN execution was cancelled')
+          const cancelErr = new Error(t('panel.sql.explainCancelledErr'))
           cancelErr.code = 'cancelled'
           throw cancelErr
         }
@@ -3019,7 +3084,7 @@ export function createPanelSqlController(ctx) {
     meta.hidden = false
     meta.className = 'badge badge-info'
     let explainProgressText = ''
-    const phaseWord = mode === 'explain' ? 'Explaining' : 'Running'
+    const phaseWord = mode === 'explain' ? t('panel.sql.explaining') : t('panel.sql.running')
     const setRunningBadge = (elapsed) => {
       if (
         runSeq !== sqlRunSeq ||
@@ -3036,9 +3101,10 @@ export function createPanelSqlController(ctx) {
       sp.style.marginRight = '5px'
       sp.setAttribute('aria-hidden', 'true')
       const lbl = document.createElement('span')
-      lbl.textContent = explainProgressText
-        ? `${explainProgressText} ${elapsed}...`
-        : `${phaseWord} ${elapsed}...`
+      lbl.textContent = t('panel.sql.phaseProgress', {
+        phase: explainProgressText || phaseWord,
+        elapsed,
+      })
       meta.append(sp, lbl)
     }
     if (sqlStopTimer) {
@@ -3087,7 +3153,7 @@ export function createPanelSqlController(ctx) {
         return
       }
       if (outcome.res?.executionError) {
-        const execErrMsg = outcome.res.executionError.message || 'Query execution failed'
+        const execErrMsg = outcome.res.executionError.message || t('panel.sql.queryExecFailed')
         renderQueryResult(buildErrorQueryResult(sql, execErrMsg), {
           mode: 'query',
           originTabId,
@@ -3173,10 +3239,7 @@ export function createPanelSqlController(ctx) {
               state.activeConnectionId !== snapshot.runConnId ||
               consoleTabs.getActiveTabId() !== snapshot.originTabId
             ) {
-              showBanner?.(
-                'Execution cancelled: active connection or tab changed before confirmation.',
-                'warn'
-              )
+              showBanner?.(t('panel.sql.cancelledActiveChange'), 'warn')
               return
             }
             void executeResolvedSql(snapshot)
@@ -3215,10 +3278,7 @@ export function createPanelSqlController(ctx) {
           state.activeConnectionId !== runConnId ||
           consoleTabs.getActiveTabId() !== originTabId
         ) {
-          showBanner?.(
-            'Execution cancelled: active connection or tab changed before confirmation.',
-            'warn'
-          )
+          showBanner?.(t('panel.sql.cancelledActiveChange'), 'warn')
           return
         }
         const boundStatements = splitPanelTargetStatements(bindRes.boundSql, runDriver)
@@ -3261,7 +3321,7 @@ export function createPanelSqlController(ctx) {
       state.historyLoading = true
       renderQueryHistory()
     }
-    setButtonLoading(refBtn, true, 'Loading...')
+    setButtonLoading(refBtn, true, t('common.loading'))
     try {
       const res = await rpc('query.history.list', { limit: 50 })
       if (reqSeq !== historySeq) return
@@ -3297,23 +3357,24 @@ export function createPanelSqlController(ctx) {
       }
       return
     }
+    const entries = Array.isArray(state.historyEntries) ? state.historyEntries : []
     const q = (state.historyFilter || '').trim().toLowerCase()
     const filtered = q
-      ? state.historyEntries.filter(
+      ? entries.filter(
           (e) =>
             String(e.sql || '').toLowerCase().includes(q) ||
             String(e.connectionName || '').toLowerCase().includes(q) ||
             String(e.driver || '').toLowerCase().includes(q)
         )
-      : state.historyEntries
+      : entries
 
     if (filtered.length === 0) {
       const empty = document.createElement('div')
       empty.className = 'col-leaf'
       empty.textContent =
-        state.historyEntries.length === 0
-          ? 'No executed queries recorded yet.'
-          : `No queries match "${state.historyFilter}".`
+        entries.length === 0
+          ? t('panel.sql.historyEmpty')
+          : t('panel.sql.historyNoMatch', { query: state.historyFilter })
       list.appendChild(empty)
       return
     }
@@ -3336,8 +3397,11 @@ export function createPanelSqlController(ctx) {
       const status = document.createElement('span')
       status.className = `badge ${entry.isError ? 'badge-danger' : 'badge-ok'}`
       status.textContent = entry.isError
-        ? 'ERR'
-        : `${entry.rowCount}r · ${Math.round(entry.durationMs)}ms`
+        ? t('panel.sql.historyErrBadge')
+        : t('panel.sql.historyMetricsBadge', {
+            rows: formatNumber(entry.rowCount),
+            ms: formatNumber(Math.round(entry.durationMs)),
+          })
       top.append(title, status)
 
       const sub = document.createElement('div')
@@ -3356,7 +3420,7 @@ export function createPanelSqlController(ctx) {
       const insBtn = document.createElement('button')
       insBtn.type = 'button'
       insBtn.className = 'mini-btn'
-      insBtn.textContent = 'Insert'
+      insBtn.textContent = t('panel.sql.historyInsertBtn')
       insBtn.addEventListener('click', (e) => {
         e.stopPropagation()
         setSqlText(entry.sql, { focus: true })
@@ -3364,10 +3428,10 @@ export function createPanelSqlController(ctx) {
       const cpyBtn = document.createElement('button')
       cpyBtn.type = 'button'
       cpyBtn.className = 'mini-btn'
-      cpyBtn.textContent = 'Copy'
+      cpyBtn.textContent = t('common.copy')
       cpyBtn.addEventListener('click', (e) => {
         e.stopPropagation()
-        void copyText(entry.sql, 'History SQL copied', cpyBtn)
+        void copyText(entry.sql, t('panel.sql.historyCopySuccess'), cpyBtn)
       })
       acts.append(insBtn, cpyBtn)
       foot.append(timeEl, acts)
@@ -3398,6 +3462,54 @@ export function createPanelSqlController(ctx) {
   if (fixAiBtnEl) {
     boundFixAiBtn = fixAiBtnEl
     fixAiBtnEl.addEventListener('click', handleFixWithAiClick)
+  }
+
+  function refreshLocale() {
+    cmEditor?.refreshLocale?.()
+    renderConsoleTabs()
+    renderSqlSafetyBanner()
+    syncPanelAiButton()
+    renderDangerSqlConfirmPrompt()
+    if (aiFixState && aiFixState.phase !== 'hidden') {
+      renderAiFixPanel()
+    }
+    const tabs = consoleTabs.getTabs()
+    for (const tab of tabs) {
+      if (!tab?.lastResult) continue
+      const existingStates = tab.resultStates || {}
+      const rawStmts = Object.keys(existingStates)
+        .sort((a, b) => Number(a) - Number(b))
+        .map((k) => existingStates[k]?.statementSql || '')
+      const rebuilt = buildInitialPanelResultStates(
+        tab.lastResult,
+        rawStmts,
+        tab.executedSql || '',
+        tab.lastResult.executionTimeMs || 0,
+        tab.lastResultMode || 'query'
+      )
+      for (const [idxKey, nextSt] of Object.entries(rebuilt)) {
+        const curSt = existingStates[idxKey]
+        if (curSt?.banner && nextSt?.banner) {
+          curSt.banner = {
+            ...nextSt.banner,
+            dismissed: Boolean(curSt.banner.dismissed),
+            failedSql: curSt.banner.failedSql,
+            errorMessage: curSt.banner.errorMessage,
+            fixTargetRange: curSt.banner.fixTargetRange,
+          }
+        }
+      }
+    }
+    const activeTab = consoleTabs.getActiveTab()
+    if (activeTab?.lastResult) {
+      renderResultSetsBar(activeTab)
+      applyBannerForResultTab(
+        activeTab.resultStates?.[activeTab.activeResultSetIndex || 0]
+      )
+    }
+    renderSqlSelectionStats()
+    renderExplainAiForActiveTab()
+    renderQueryHistory()
   }
 
   renderConsoleTabs()
@@ -3450,5 +3562,7 @@ export function createPanelSqlController(ctx) {
     cancelSqlEditorDrag: () => activeSqlDragCancel?.(),
     onAiStatusChanged,
     notifyAiAvailabilityChanged: onAiStatusChanged,
+    renderDangerSqlConfirmPrompt,
+    refreshLocale,
   }
 }

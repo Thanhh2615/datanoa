@@ -2,6 +2,7 @@
 // Side Panel Connection Form, Engine Selector, URI Parser & Workspace Auto-Discovery
 
 import { isReservedFolderName, normalizeConnectionFolderKey } from '../shared-connection-order.js'
+import { getDriverCapabilityNotice } from '../shared-driver-capabilities.js'
 import { findCredentialAuthorityAtIndex, isCloudDatabaseHost } from '../shared-sql-safety.js'
 import {
   ENGINES,
@@ -20,6 +21,7 @@ import {
   openPanelFilePickerModal,
   writeTextToClipboard,
 } from './panel-utils.js'
+import { formatNumber, t, tp } from '../shared-i18n.js'
 
 function deriveSmartSqliteConnName(filePath) {
   const parts = String(filePath || '')
@@ -182,6 +184,16 @@ function isPanelOptionsDriver(driver) {
   )
 }
 
+function isPanelUrlFieldDriver(driver) {
+  return (
+    driver === 'clickhouse' ||
+    driver === 'mongodb' ||
+    driver === 'elasticsearch' ||
+    driver === 'neo4j' ||
+    driver === 'custom'
+  )
+}
+
 export function createPanelConnectionFormController(ctx) {
   const {
     state,
@@ -280,18 +292,18 @@ export function createPanelConnectionFormController(ctx) {
     if (state.formColorTag && state.formColorTag !== 'none') {
       const lbl =
         state.formColorTag === 'prod'
-          ? 'Prod'
+          ? t('panel.form.envProd')
           : state.formColorTag === 'staging'
-            ? 'Staging'
-            : 'Dev'
+            ? t('panel.form.envStaging')
+            : t('panel.form.envDev')
       parts.push(lbl)
     }
-    if ($('formReadOnly')?.checked) parts.push('Read-Only')
+    if ($('formReadOnly')?.checked) parts.push(t('panel.form.summaryReadOnly'))
     const folder = ($('formFolder')?.value || '').trim()
     if (folder) parts.push(folder.length > 18 ? `${folder.slice(0, 17)}…` : folder)
-    if (($('formWorkspaceScope')?.value || '').trim()) parts.push('Pinned')
+    if (($('formWorkspaceScope')?.value || '').trim()) parts.push(t('panel.form.summaryPinned'))
     const policy = ($('formAiPolicy')?.value || '').trim()
-    if (policy) parts.push(`AI: ${policy}`)
+    if (policy) parts.push(t('panel.form.summaryAi', { policy }))
     summaryEl.textContent = parts.join(' · ')
     summaryEl.hidden = parts.length === 0
   }
@@ -328,7 +340,7 @@ export function createPanelConnectionFormController(ctx) {
     clearFormImportSpotlight(false)
     const pill = $('connDetailsSourcePill')
     if (pill && sourceLabel) {
-      pill.textContent = `Filled from ${sourceLabel}`
+      pill.textContent = t('panel.form.filledFrom', { source: sourceLabel })
       pill.hidden = false
     }
 
@@ -438,15 +450,15 @@ export function createPanelConnectionFormController(ctx) {
     }
     row.hidden = false
     if (state.sshExplicitlyDisabled === true) {
-      txt.textContent = 'SSH disabled (save to remove tunnel & hop secrets)'
-      btn.textContent = 'Undo Disable'
+      txt.textContent = t('panel.form.sshDisabled')
+      btn.textContent = t('panel.form.undoDisableSsh')
     } else {
       const hopCount = Array.isArray(target?.sshJumpHosts) ? target.sshJumpHosts.length : 0
       txt.textContent =
         hopCount > 0
-          ? `SSH Tunnel configured (${hopCount} jump hop${hopCount === 1 ? '' : 's'})`
-          : 'SSH Tunnel configured'
-      btn.textContent = 'Disable SSH'
+          ? tp('panel.form.sshConfiguredHops', hopCount, { count: formatNumber(hopCount) })
+          : t('panel.form.sshConfigured')
+      btn.textContent = t('panel.form.disableSsh')
     }
   }
   const BYOD_IDS = new Set([
@@ -499,6 +511,22 @@ export function createPanelConnectionFormController(ctx) {
     return `mkdir -p ${posixQuoted} && cd ${posixQuoted} && npm init -y && npm pkg set type=module main=index.mjs${installStep}`
   }
 
+  function syncPanelEngineCapNote() {
+    const noteEl = $('panelEngineCapNote')
+    if (!noteEl) return
+    const notice = getDriverCapabilityNotice(state.formDriver)
+    if (!notice) {
+      noteEl.hidden = true
+      return
+    }
+    noteEl.dataset.tone = notice.tone
+    const titleEl = $('panelEngineCapTitle')
+    const detailEl = $('panelEngineCapDetail')
+    if (titleEl) titleEl.textContent = t(notice.titleKey)
+    if (detailEl) detailEl.textContent = t(notice.detailKey, notice.detailParams)
+    noteEl.hidden = false
+  }
+
   function syncPanelByodBox() {
     const box = $('panelByodSetupBox')
     if (!box) return
@@ -511,22 +539,24 @@ export function createPanelConnectionFormController(ctx) {
     const meta = ENGINE_BY_ID[driver]
     const item = byodRegistryMap.get(driver)
     const isVerified = item?.status === 'local-verified'
-    $('panelByodTitle').textContent = `${meta?.label || driver} — Local Driver Setup (BYOD)`
+    $('panelByodTitle').textContent = t('panel.form.byodTitleDriver', {
+      driver: meta?.label || driver,
+    })
     const badge = $('panelByodStatusBadge')
     badge.className = `badge ${isVerified ? 'badge-ok' : 'badge-neutral'}`
     badge.textContent = isVerified
-      ? `Verified (${(item?.sha256 || '').slice(0, 8)}…)`
-      : 'Not Configured'
+      ? t('panel.form.byodVerifiedBadge', { hash: (item?.sha256 || '').slice(0, 8) })
+      : t('panel.form.byodNotConfigured')
     const hasNpmPkg = Boolean(BYOD_NPM_PKGS[driver])
     $('panelByodGuide').textContent = isVerified
-      ? `Verified from "${item?.resolvedEntry || item?.localPath}". Ready to connect.`
+      ? t('panel.form.byodGuideVerified', { path: item?.resolvedEntry || item?.localPath || '' })
       : hasNpmPkg
-        ? `Choose a folder for the ${meta?.label || driver} driver, click "Create Folder & Copy Cmd", run it in Terminal, then click "Trust & Verify".`
-        : `Choose a folder for your custom driver, click "Create Folder & Starter", then click "Inspect SHA-256" and "Trust & Verify".`
+        ? t('panel.form.byodGuideNpm', { driver: meta?.label || driver })
+        : t('panel.form.byodGuideCustom')
     if ($('panelByodAutoSetupBtn')) {
-      $('panelByodAutoSetupBtn').textContent = hasNpmPkg
-        ? 'Create Folder & Copy Cmd'
-        : 'Create Folder & Starter'
+      $('panelByodAutoSetupBtn').textContent = t(
+        hasNpmPkg ? 'panel.form.byodAutoSetupCmd' : 'panel.form.byodAutoSetupStarter'
+      )
     }
     const folderInp = $('panelByodFolderInput')
     const resolvedDefault = item?.localPath || byodDefaultDirs[driver] || ''
@@ -551,6 +581,85 @@ export function createPanelConnectionFormController(ctx) {
     $('panelByodTrustBtn').disabled = !byodPendingSha.get(driver)
   }
 
+  let lastWorkspacesRes = null
+
+  function renderWorkspaceScopeOptions(wsRes) {
+    lastWorkspacesRes = wsRes ?? lastWorkspacesRes
+    const wsSel = $('formWorkspaceScope')
+    if (!wsSel) return
+    const desiredScope =
+      typeof state.pendingWorkspaceScope === 'string'
+        ? state.pendingWorkspaceScope
+        : wsSel.value
+    wsSel.textContent = ''
+    const gOpt = document.createElement('option')
+    gOpt.value = ''
+    gOpt.textContent = t('panel.form.workspaceGlobal')
+    gOpt.dataset.fullTitle = t('panel.form.workspaceGlobal')
+    wsSel.appendChild(gOpt)
+
+    const rawWs = Array.isArray(lastWorkspacesRes?.workspaces) ? lastWorkspacesRes.workspaces : []
+    const seen = new Set()
+    const byProject = new Map()
+    for (const w of rawWs) {
+      if (!w?.id || seen.has(w.id)) continue
+      seen.add(w.id)
+      if (w.isCurrent) {
+        const cOpt = document.createElement('option')
+        cOpt.value = w.id
+        const shortCur = `${w.name}${w.branch ? ` (${w.branch})` : ''}`
+        cOpt.textContent = t('panel.form.workspaceCurrent', { name: shortCur })
+        cOpt.dataset.subtitle = w.path || ''
+        cOpt.dataset.fullTitle = t('panel.form.workspaceCurrent', { name: w.label })
+        cOpt.dataset.isCurrent = '1'
+        wsSel.appendChild(cOpt)
+        continue
+      }
+      const proj = (w.projectFolder || w.name || t('panel.form.workspacesFallback')).trim()
+      if (!byProject.has(proj)) byProject.set(proj, [])
+      byProject.get(proj).push(w)
+    }
+
+    const sortedProjects = Array.from(byProject.keys()).sort((a, b) => a.localeCompare(b))
+    for (const proj of sortedProjects) {
+      const grp = document.createElement('optgroup')
+      grp.label = proj
+      for (const w of byProject.get(proj)) {
+        const opt = document.createElement('option')
+        opt.value = w.id
+        opt.textContent = `${w.name}${w.branch ? ` (${w.branch})` : ''}`
+        opt.dataset.subtitle = w.path || ''
+        opt.dataset.fullTitle = `[${proj}] ${w.label}`
+        opt.dataset.isCurrent = w.isCurrent ? '1' : '0'
+        grp.appendChild(opt)
+      }
+      wsSel.appendChild(grp)
+    }
+
+    if (desiredScope) {
+      if (!seen.has(desiredScope)) {
+        const savedOpt = document.createElement('option')
+        savedOpt.value = desiredScope
+        savedOpt.textContent = t('panel.form.workspaceSaved', { scope: desiredScope })
+        savedOpt.dataset.fullTitle = t('panel.form.workspaceSaved', { scope: desiredScope })
+        wsSel.appendChild(savedOpt)
+      }
+      wsSel.value = desiredScope
+    } else {
+      wsSel.value = ''
+    }
+    state.pendingWorkspaceScope = null
+    syncSelectTooltip(wsSel)
+    syncOrgSafetySummary()
+    enhanceCollapsibleSelectDropdown(wsSel, {
+      tooltipPrefix: t('panel.form.workspaceTooltipPrefix'),
+      searchPlaceholder: t('panel.form.workspaceSearchPlaceholder'),
+      searchAriaLabel: t('panel.form.workspaceSearchAria'),
+      defaultCollapseNonActiveFolders: true,
+      leadingIconType: 'workspace',
+    })
+  }
+
   async function refreshPanelByodAndWorkspaces() {
     const reqSeq = ++refreshByodSeq
     try {
@@ -572,81 +681,7 @@ export function createPanelConnectionFormController(ctx) {
       const list = Array.isArray(drvRes) ? drvRes : Array.isArray(drvRes?.drivers) ? drvRes.drivers : []
       byodRegistryMap = new Map(list.filter((i) => i?.id).map((i) => [i.id, i]))
       syncPanelByodBox()
-
-      const wsSel = $('formWorkspaceScope')
-      if (wsSel) {
-        const desiredScope =
-          typeof state.pendingWorkspaceScope === 'string'
-            ? state.pendingWorkspaceScope
-            : wsSel.value
-        wsSel.textContent = ''
-        const gOpt = document.createElement('option')
-        gOpt.value = ''
-        gOpt.textContent = 'Global — Available in All Workspaces (No Pin)'
-        gOpt.dataset.fullTitle = 'Global — Available in All Workspaces (No Pin)'
-        wsSel.appendChild(gOpt)
-
-        const rawWs = Array.isArray(wsRes?.workspaces) ? wsRes.workspaces : []
-        const seen = new Set()
-        const byProject = new Map()
-        for (const w of rawWs) {
-          if (!w?.id || seen.has(w.id)) continue
-          seen.add(w.id)
-          if (w.isCurrent) {
-            const cOpt = document.createElement('option')
-            cOpt.value = w.id
-            const shortCur = `${w.name}${w.branch ? ` (${w.branch})` : ''}`
-            cOpt.textContent = `Current Workspace: ${shortCur}`
-            cOpt.dataset.subtitle = w.path || ''
-            cOpt.dataset.fullTitle = `Current Workspace: ${w.label}`
-            cOpt.dataset.isCurrent = '1'
-            wsSel.appendChild(cOpt)
-            continue
-          }
-          const proj = (w.projectFolder || w.name || 'Workspaces').trim()
-          if (!byProject.has(proj)) byProject.set(proj, [])
-          byProject.get(proj).push(w)
-        }
-
-        const sortedProjects = Array.from(byProject.keys()).sort((a, b) => a.localeCompare(b))
-        for (const proj of sortedProjects) {
-          const grp = document.createElement('optgroup')
-          grp.label = proj
-          for (const w of byProject.get(proj)) {
-            const opt = document.createElement('option')
-            opt.value = w.id
-            opt.textContent = `${w.name}${w.branch ? ` (${w.branch})` : ''}`
-            opt.dataset.subtitle = w.path || ''
-            opt.dataset.fullTitle = `[${proj}] ${w.label}`
-            opt.dataset.isCurrent = w.isCurrent ? '1' : '0'
-            grp.appendChild(opt)
-          }
-          wsSel.appendChild(grp)
-        }
-
-        if (desiredScope) {
-          if (!seen.has(desiredScope)) {
-            const savedOpt = document.createElement('option')
-            savedOpt.value = desiredScope
-            savedOpt.textContent = `Saved Scope: ${desiredScope}`
-            savedOpt.dataset.fullTitle = `Saved Scope: ${desiredScope}`
-            wsSel.appendChild(savedOpt)
-          }
-          wsSel.value = desiredScope
-        } else {
-          wsSel.value = ''
-        }
-        state.pendingWorkspaceScope = null
-        syncSelectTooltip(wsSel)
-        syncOrgSafetySummary()
-        enhanceCollapsibleSelectDropdown(wsSel, {
-          tooltipPrefix: 'Workspace Scope (Pin Connection)',
-          searchPlaceholder: 'Search workspaces by name, branch, or project folder...',
-          searchAriaLabel: 'Search workspaces',
-          defaultCollapseNonActiveFolders: true,
-          leadingIconType: 'workspace',
-        })
-      }
+      renderWorkspaceScopeOptions(wsRes)
     } catch {}
   }
 
@@ -667,7 +702,7 @@ export function createPanelConnectionFormController(ctx) {
       const btn = document.createElement('button')
       btn.type = 'button'
       btn.className = 'btn btn-sm'
-      btn.title = `Assign to existing folder "${fName}"`
+      btn.title = t('panel.form.assignFolderTitle', { folder: fName })
       const ico = document.createElement('span')
       ico.style.display = 'inline-flex'
       ico.style.color = 'var(--info)'
@@ -700,10 +735,10 @@ export function createPanelConnectionFormController(ctx) {
     if (isProd) {
       hintEl.textContent =
         policy === 'allow'
-          ? 'Production tag active — AI access is explicitly allowed for this connection.'
+          ? t('panel.form.aiHintAllow')
           : policy === 'never'
-            ? 'Production tag active — AI access is blocked for this connection.'
-            : 'Production connections default to ask/fail-closed protection for remote AI unless explicitly overridden.'
+            ? t('panel.form.aiHintNever')
+            : t('panel.form.aiHintDefault')
     }
   }
 
@@ -712,10 +747,10 @@ export function createPanelConnectionFormController(ctx) {
     state.formHadAuthToken = false
     state.sourceSecretConnId = null
     if ($('formPassword') && !$('formPassword').value) {
-      $('formPassword').placeholder = 'Optional'
+      $('formPassword').placeholder = t('common.optional')
     }
     if ($('formAuthToken') && !$('formAuthToken').value) {
-      $('formAuthToken').placeholder = 'Optional Bearer token'
+      $('formAuthToken').placeholder = t('panel.form.authTokenPlaceholder')
     }
   }
 
@@ -755,7 +790,9 @@ export function createPanelConnectionFormController(ctx) {
     const isRedis = valid === 'redis'
     const isClickhouse = valid === 'clickhouse'
     const isMongo = valid === 'mongodb'
-    const hasUrlRow = isClickhouse || isMongo
+    const isElastic = valid === 'elasticsearch'
+    const isNeo4j = valid === 'neo4j'
+    const hasUrlRow = isPanelUrlFieldDriver(valid)
     const hasOptionsRow = isPanelOptionsDriver(valid)
 
     $('sqliteFields').hidden = !isFileDb
@@ -765,33 +802,42 @@ export function createPanelConnectionFormController(ctx) {
     const urlLabel = $('clickhouseUrlRow')?.querySelector?.('.field-label')
     if (urlLabel) {
       urlLabel.textContent = isMongo
-        ? 'Connection URL (Optional / +srv)'
-        : 'HTTP(S) Endpoint URL (Optional)'
+        ? t('panel.form.mongoUrlLabel')
+        : t('panel.form.endpointUrlLabel')
     }
     if ($('formClickhouseUrl')) {
       $('formClickhouseUrl').placeholder = isMongo
-        ? 'mongodb://localhost:27017 or mongodb+srv://...'
-        : 'http://localhost:8123'
+        ? t('panel.form.mongoUrlPlaceholder')
+        : isElastic
+          ? 'https://my-cluster.es.elastic.cloud:443' // i18n-ignore: Example URL syntax
+          : isNeo4j
+            ? 'neo4j+s://host:7687' // i18n-ignore: Example URL syntax
+            : isClickhouse
+              ? 'http://localhost:8123' // i18n-ignore: Example URL syntax
+              : 'https://host:443' // i18n-ignore: Example URL syntax
     }
     if ($('pgOptionsRow')) $('pgOptionsRow').hidden = !hasOptionsRow
     if ($('formOptions')) {
       $('formOptions').placeholder =
         valid === 'snowflake'
-          ? 'e.g. account=...,warehouse=...,role=...'
+          ? t('panel.form.optionsSnowflakePlaceholder')
           : valid === 'bigquery'
-            ? 'e.g. projectId=...,location=US'
+            ? t('panel.form.optionsBigqueryPlaceholder')
             : valid === 'cassandra'
-              ? 'e.g. localDataCenter=datacenter1,keyspace=...'
-              : 'e.g. --cluster=... or endpoint=...'
+              ? t('panel.form.optionsCassandraPlaceholder')
+              : t('panel.form.optionsPlaceholder')
     }
     if ($('formFilePath')) {
       $('formFilePath').placeholder = isDuckdb
-        ? 'D:\\project\\analytics.duckdb or :memory:'
-        : 'D:\\project\\data.db or folder path'
+        ? t('panel.form.duckdbPathPlaceholderJs')
+        : t('panel.form.filePathPlaceholder')
     }
     $('sqlDbRow').hidden = isRedis
     $('redisDbRow').hidden = !isRedis
 
+    if (!hasUrlRow || (applyDefaults && prevDriver !== valid)) {
+      if ($('formClickhouseUrl')) $('formClickhouseUrl').value = ''
+    }
     if (!hasOptionsRow || (applyDefaults && prevDriver !== valid)) {
       state.formOptions = ''
       if ($('formOptions')) $('formOptions').value = ''
@@ -813,6 +859,7 @@ export function createPanelConnectionFormController(ctx) {
     }
     syncSslVerifyUi()
     renderDiscoveredItems()
+    syncPanelEngineCapNote()
     syncPanelByodBox()
     clearFormNotice()
     savePanelViewState?.()
@@ -838,16 +885,21 @@ export function createPanelConnectionFormController(ctx) {
       tilesGrid.setAttribute('aria-label', labelText)
 
       for (const eng of engines) {
+        const displayEngineLabel =
+          eng.id === 'custom' ? t('panel.form.customByod') : eng.label
         const btn = document.createElement('button')
         btn.type = 'button'
         btn.className = `engine-tile${eng.id === state.formDriver ? ' active' : ''}`
         btn.dataset.driver = eng.id
-        btn.title = groupKey === 'byod' ? `${eng.label} (Local BYOD Driver)` : eng.label
+        btn.title =
+          groupKey === 'byod'
+            ? t('panel.form.byodTileTitle', { label: displayEngineLabel })
+            : displayEngineLabel
         const ico = document.createElement('span')
         setDbLogoElement(ico, eng.id, 15)
         const lbl = document.createElement('span')
         lbl.className = 'engine-tile-label'
-        lbl.textContent = eng.label
+        lbl.textContent = displayEngineLabel
         btn.append(ico, lbl)
         btn.addEventListener('click', () => setFormDriver(eng.id, true))
         tilesGrid.appendChild(btn)
@@ -891,8 +943,9 @@ export function createPanelConnectionFormController(ctx) {
       grid.appendChild(groupEl)
     }
 
-    appendEngineGroup('builtin', 'Built-in Database Engines', builtinEngines, false)
-    appendEngineGroup('byod', 'Local Custom Drivers (BYOD)', byodEngines, true)
+    appendEngineGroup('builtin', t('panel.form.builtinEngines'), builtinEngines, false)
+    appendEngineGroup('byod', t('panel.form.byodEngines'), byodEngines, true)
+    syncPanelEngineCapNote()
 
     const orgToggle = $('connOrgSafetyToggle')
     if (orgToggle) {
@@ -920,7 +973,7 @@ export function createPanelConnectionFormController(ctx) {
       if (state.formBusy || !state.formOpen) return
       const isDuck = state.formDriver === 'duckdb'
       void openPanelFilePickerModal({
-        title: isDuck ? 'Select DuckDB database file' : 'Select SQLite database file',
+        title: isDuck ? t('panel.form.selectDuckdbTitle') : t('panel.form.selectSqliteTitle'),
         mode: 'file',
         initialDir: $('formFilePath')?.value.trim() || undefined,
         extensions: isDuck ? ['.duckdb', '.ddb', '.db'] : ['.db', '.sqlite', '.sqlite3', '.db3'],
@@ -936,7 +989,7 @@ export function createPanelConnectionFormController(ctx) {
             const curName = $('formName').value.trim()
             if (
               !curName ||
-              curName === 'Local SQLite' ||
+              curName === 'Local SQLite' || // i18n-ignore: Default profile auto-name guard
               (state.lastAutoFilledSqliteName && curName === state.lastAutoFilledSqliteName)
             ) {
               $('formName').value = smartName
@@ -944,7 +997,7 @@ export function createPanelConnectionFormController(ctx) {
             }
             clearFormNotice()
             focusConnectionFormAfterImport({
-              sourceLabel: 'local file',
+              sourceLabel: t('panel.form.sourceLocalFile'),
               collapseDiscovery: true,
             })
             savePanelViewState?.()
@@ -963,7 +1016,7 @@ export function createPanelConnectionFormController(ctx) {
       $('quickScanFolderBtn').addEventListener('click', () => {
         if (state.formBusy || !state.formOpen) return
         void openPanelFilePickerModal({
-          title: 'Select folder to scan',
+          title: t('panel.form.selectScanFolderTitle'),
           mode: 'folder',
           initialDir: $('formFilePath')?.value.trim() || undefined,
         })
@@ -1010,7 +1063,7 @@ export function createPanelConnectionFormController(ctx) {
         if (state.formBusy || byodActionBusy || !state.formOpen) return
         const targetDriver = state.formDriver
         void openPanelFilePickerModal({
-          title: `Select folder for ${targetDriver} driver`,
+          title: t('panel.form.byodSelectFolderDriverTitle', { driver: targetDriver }),
           mode: 'folder',
           initialDir: $('panelByodFolderInput').value.trim() || undefined,
         })
@@ -1034,7 +1087,7 @@ export function createPanelConnectionFormController(ctx) {
       $('panelByodCopyCmdBtn').addEventListener('click', (e) => {
         const val = $('panelByodCmdInput').value
         if (typeof copyText === 'function') {
-          void copyText(val, 'Setup command copied', e.currentTarget)
+          void copyText(val, t('panel.form.byodCmdCopiedShort'), e.currentTarget)
         } else {
           navigator.clipboard?.writeText(val).catch(() => {})
         }
@@ -1053,11 +1106,11 @@ export function createPanelConnectionFormController(ctx) {
           }
         }
         if (!tpl) {
-          showFormNotice(`Starter template unavailable for "${drv}".`, 'danger')
+          showFormNotice(t('panel.form.byodStarterUnavailable', { driver: drv }), 'danger')
           return
         }
         if (typeof copyText === 'function') {
-          void copyText(tpl, `Starter index.mjs copied for ${drv}`, btn)
+          void copyText(tpl, t('panel.form.byodStarterCopiedFor', { driver: drv }), btn)
         } else {
           navigator.clipboard?.writeText(tpl).catch(() => {})
         }
@@ -1070,7 +1123,7 @@ export function createPanelConnectionFormController(ctx) {
         const driverId = state.formDriver
         const targetDir = $('panelByodFolderInput').value.trim()
         const btn = $('panelByodAutoSetupBtn')
-        setButtonLoading(btn, true, 'Creating folder...')
+        setButtonLoading(btn, true, t('panel.form.byodCreatingFolder'))
         try {
           const res = await rpc('drivers.setupLocal', {
             driverId,
@@ -1088,7 +1141,7 @@ export function createPanelConnectionFormController(ctx) {
               byodPendingSha.delete(driverId)
               await refreshPanelByodAndWorkspaces()
               if (state.formDriver === driverId) {
-                showFormNotice(`${driverId} driver verified.`, 'success')
+                showFormNotice(t('panel.form.byodDriverVerified', { driver: driverId }), 'success')
               }
             } else {
               byodPendingSha.set(driverId, { localPath: res.dirPath || targetDir, sha256: res.inspect.sha256 })
@@ -1096,8 +1149,8 @@ export function createPanelConnectionFormController(ctx) {
               if (state.formDriver === driverId) {
                 showFormNotice(
                   res.installPackage
-                    ? `Folder created and install command copied. Run it in Terminal, then click Trust & Verify.`
-                    : `Folder created (SHA-256: ${res.inspect.sha256.slice(0, 16)}…). Review and click Trust & Verify.`,
+                    ? t('panel.form.byodCreatedCmdCopy')
+                    : t('panel.form.byodCreatedSha', { hash: res.inspect.sha256.slice(0, 16) }),
                   'warn'
                 )
               }
@@ -1120,7 +1173,7 @@ export function createPanelConnectionFormController(ctx) {
         const driverId = state.formDriver
         const targetDir = $('panelByodFolderInput').value.trim()
         const btn = $('panelByodInspectBtn')
-        setButtonLoading(btn, true, 'Inspecting...')
+        setButtonLoading(btn, true, t('panel.form.byodInspecting'))
         try {
           let res
           try {
@@ -1142,9 +1195,12 @@ export function createPanelConnectionFormController(ctx) {
           if (res?.ok && res.sha256) {
             byodPendingSha.set(driverId, { localPath: targetDir, sha256: res.sha256 })
             syncPanelByodBox()
-            showFormNotice(`SHA-256: ${res.sha256.slice(0, 16)}… — Click Trust & Verify.`, 'success')
+            showFormNotice(
+              t('panel.form.byodInspectShaPrompt', { hash: res.sha256.slice(0, 16) }),
+              'success'
+            )
           } else {
-            showFormNotice(res?.message || 'Failed to inspect driver.', 'danger')
+            showFormNotice(res?.message || t('panel.form.byodInspectFailed'), 'danger')
           }
         } catch (err) {
           if (state.formDriver === driverId) {
@@ -1164,7 +1220,7 @@ export function createPanelConnectionFormController(ctx) {
         if (!pending) return
         byodActionBusy = true
         const btn = $('panelByodTrustBtn')
-        setButtonLoading(btn, true, 'Verifying...')
+        setButtonLoading(btn, true, t('panel.form.byodVerifying'))
         try {
           await rpc('drivers.configureLocal', {
             driverId,
@@ -1174,7 +1230,7 @@ export function createPanelConnectionFormController(ctx) {
           byodPendingSha.delete(driverId)
           await refreshPanelByodAndWorkspaces()
           if (state.formDriver === driverId) {
-            showFormNotice(`${driverId} driver verified and ready`, 'success')
+            showFormNotice(t('panel.form.byodDriverVerifiedReady', { driver: driverId }), 'success')
           }
         } catch (err) {
           if (state.formDriver === driverId) {
@@ -1284,7 +1340,7 @@ export function createPanelConnectionFormController(ctx) {
       $('browseSslCaBtn').addEventListener('click', () => {
         if (state.formBusy || !state.formOpen) return
         void openPanelFilePickerModal({
-          title: 'Select CA Certificate',
+          title: t('panel.conn.selectCaTitle'),
           mode: 'file',
           initialDir: $('formSslCaPath')?.value.trim() || undefined,
           extensions: ['.pem', '.crt', '.cer', '.ca-bundle'],
@@ -1350,14 +1406,14 @@ export function createPanelConnectionFormController(ctx) {
     state.lastAutoFilledSqliteName = ''
     state.discoveredSearch = ''
     if ($('discoveredSearchInput')) $('discoveredSearchInput').value = ''
-    $('connFormTitle').textContent = 'New Database Connection'
-    $('saveFormBtn').textContent = 'Save & Connect'
+    $('connFormTitle').textContent = t('panel.form.titleNew')
+    $('saveFormBtn').textContent = t('panel.form.saveConnect')
     $('uriInput').value = ''
     $('formName').value = ''
     $('formFilePath').value = ''
     $('formLibsqlUrl').value = ''
     $('formAuthToken').value = ''
-    $('formAuthToken').placeholder = 'Optional Bearer token'
+    $('formAuthToken').placeholder = t('panel.form.authTokenPlaceholder')
     $('formLibsqlDb').value = ''
     $('formHost').value = 'localhost'
     $('formDatabase').value = ''
@@ -1365,7 +1421,7 @@ export function createPanelConnectionFormController(ctx) {
     if ($('formOptions')) $('formOptions').value = ''
     $('formRedisDb').value = '0'
     $('formPassword').value = ''
-    $('formPassword').placeholder = 'Optional'
+    $('formPassword').placeholder = t('common.optional')
     $('formSsl').checked = false
     if ($('formTlsServername')) $('formTlsServername').value = ''
     if ($('formSslCaPath')) $('formSslCaPath').value = ''
@@ -1390,6 +1446,7 @@ export function createPanelConnectionFormController(ctx) {
     setByodGroupExpanded(false)
     setOrgSafetyExpanded(false)
     syncOrgSafetySummary()
+    syncPanelEngineCapNote()
     clearFormImportSpotlight(true)
     clearFormNotice()
   }
@@ -1398,7 +1455,7 @@ export function createPanelConnectionFormController(ctx) {
     const keepDriver = state.formDriver || 'sqlite'
     resetConnectionForm()
     setFormDriver(keepDriver, true)
-    showFormNotice('Form cleared.', 'neutral')
+    showFormNotice(t('panel.form.cleared'), 'neutral')
     $('formName')?.focus()
     savePanelViewState?.()
   }
@@ -1406,7 +1463,9 @@ export function createPanelConnectionFormController(ctx) {
   function populateFormFromProfile(profile, mode = 'edit', opts = {}) {
     if (!profile?.driver || !ENGINE_BY_ID[profile.driver] || ENGINE_BY_ID[profile.driver].studioOnly) {
       showBanner(
-        `"${String(profile?.driver || 'This')}" connections are configured in Fullscreen Studio — click Studio to edit or duplicate.`,
+        t('panel.form.studioOnlyBanner', {
+          driver: String(profile?.driver || t('panel.form.studioOnlyFallbackNoun')),
+        }),
         'warn'
       )
       return
@@ -1417,16 +1476,16 @@ export function createPanelConnectionFormController(ctx) {
       state.editingId = profile.id
       state.formHadPassword = Boolean(profile.hasPassword)
       state.formHadAuthToken = Boolean(profile.hasAuthToken)
-      $('connFormTitle').textContent = `Edit Connection — ${profile.name}`
-      $('saveFormBtn').textContent = 'Update Connection'
+      $('connFormTitle').textContent = t('panel.form.titleEdit', { name: profile.name })
+      $('saveFormBtn').textContent = t('panel.form.updateConnection')
       $('formName').value = profile.name || ''
     } else if (mode === 'duplicate') {
       state.sourceSecretConnId = profile.id
       state.formHadPassword = Boolean(profile.hasPassword)
       state.formHadAuthToken = Boolean(profile.hasAuthToken)
-      $('connFormTitle').textContent = `Duplicate Connection — ${profile.name}`
-      $('saveFormBtn').textContent = 'Save Copy'
-      $('formName').value = `${profile.name || driver} (Copy)`
+      $('connFormTitle').textContent = t('panel.form.titleDuplicate', { name: profile.name })
+      $('saveFormBtn').textContent = t('panel.form.saveCopy')
+      $('formName').value = t('panel.form.copyNameSuffix', { name: profile.name || driver })
     } else {
       $('formName').value = profile.name || ''
     }
@@ -1451,8 +1510,8 @@ export function createPanelConnectionFormController(ctx) {
       if (desired && !Array.from(wsSel.options).some((o) => o.value === desired)) {
         const opt = document.createElement('option')
         opt.value = desired
-        opt.textContent = `Saved Scope: ${desired}`
-        opt.dataset.fullTitle = `Saved Scope: ${desired}`
+        opt.textContent = t('panel.form.workspaceSaved', { scope: desired })
+        opt.dataset.fullTitle = t('panel.form.workspaceSaved', { scope: desired })
         wsSel.appendChild(opt)
       }
       wsSel.value = desired
@@ -1470,7 +1529,7 @@ export function createPanelConnectionFormController(ctx) {
         : ''
       $('formLibsqlDb').value = profile.database || ''
       if (profile.hasAuthToken && (mode === 'edit' || mode === 'duplicate')) {
-        $('formAuthToken').placeholder = 'Stored token preserved (type to replace)'
+        $('formAuthToken').placeholder = t('panel.form.authTokenStoredPlaceholder')
       }
     } else {
       const hostValue = profile.host || 'localhost'
@@ -1512,7 +1571,7 @@ export function createPanelConnectionFormController(ctx) {
       } else {
         $('formDatabase').value = profile.database || ''
       }
-      if (driver === 'clickhouse' || driver === 'mongodb') {
+      if (isPanelUrlFieldDriver(driver)) {
         $('formClickhouseUrl').value = profile.url ? scrubPanelNetworkFormUrl(profile.url) : ''
       }
       if (isPanelOptionsDriver(driver)) {
@@ -1521,7 +1580,7 @@ export function createPanelConnectionFormController(ctx) {
         if ($('formOptions')) $('formOptions').value = optsVal
       }
       if (profile.hasPassword && (mode === 'edit' || mode === 'duplicate')) {
-        $('formPassword').placeholder = 'Stored password preserved (type to replace)'
+        $('formPassword').placeholder = t('panel.form.passwordStoredPlaceholder')
       }
     }
 
@@ -1674,6 +1733,72 @@ export function createPanelConnectionFormController(ctx) {
       profile.url = scrubPanelNetworkFormUrl(state.parsedOracleUrl)
     }
 
+    if (driver === 'elasticsearch' || driver === 'neo4j' || driver === 'custom') {
+      const endpointUrl = scrubPanelNetworkFormUrl($('formClickhouseUrl')?.value || '')
+      if (endpointUrl) {
+        profile.url = endpointUrl
+        try {
+          const parsedUrl = new URL(endpointUrl)
+          if (parsedUrl.hostname) profile.host = parsedUrl.hostname
+          if (parsedUrl.port) {
+            const parsedUrlPort = Number.parseInt(parsedUrl.port, 10)
+            if (Number.isFinite(parsedUrlPort) && parsedUrlPort >= 1 && parsedUrlPort <= 65535) {
+              profile.port = parsedUrlPort
+            }
+          } else if (parsedUrl.protocol === 'https:') {
+            profile.port = 443
+          } else if (parsedUrl.protocol === 'http:') {
+            profile.port = 80
+          }
+          if (parsedUrl.protocol === 'https:') {
+            profile.ssl = true
+            urlForcedSsl = true
+          } else if (
+            parsedUrl.protocol === 'neo4j+s:' ||
+            parsedUrl.protocol === 'bolt+s:'
+          ) {
+            profile.ssl = true
+            urlForcedSsl = true
+          } else if (
+            parsedUrl.protocol === 'neo4j+ssc:' ||
+            parsedUrl.protocol === 'bolt+ssc:'
+          ) {
+            profile.ssl = true
+            urlForcedSsl = true
+            if (
+              state.formSslMode === 'verify-full' ||
+              state.formSslMode === 'verify-ca' ||
+              state.formSslMode === 'strict'
+            ) {
+              profile.url = endpointUrl.replace(/\+ssc:\/\//i, '+s://')
+            }
+          } else if (
+            parsedUrl.protocol === 'bolt:' ||
+            parsedUrl.protocol === 'neo4j:'
+          ) {
+            if (ssl && state.formSslMode !== 'disable') {
+              const suffix =
+                state.formSslMode === 'require' || state.formSslRejectUnauthorized === false
+                  ? '+ssc'
+                  : '+s'
+              profile.ssl = true
+              urlForcedSsl = true
+              profile.url = endpointUrl.replace(
+                /^(bolt|neo4j):\/\//i,
+                (_, fam) => `${fam.toLowerCase()}${suffix}://`
+              )
+            } else {
+              profile.ssl = false
+              urlForcedSsl = false
+            }
+          } else if (parsedUrl.protocol === 'http:') {
+            profile.ssl = false
+            urlForcedSsl = false
+          }
+        } catch {}
+      }
+    }
+
     if (driver === 'clickhouse') {
       const chUrl = scrubPanelNetworkFormUrl($('formClickhouseUrl').value)
       const generatedUrl = `${ssl ? 'https' : 'http'}://${host}:${port}`
@@ -1688,9 +1813,9 @@ export function createPanelConnectionFormController(ctx) {
               profile.port = parsedChPort
             }
           } else if (parsedCh.protocol === 'https:') {
-            profile.port = 8443
+            profile.port = parsedPort === 443 ? 443 : 8443
           } else if (parsedCh.protocol === 'http:') {
-            profile.port = 8123
+            profile.port = parsedPort === 80 ? 80 : 8123
           }
           if (parsedCh.protocol === 'https:') {
             profile.ssl = true
@@ -1853,19 +1978,23 @@ export function createPanelConnectionFormController(ctx) {
     const seq = ++parseUriSeq
     const parseBtn = $('parseUriBtn')
     clearFormNotice()
-    setButtonLoading(parseBtn, true, 'Parsing...')
+    setButtonLoading(parseBtn, true, t('panel.form.parsing'))
     try {
-      const payload = target.candidateId ? { candidateId: target.candidateId } : { uri: target.uri }
+      const payload = target.candidateId
+        ? { candidateId: target.candidateId, preferredDriver: state.formDriver }
+        : { uri: target.uri, preferredDriver: state.formDriver }
       const res = await rpc('connection.parseUri', payload)
       if (seq !== parseUriSeq) return false
       if (!res?.ok || !res.profile) {
-        showFormNotice(res?.error || 'Could not parse connection URI.', 'danger')
+        showFormNotice(res?.error || t('panel.form.parseUriFailed'), 'danger')
         return false
       }
       const p = res.profile
       if (!p.driver || !ENGINE_BY_ID[p.driver] || ENGINE_BY_ID[p.driver].studioOnly) {
         showFormNotice(
-          `"${String(p.driver || 'This')}" connections are configured in Fullscreen Studio — click Studio to add or edit.`,
+          t('panel.form.studioOnlyNotice', {
+            driver: String(p.driver || t('panel.form.studioOnlyFallbackNoun')),
+          }),
           'warn'
         )
         return false
@@ -1873,18 +2002,30 @@ export function createPanelConnectionFormController(ctx) {
       const driver = p.driver
       const prevDriver = state.formDriver
       const prevHost = $('formHost').value.trim().toLowerCase()
+      const prevPort = $('formPort').value.trim()
       const prevUser = $('formUser').value.trim()
       const prevLibsqlUrl = $('formLibsqlUrl').value.trim().toLowerCase()
+      const prevNetworkUrl = $('formClickhouseUrl').value.trim().toLowerCase()
       const nextHost = String(p.host || '').trim().toLowerCase()
+      const nextPort = p.port ? String(p.port).trim() : ''
       const nextUser = String(p.user || '').trim()
       const nextLibsqlUrl = String(p.url || '').trim().toLowerCase()
+      const nextNetworkUrl =
+        isPanelUrlFieldDriver(driver) && p.url
+          ? scrubPanelNetworkFormUrl(p.url).trim().toLowerCase()
+          : ''
       const wasDuplicate = Boolean(state.sourceSecretConnId)
       const wasEditing = Boolean(state.editingId)
       const targetChanged =
         driver !== prevDriver ||
         (driver === 'libsql'
           ? nextLibsqlUrl !== prevLibsqlUrl
-          : driver !== 'sqlite' && (nextHost !== prevHost || nextUser !== prevUser))
+          : driver !== 'sqlite' &&
+            driver !== 'duckdb' &&
+            (nextHost !== prevHost ||
+              nextPort !== prevPort ||
+              nextUser !== prevUser ||
+              (isPanelUrlFieldDriver(driver) && nextNetworkUrl !== prevNetworkUrl)))
 
       state.sourceSecretConnId = null
       const dropStoredSecret = Boolean(
@@ -1913,8 +2054,8 @@ export function createPanelConnectionFormController(ctx) {
       $('formAuthToken').value = ''
       $('formAuthToken').placeholder =
         state.formHadAuthToken && state.editingId
-          ? 'Stored token preserved (type to replace)'
-          : 'Optional Bearer token'
+          ? t('panel.form.authTokenStoredPlaceholder')
+          : t('panel.form.authTokenPlaceholder')
       $('formLibsqlDb').value = ''
       $('formHost').value = 'localhost'
       $('formDatabase').value = ''
@@ -1941,7 +2082,12 @@ export function createPanelConnectionFormController(ctx) {
       } else {
         if (p.host) $('formHost').value = p.host
         if (p.port) $('formPort').value = String(p.port)
-        if (p.user !== undefined) $('formUser').value = p.user
+        if (p.user !== undefined) {
+          $('formUser').value = p.user
+        } else if (driver === 'elasticsearch') {
+          // Elastic Cloud Serverless uses API Key auth without a username; clear default 'elastic'
+          $('formUser').value = ''
+        }
         state.formSslTouched = true
         if (p.ssl !== undefined) $('formSsl').checked = Boolean(p.ssl)
         if (
@@ -1949,14 +2095,16 @@ export function createPanelConnectionFormController(ctx) {
           p.sslMode === 'disable' ||
           p.sslMode === 'require' ||
           p.sslMode === 'verify-ca' ||
-          p.sslMode === 'verify-full'
+          p.sslMode === 'verify-full' ||
+          p.sslMode === 'strict'
         ) {
           state.formSslMode = p.sslMode
           if (p.sslMode === 'disable') $('formSsl').checked = false
           else if (
             p.sslMode === 'require' ||
             p.sslMode === 'verify-ca' ||
-            p.sslMode === 'verify-full'
+            p.sslMode === 'verify-full' ||
+            p.sslMode === 'strict'
           ) {
             $('formSsl').checked = true
           }
@@ -1980,7 +2128,7 @@ export function createPanelConnectionFormController(ctx) {
         } else if (p.database !== undefined) {
           $('formDatabase').value = p.database
         }
-        if ((driver === 'clickhouse' || driver === 'mongodb') && p.url) {
+        if (isPanelUrlFieldDriver(driver) && p.url) {
           $('formClickhouseUrl').value = scrubPanelNetworkFormUrl(p.url)
         }
         if (isPanelOptionsDriver(driver) && typeof p.options === 'string' && p.options.trim()) {
@@ -2010,21 +2158,24 @@ export function createPanelConnectionFormController(ctx) {
         state.lastParsedPlaceholderUri && !$('formPassword').value
       state.placeholderPasswordPending = missingPlaceholderPassword
       if (missingPlaceholderPassword) {
-        $('formPassword').placeholder = 'Required (replace placeholder password)'
+        $('formPassword').placeholder = t('panel.form.passwordRequiredPlaceholder')
         showFormNotice(
-          `Parsed ${ENGINE_BY_ID[driver].label} URI — placeholder password was removed. Enter your actual Database Password below before testing.`,
+          t('panel.form.parsedUriPlaceholderPassword', { driver: ENGINE_BY_ID[driver].label }),
           'danger'
         )
       } else {
         $('formPassword').placeholder =
           state.formHadPassword && (state.editingId || state.sourceSecretConnId)
-            ? 'Stored password preserved (type to replace)'
-            : 'Optional'
-        showFormNotice(`Parsed ${ENGINE_BY_ID[driver].label} URI`, 'success')
+            ? t('panel.form.passwordStoredPlaceholder')
+            : t('common.optional')
+        showFormNotice(
+          t('panel.form.parsedUriSuccess', { driver: ENGINE_BY_ID[driver].label }),
+          'success'
+        )
       }
       if (!options.skipFocus || missingPlaceholderPassword) {
         focusConnectionFormAfterImport({
-          sourceLabel: options.sourceLabel || 'URI',
+          sourceLabel: options.sourceLabel || t('panel.form.sourceUri'),
           preferredField: missingPlaceholderPassword ? $('formPassword') : null,
           collapseDiscovery: options.collapseDiscovery !== false,
         })
@@ -2033,7 +2184,7 @@ export function createPanelConnectionFormController(ctx) {
       return true
     } catch (err) {
       if (seq !== parseUriSeq) return false
-      showFormNotice(`URI error: ${err?.message || err}`, 'danger')
+      showFormNotice(t('panel.form.uriError', { error: err?.message || err }), 'danger')
       return false
     } finally {
       if (seq === parseUriSeq) {
@@ -2049,7 +2200,7 @@ export function createPanelConnectionFormController(ctx) {
     const seq = ++detectSeq
     const detectBtn = (folderPath ? $('quickScanFolderBtn') : null) || $('detectWorkspaceBtn')
     if (detectBtn) detectBtnSeq.set(detectBtn, seq)
-    setButtonLoading(detectBtn, true, 'Scanning...')
+    setButtonLoading(detectBtn, true, t('panel.form.scanning'))
     try {
       const [wsRes, folderRes] = await Promise.all([
         rpc('workspace.detectConnections', folderPath ? { folderPath: folderPath.trim() } : {}),
@@ -2069,23 +2220,29 @@ export function createPanelConnectionFormController(ctx) {
       state.discoveredFolderScoped = wsRes?.folderScoped ?? Boolean(folderPath && folderPath.trim())
       state.discoveredDockerScopeLabel =
         wsRes?.dockerScopeLabel === 'Docker Context' || wsRes?.dockerIsLocal === false
-          ? 'Docker Context'
-          : 'Local Docker'
+          ? 'Docker Context' // i18n-ignore: Internal Docker scope discriminant
+          : 'Local Docker' // i18n-ignore: Internal Docker scope discriminant
       const scopeHintEl = $('discoveredScopeHint')
       if (scopeHintEl && scannedDirs.length > 0) {
         scopeHintEl.title = scannedDirs.join(', ')
         if (state.discoveredFolderScoped) {
           const shortName = extractScannedFolderName(scannedDirs[0])
-          scopeHintEl.textContent = `Scanned folder: ${shortName} (Compose files and matching containers inside this folder only).`
+          scopeHintEl.textContent = t('panel.form.discoveryScannedFolder', { folder: shortName })
         } else {
           const folderSummary =
             scannedDirs.length === 1
-              ? '1 local workspace folder'
-              : `${scannedDirs.length} local workspace folders`
+              ? t('panel.form.discoveryLocalWorkspaceOne')
+              : t('panel.form.discoveryLocalWorkspaceMany', {
+                  count: formatNumber(scannedDirs.length),
+                })
           if (state.discoveredDockerScopeLabel === 'Docker Context') {
-            scopeHintEl.textContent = `Scanned ${folderSummary} · Plus active Docker Context containers (non-workspace labeled "Other Docker Context").`
+            scopeHintEl.textContent = t('panel.form.discoveryScannedDockerContext', {
+              summary: folderSummary,
+            })
           } else {
-            scopeHintEl.textContent = `Scanned ${folderSummary} · Plus local Docker containers (non-workspace labeled "Other Local Docker").`
+            scopeHintEl.textContent = t('panel.form.discoveryScannedDockerLocal', {
+              summary: folderSummary,
+            })
           }
         }
       } else if (scopeHintEl) {
@@ -2108,10 +2265,7 @@ export function createPanelConnectionFormController(ctx) {
         state.discoveredDocker.length === 0 &&
         state.discoveredFiles.length === 0
       ) {
-        showFormNotice(
-          'No .env connections, Docker Compose databases, or SQLite files found.',
-          'neutral'
-        )
+        showFormNotice(t('panel.form.discoveryNoneFound'), 'neutral')
       }
     } catch {
       if (seq !== detectSeq) return
@@ -2119,7 +2273,7 @@ export function createPanelConnectionFormController(ctx) {
       state.discoveredDocker = []
       state.discoveredFiles = []
       if (isManual) {
-        showFormNotice('Workspace discovery failed.', 'danger')
+        showFormNotice(t('panel.form.discoveryFailed'), 'danger')
       }
     } finally {
       if (detectBtn && detectBtnSeq.get(detectBtn) === seq) {
@@ -2135,7 +2289,9 @@ export function createPanelConnectionFormController(ctx) {
   function applyDiscoveredDockerCompose(item) {
     if (!item?.driver || !ENGINE_BY_ID[item.driver] || ENGINE_BY_ID[item.driver].studioOnly) {
       showFormNotice(
-        `"${String(item?.driver || 'This')}" connections must be configured in Fullscreen Studio.`,
+        t('panel.form.studioOnlyDockerNotice', {
+          driver: String(item?.driver || t('panel.form.studioOnlyFallbackNoun')),
+        }),
         'warn'
       )
       return
@@ -2164,10 +2320,10 @@ export function createPanelConnectionFormController(ctx) {
     }
     $('formPassword').value = ''
     $('formPassword').placeholder = item.passwordFromFile
-      ? `Required (${item.passwordFromFile})`
-      : 'Optional'
+      ? t('panel.form.passwordRequiredFilePlaceholder', { value: item.passwordFromFile })
+      : t('common.optional')
     $('formAuthToken').value = ''
-    $('formAuthToken').placeholder = 'Optional Bearer token'
+    $('formAuthToken').placeholder = t('panel.form.authTokenPlaceholder')
 
     if ($('formClickhouseUrl')) $('formClickhouseUrl').value = ''
     setFormDriver(item.driver, true)
@@ -2196,7 +2352,7 @@ export function createPanelConnectionFormController(ctx) {
         $('formClickhouseUrl').value = item.url
           ? scrubPanelNetworkFormUrl(item.url)
           : `http://${item.host || '127.0.0.1'}:${item.port || 8123}`
-      } else if (item.driver === 'mongodb') {
+      } else if (isPanelUrlFieldDriver(item.driver)) {
         $('formClickhouseUrl').value = item.url ? scrubPanelNetworkFormUrl(item.url) : ''
       }
       if (item.password !== undefined) {
@@ -2208,12 +2364,15 @@ export function createPanelConnectionFormController(ctx) {
       showFormNotice(item.hint, 'warn')
     } else {
       showFormNotice(
-        `Imported ${ENGINE_BY_ID[item.driver].label} service "${item.name}" from Docker Compose.`,
+        t('panel.form.discoveryImportedDocker', {
+          driver: ENGINE_BY_ID[item.driver].label,
+          name: item.name,
+        }),
         'success'
       )
     }
     focusConnectionFormAfterImport({
-      sourceLabel: 'Docker',
+      sourceLabel: t('panel.form.sourceDocker'),
       preferredField: item.passwordFromFile ? $('formPassword') : null,
       collapseDiscovery: true,
     })
@@ -2235,7 +2394,7 @@ export function createPanelConnectionFormController(ctx) {
               $('formLibsqlUrl').value =
                 sanitizePanelLibsqlUrlAndName(resolved.url).cleanUrl ||
                 scrubPanelNetworkFormUrl(resolved.url)
-            } else if (item.driver === 'clickhouse' || item.driver === 'mongodb') {
+            } else if (isPanelUrlFieldDriver(item.driver)) {
               $('formClickhouseUrl').value = scrubPanelNetworkFormUrl(resolved.url)
             }
           }
@@ -2268,7 +2427,9 @@ export function createPanelConnectionFormController(ctx) {
     toggleBtn.dataset.collapsed = collapsed ? '1' : '0'
     toggleBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true')
     bodyEl.hidden = collapsed
-    countEl.textContent = hasQuery ? `${filteredCount} / ${totalCount}` : `${totalCount} found`
+    countEl.textContent = hasQuery
+      ? `${formatNumber(filteredCount)} / ${formatNumber(totalCount)}`
+      : t('panel.form.discoveryCount', { count: formatNumber(totalCount) })
   }
 
   function appendDiscoveryEmptyMessage(containerEl, text) {
@@ -2341,7 +2502,10 @@ export function createPanelConnectionFormController(ctx) {
         hasQuery
       )
       if (filteredEnvs.length === 0) {
-        appendDiscoveryEmptyMessage(envList, `No .env connections match "${state.discoveredSearch}".`)
+        appendDiscoveryEmptyMessage(
+          envList,
+          t('panel.form.discoveryNoMatchEnv', { query: state.discoveredSearch })
+        )
       }
       for (const item of filteredEnvs) {
         const chip = document.createElement('button')
@@ -2384,7 +2548,11 @@ export function createPanelConnectionFormController(ctx) {
               ...(item.candidateId ? { candidateId: item.candidateId } : { uri: item.uri }),
               displayUri: maskedUri,
             },
-            { clearMissingSecret: true, sourceLabel: '.env', collapseDiscovery: true }
+            {
+              clearMissingSecret: true,
+              sourceLabel: t('panel.form.sourceEnvFile'),
+              collapseDiscovery: true,
+            }
           )
         })
         envList.appendChild(chip)
@@ -2424,7 +2592,7 @@ export function createPanelConnectionFormController(ctx) {
       if (filteredDocker.length === 0) {
         appendDiscoveryEmptyMessage(
           dockerList,
-          `No Docker Compose services match "${state.discoveredSearch}".`
+          t('panel.form.discoveryNoMatchDocker', { query: state.discoveredSearch })
         )
       }
       for (const item of filteredDocker) {
@@ -2449,18 +2617,18 @@ export function createPanelConnectionFormController(ctx) {
         if (item.workspaceMatched) {
           const wsBadge = document.createElement('span')
           wsBadge.className = 'badge badge-info'
-          wsBadge.textContent = 'Workspace'
+          wsBadge.textContent = t('panel.form.discoveryWorkspaceBadge')
           badges.appendChild(wsBadge)
         } else {
           const otherBadge = document.createElement('span')
           otherBadge.className = 'badge badge-neutral'
           const isRemoteContext = state.discoveredDockerScopeLabel === 'Docker Context'
           otherBadge.textContent = isRemoteContext
-            ? 'Other Docker Context'
-            : 'Other Local Docker'
+            ? t('panel.form.discoveryOtherDockerContext')
+            : t('panel.form.discoveryOtherLocalDocker')
           otherBadge.title = isRemoteContext
-            ? 'Running in the active Docker context outside the scanned workspace folder'
-            : 'Running in local Docker outside the active workspace folder'
+            ? t('panel.form.discoveryRemoteContextTitle')
+            : t('panel.form.discoveryLocalDockerTitle')
           badges.appendChild(otherBadge)
         }
         const statusBadge = document.createElement('span')
@@ -2470,7 +2638,10 @@ export function createPanelConnectionFormController(ctx) {
             : item.status === 'compose file'
               ? 'badge badge-neutral'
               : 'badge badge-danger'
-        statusBadge.textContent = item.status || 'live'
+        statusBadge.textContent =
+          item.status === 'compose file'
+            ? t('panel.form.discoveryStatusCompose')
+            : item.status || t('panel.form.discoveryStatusLive')
         badges.appendChild(statusBadge)
         top.append(title, badges)
 
@@ -2507,7 +2678,7 @@ export function createPanelConnectionFormController(ctx) {
       if (filteredFiles.length === 0) {
         appendDiscoveryEmptyMessage(
           fileList,
-          `No SQLite files match "${state.discoveredSearch}".`
+          t('panel.form.discoveryNoMatchSqlite', { query: state.discoveredSearch })
         )
       }
       for (const file of filteredFiles) {
@@ -2544,7 +2715,7 @@ export function createPanelConnectionFormController(ctx) {
           const curName = $('formName').value.trim()
           if (
             !curName ||
-            curName === 'Local SQLite' ||
+            curName === 'Local SQLite' || // i18n-ignore: Default profile auto-name guard
             (state.lastAutoFilledSqliteName && curName === state.lastAutoFilledSqliteName)
           ) {
             $('formName').value = file.name
@@ -2552,7 +2723,7 @@ export function createPanelConnectionFormController(ctx) {
           }
           clearFormNotice()
           focusConnectionFormAfterImport({
-            sourceLabel: 'SQLite file',
+            sourceLabel: t('panel.form.sourceSqliteFile'),
             collapseDiscovery: true,
           })
           savePanelViewState?.()
@@ -2608,19 +2779,12 @@ export function createPanelConnectionFormController(ctx) {
   }
 
   function ensureRequiredPasswordBeforeSubmit(targetId) {
-    if (
-      state.formDriver === 'sqlite' ||
-      state.formDriver === 'duckdb' ||
-      state.formDriver === 'libsql'
-    ) {
+    if (state.formDriver === 'sqlite' || state.formDriver === 'duckdb' || state.formDriver === 'libsql') {
       return true
     }
     const typedPassword = $('formPassword').value
     if (state.placeholderPasswordPending && !typedPassword) {
-      showFormNotice(
-        'Database Password is required — replace placeholder text like [YOUR-PASSWORD] by typing your actual Database Password.',
-        'danger'
-      )
+      showFormNotice(t('panel.form.passwordRequiredPrompt'), 'danger')
       $('formPassword').focus()
       return false
     }
@@ -2636,10 +2800,7 @@ export function createPanelConnectionFormController(ctx) {
       (state.formDriver === 'postgres' || state.formDriver === 'cockroachdb') &&
       isSupabaseHost
     ) {
-      showFormNotice(
-        'Database Password is required for Supabase PostgreSQL (set in Project Settings -> Database -> Database password, not your Supabase account login password).',
-        'danger'
-      )
+      showFormNotice(t('panel.form.supabasePasswordRequired'), 'danger')
       $('formPassword').focus()
       return false
     }
@@ -2650,14 +2811,135 @@ export function createPanelConnectionFormController(ctx) {
     const folderInp = $('formFolder')
     if (folderInp && isReservedFolderName(folderInp.value)) {
       setOrgSafetyExpanded(true)
-      showFormNotice(
-        'Folder name "__ungrouped__" is reserved. Choose a different folder name or leave it blank.',
-        'danger'
-      )
+      showFormNotice(t('panel.form.reservedFolderError'), 'danger')
       folderInp.focus?.()
       return false
     }
     return true
+  }
+
+  function refreshLocale() {
+    const grid = $('engineGrid')
+    if (grid) {
+      const builtinGroup = grid.querySelector('[data-engine-group="builtin"]')
+      if (builtinGroup) {
+        const lbl = builtinGroup.querySelector('.engine-group-label')
+        if (lbl) lbl.textContent = t('panel.form.builtinEngines')
+        builtinGroup.querySelector('.engine-group-grid')?.setAttribute('aria-label', t('panel.form.builtinEngines'))
+      }
+      const byodGroup = grid.querySelector('[data-engine-group="byod"]')
+      if (byodGroup) {
+        const lbl = byodGroup.querySelector('.engine-group-label')
+        if (lbl) lbl.textContent = t('panel.form.byodEngines')
+        byodGroup.querySelector('.engine-group-grid')?.setAttribute('aria-label', t('panel.form.byodEngines'))
+        byodGroup.querySelectorAll('.engine-tile').forEach((tile) => {
+          const drv = tile.dataset.driver
+          if (!drv) return
+          const displayEngineLabel =
+            drv === 'custom' ? t('panel.form.customByod') : ENGINE_BY_ID[drv]?.label || drv
+          if (drv === 'custom') {
+            const tileLbl = tile.querySelector('.engine-tile-label')
+            if (tileLbl) tileLbl.textContent = displayEngineLabel
+          }
+          tile.title = t('panel.form.byodTileTitle', { label: displayEngineLabel })
+        })
+      }
+    }
+    const driver = state.formDriver || 'sqlite'
+    const urlLabel = $('clickhouseUrlRow')?.querySelector?.('.field-label')
+    if (urlLabel) {
+      urlLabel.textContent =
+        driver === 'mongodb' ? t('panel.form.mongoUrlLabel') : t('panel.form.endpointUrlLabel')
+    }
+    if ($('formClickhouseUrl')) {
+      $('formClickhouseUrl').placeholder =
+        driver === 'mongodb'
+          ? t('panel.form.mongoUrlPlaceholder')
+          : driver === 'elasticsearch'
+            ? 'https://my-cluster.es.elastic.cloud:443' // i18n-ignore: Example URL syntax
+            : driver === 'neo4j'
+              ? 'neo4j+s://host:7687' // i18n-ignore: Example URL syntax
+              : driver === 'clickhouse'
+                ? 'http://localhost:8123' // i18n-ignore: Example URL syntax
+                : 'https://host:443' // i18n-ignore: Example URL syntax
+    }
+    if ($('formOptions')) {
+      $('formOptions').placeholder =
+        driver === 'snowflake'
+          ? t('panel.form.optionsSnowflakePlaceholder')
+          : driver === 'bigquery'
+            ? t('panel.form.optionsBigqueryPlaceholder')
+            : driver === 'cassandra'
+              ? t('panel.form.optionsCassandraPlaceholder')
+              : t('panel.form.optionsPlaceholder')
+    }
+    if ($('formFilePath')) {
+      $('formFilePath').placeholder =
+        driver === 'duckdb' ? t('panel.form.duckdbPathPlaceholderJs') : t('panel.form.filePathPlaceholder')
+    }
+    const editMatch =
+      state.editingId && Array.isArray(state.connections)
+        ? state.connections.find((c) => c && c.id === state.editingId)
+        : null
+    const dupMatch =
+      !editMatch && state.sourceSecretConnId && Array.isArray(state.connections)
+        ? state.connections.find((c) => c && c.id === state.sourceSecretConnId)
+        : null
+    if ($('connFormTitle') && $('saveFormBtn')) {
+      if (editMatch) {
+        $('connFormTitle').textContent = t('panel.form.titleEdit', { name: editMatch.name })
+        $('saveFormBtn').textContent = t('panel.form.updateConnection')
+      } else if (dupMatch) {
+        $('connFormTitle').textContent = t('panel.form.titleDuplicate', { name: dupMatch.name })
+        $('saveFormBtn').textContent = t('panel.form.saveCopy')
+      } else if (!state.editingId && !state.sourceSecretConnId) {
+        $('connFormTitle').textContent = t('panel.form.titleNew')
+        $('saveFormBtn').textContent = t('panel.form.saveConnect')
+      }
+    }
+    if ($('formPassword') && !$('formPassword').value) {
+      $('formPassword').placeholder = state.placeholderPasswordPending
+        ? t('panel.form.passwordRequiredPlaceholder')
+        : state.formHadPassword && (state.editingId || state.sourceSecretConnId)
+          ? t('panel.form.passwordStoredPlaceholder')
+          : t('common.optional')
+    }
+    if ($('formAuthToken') && !$('formAuthToken').value) {
+      $('formAuthToken').placeholder =
+        state.formHadAuthToken && (state.editingId || state.sourceSecretConnId)
+          ? t('panel.form.authTokenStoredPlaceholder')
+          : t('panel.form.authTokenPlaceholder')
+    }
+    const scopeHintEl = $('discoveredScopeHint')
+    if (scopeHintEl) {
+      const scannedDirs = Array.isArray(state.discoveredScannedDirs) ? state.discoveredScannedDirs : []
+      if (scannedDirs.length > 0) {
+        if (state.discoveredFolderScoped) {
+          const shortName = extractScannedFolderName(scannedDirs[0])
+          scopeHintEl.textContent = t('panel.form.discoveryScannedFolder', { folder: shortName })
+        } else {
+          const folderSummary =
+            scannedDirs.length === 1
+              ? t('panel.form.discoveryLocalWorkspaceOne')
+              : t('panel.form.discoveryLocalWorkspaceMany', {
+                  count: formatNumber(scannedDirs.length),
+                })
+          scopeHintEl.textContent =
+            state.discoveredDockerScopeLabel === 'Docker Context'
+              ? t('panel.form.discoveryScannedDockerContext', { summary: folderSummary })
+              : t('panel.form.discoveryScannedDockerLocal', { summary: folderSummary })
+        }
+      } else {
+        scopeHintEl.textContent = t('panel.form.discoveryScopeDefault')
+      }
+    }
+    syncPanelEngineCapNote()
+    syncPanelByodBox()
+    syncAiPolicyHint()
+    syncSshStatusUi()
+    renderPanelFolderChips()
+    renderWorkspaceScopeOptions()
+    renderDiscoveredItems()
   }
 
   return {
@@ -2682,5 +2964,6 @@ export function createPanelConnectionFormController(ctx) {
     ensureUriParsedBeforeAction,
     ensureValidFolderBeforeSubmit,
     ensureRequiredPasswordBeforeSubmit,
+    refreshLocale,
   }
 }

@@ -395,9 +395,9 @@ export function registerDataAndSchemaHandlers({
           ? Math.max(1, Math.min(10000, Math.floor(rawPageSize)))
           : 50
       const session = await sessionManager.getSession(input.connectionId)
-      copyImportRegistry?.assertNoActiveImport(input.connectionId)
       const panelId = tx.getPanelId(ctx)
       const fetchDecision = await tx.withLock(input.connectionId, async () => {
+        copyImportRegistry?.assertNoActiveImport(input.connectionId)
         const txState =
           typeof session.getTransactionState === 'function' ? session.getTransactionState() : undefined
         const bypassTransaction = tx.isForeignOwned(input.connectionId, session, panelId, txState)
@@ -451,11 +451,11 @@ export function registerDataAndSchemaHandlers({
     }
 
     await assertMutableConnection(sessionManager, input.connectionId)
-    copyImportRegistry?.assertNoActiveImport(input.connectionId)
     assertNoCompactedPreviewOverwrite(input.newValue, input.column)
     const session = await sessionManager.getSession(input.connectionId)
     const panelId = tx.getPanelId(ctx)
     const result = await tx.withLock(input.connectionId, async () => {
+      copyImportRegistry?.assertNoActiveImport(input.connectionId)
       const preState =
         typeof session.getTransactionState === 'function' ? session.getTransactionState() : undefined
       if (tx.isForeignOwned(input.connectionId, session, panelId, preState)) {
@@ -524,7 +524,6 @@ export function registerDataAndSchemaHandlers({
       throw createHostError('invalid_params', 'Table parameter is required')
     }
     await assertMutableConnection(sessionManager, input.connectionId)
-    copyImportRegistry?.assertNoActiveImport(input.connectionId)
     if (Array.isArray(input.inserts)) {
       for (const row of input.inserts) {
         if (row && typeof row === 'object') {
@@ -546,6 +545,7 @@ export function registerDataAndSchemaHandlers({
     const session = await sessionManager.getSession(input.connectionId)
     const panelId = tx.getPanelId(ctx)
     const res = await tx.withLock(input.connectionId, async () => {
+      copyImportRegistry?.assertNoActiveImport(input.connectionId)
       const preState =
         typeof session.getTransactionState === 'function' ? session.getTransactionState() : undefined
       if (tx.isForeignOwned(input.connectionId, session, panelId, preState)) {
@@ -770,27 +770,49 @@ export function registerDataAndSchemaHandlers({
   }
 
   if (erLayoutStateStore) {
-    registerHandler('ui.erLayoutState.get', async (input) => {
-      if (typeof input?.schemaKey !== 'string' || input.schemaKey.trim().length === 0) {
+    const assertValidErSchemaKey = (raw: unknown): string => {
+      if (typeof raw !== 'string' || raw.trim().length === 0) {
         throw createHostError('invalid_params', 'schemaKey parameter is required')
       }
-      return await erLayoutStateStore.get(input.schemaKey)
+      const key = raw.trim()
+      if (Buffer.byteLength(key, 'utf8') > MAX_TABLE_DISPLAY_KEY_BYTES) {
+        throw createHostError(
+          'invalid_params',
+          `schemaKey exceeds maximum ${MAX_TABLE_DISPLAY_KEY_BYTES} UTF-8 byte limit`
+        )
+      }
+      return key
+    }
+
+    registerHandler('ui.erLayoutState.get', async (input) => {
+      const schemaKey = assertValidErSchemaKey(input?.schemaKey)
+      return await erLayoutStateStore.get(schemaKey)
     })
 
     registerHandler('ui.erLayoutState.patch', async (input) => {
-      if (typeof input?.schemaKey !== 'string' || input.schemaKey.trim().length === 0) {
-        throw createHostError('invalid_params', 'schemaKey parameter is required')
-      }
-      if (!input.patch || typeof input.patch !== 'object' || Array.isArray(input.patch)) {
+      const schemaKey = assertValidErSchemaKey(input?.schemaKey)
+      if (!input?.patch || typeof input.patch !== 'object' || Array.isArray(input.patch)) {
         throw createHostError('invalid_params', 'patch object is required')
       }
       return await erLayoutStateStore.patch({
-        schemaKey: input.schemaKey,
+        schemaKey,
         patch: input.patch,
       })
     })
 
     registerHandler('ui.erLayoutState.reset', async (input) => {
+      if (input?.schemaKey !== undefined) {
+        assertValidErSchemaKey(input.schemaKey)
+      }
+      if (
+        typeof input?.connectionId === 'string' &&
+        Buffer.byteLength(input.connectionId, 'utf8') > MAX_TABLE_DISPLAY_KEY_BYTES
+      ) {
+        throw createHostError(
+          'invalid_params',
+          `connectionId exceeds maximum ${MAX_TABLE_DISPLAY_KEY_BYTES} UTF-8 byte limit`
+        )
+      }
       return await erLayoutStateStore.reset(input ?? {})
     })
   }

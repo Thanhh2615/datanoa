@@ -41,8 +41,11 @@ function round2(n) {
 }
 
 function stripXmlIllegalScalars(text) {
-  let out = ''
   const s = String(text ?? '')
+  if (!/[\x00-\x08\x0B\x0C\x0E-\x1F\uD800-\uDFFF\uFFFE\uFFFF]/.test(s)) {
+    return s
+  }
+  let out = ''
   for (let i = 0; i < s.length; i++) {
     const code = s.charCodeAt(i)
     // Skip lone surrogates cleanly
@@ -186,7 +189,7 @@ export function exportErToMermaid(graph) {
 // ---------------------------------------------------------------------------
 
 function escapeDotHtmlLabel(text) {
-  return escapeXml(stripXmlIllegalScalars(text)).replace(/\\/g, '\\\\')
+  return escapeXml(text).replace(/\\/g, '\\\\')
 }
 
 function sanitizeDotNodeId(id) {
@@ -363,14 +366,21 @@ export function exportErToSvg(graph, layout, options) {
   const minX = round2(minXRaw)
   const minY = round2(minYRaw)
 
+  const safeBg = escapeXml(palette.bg)
+  const safeBorder = escapeXml(palette.border)
+  const safeHeaderBg = escapeXml(palette.headerBg)
+  const safeTextPrimary = escapeXml(palette.textPrimary)
+  const safeTextMuted = escapeXml(palette.textMuted)
+
   const edgesSvg = (resolvedLayout?.edges || [])
     .map((re) => {
       const stroke = re.edge.crossSchema ? palette.crossSchemaStroke : palette.edgeStroke
+      const safeStroke = escapeXml(stroke)
       const dash = re.edge.crossSchema ? ' stroke-dasharray="5,3"' : ''
       const marker = re.optionalMarker
-        ? `<circle cx="${round2(re.optionalMarker.x)}" cy="${round2(re.optionalMarker.y)}" r="${round2(re.optionalMarker.r)}" fill="${palette.bg}" stroke="${stroke}" stroke-width="1.5"/>`
+        ? `<circle cx="${round2(re.optionalMarker.x)}" cy="${round2(re.optionalMarker.y)}" r="${round2(re.optionalMarker.r)}" fill="${safeBg}" stroke="${safeStroke}" stroke-width="1.5"/>`
         : ''
-      return `<path d="${re.pathD}" fill="none" stroke="${stroke}" stroke-width="1.5"${dash}/>${marker}`
+      return `<path d="${re.pathD}" fill="none" stroke="${safeStroke}" stroke-width="1.5"${dash}/>${marker}`
     })
     .join('')
 
@@ -379,6 +389,7 @@ export function exportErToSvg(graph, layout, options) {
     .map(({ node, fullDims, w, h, x, y }) => {
       const isStub = node.kind === 'external_stub'
       const cardFill = isStub ? palette.stubBg : palette.cardBg
+      const safeCardFill = escapeXml(cardFill)
       const dashAttr = isStub ? ' stroke-dasharray="4,3"' : ''
       const title = escapeXml(
         node.schema && node.schema !== 'public' ? `${node.schema}.${node.name}` : node.name
@@ -393,13 +404,14 @@ export function exportErToSvg(graph, layout, options) {
             : col.isForeignKey
               ? palette.fkColor
               : palette.ukColor
+          const safeBadgeColor = escapeXml(badgeColor)
           return [
             badge
-              ? `<text x="10" y="${ry}" fill="${badgeColor}" font-family="ui-monospace,monospace" font-size="10" font-weight="700">${badge}</text>`
+              ? `<text x="10" y="${ry}" fill="${safeBadgeColor}" font-family="ui-monospace,monospace" font-size="10" font-weight="700">${badge}</text>`
               : '',
-            `<text x="${badge ? 32 : 10}" y="${ry}" fill="${palette.textPrimary}" font-family="system-ui,sans-serif" font-size="11.5">${escapeXml(col.name)}</text>`,
+            `<text x="${badge ? 32 : 10}" y="${ry}" fill="${safeTextPrimary}" font-family="system-ui,sans-serif" font-size="11.5">${escapeXml(col.name)}</text>`,
             col.type
-              ? `<text x="${round2(w - 10)}" y="${ry}" text-anchor="end" fill="${palette.textMuted}" font-family="ui-monospace,monospace" font-size="10.5">${escapeXml(col.type)}</text>`
+              ? `<text x="${round2(w - 10)}" y="${ry}" text-anchor="end" fill="${safeTextMuted}" font-family="ui-monospace,monospace" font-size="10.5">${escapeXml(col.type)}</text>`
               : '',
           ].join('')
         })
@@ -407,9 +419,9 @@ export function exportErToSvg(graph, layout, options) {
 
       return [
         `<g class="datanoa-er-card" data-node-id="${escapeXml(node.id)}" transform="translate(${x},${y})">`,
-        `<rect x="0" y="0" width="${w}" height="${h}" rx="6" fill="${cardFill}" stroke="${palette.border}" stroke-width="1.2"${dashAttr}/>`,
-        `<rect x="0" y="0" width="${w}" height="${fullDims.headerHeight}" rx="6" fill="${palette.headerBg}"/>`,
-        `<text x="10" y="20" fill="${palette.textPrimary}" font-family="system-ui,sans-serif" font-size="12.5" font-weight="700">${title}</text>`,
+        `<rect x="0" y="0" width="${w}" height="${h}" rx="6" fill="${safeCardFill}" stroke="${safeBorder}" stroke-width="1.2"${dashAttr}/>`,
+        `<rect x="0" y="0" width="${w}" height="${fullDims.headerHeight}" rx="6" fill="${safeHeaderBg}"/>`,
+        `<text x="10" y="20" fill="${safeTextPrimary}" font-family="system-ui,sans-serif" font-size="12.5" font-weight="700">${title}</text>`,
         colsSvg,
         `</g>`,
       ].join('')
@@ -418,7 +430,7 @@ export function exportErToSvg(graph, layout, options) {
 
   return [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="${minX} ${minY} ${width} ${height}">`,
-    `<rect x="${minX}" y="${minY}" width="${width}" height="${height}" fill="${palette.bg}"/>`,
+    `<rect x="${minX}" y="${minY}" width="${width}" height="${height}" fill="${safeBg}"/>`,
     `<g class="datanoa-er-edges">${edgesSvg}</g>`,
     `<g class="datanoa-er-nodes">${nodesSvg}</g>`,
     `</svg>`,

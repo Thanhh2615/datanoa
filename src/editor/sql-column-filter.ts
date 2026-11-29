@@ -317,6 +317,14 @@ export function injectSqlColumnFilter(
     return { ok: false, reason: 'multi_statement' }
   }
 
+  const codeOnly = stripCommentsAndLiterals(sql, dialect)
+  if (dialect === 'mssql' && /^\s*GO\s*$/im.test(codeOnly)) {
+    return { ok: false, reason: 'multi_statement' }
+  }
+  if (dialect === 'oracle' && /^\s*\/\s*$/m.test(codeOnly)) {
+    return { ok: false, reason: 'multi_statement' }
+  }
+
   const { tokens, trailingSemicolonPos } = scanTopLevelTokens(sql, dialect)
   const firstWordTok = tokens.find((t) => t.kind === 'word')
   if (!firstWordTok) {
@@ -326,6 +334,18 @@ export function injectSqlColumnFilter(
   const firstWord = firstWordTok.upper
   if (firstWord !== 'SELECT' && firstWord !== 'WITH') {
     return { ok: false, reason: 'not_select' }
+  }
+
+  const codeWithoutRowLockUpdate = codeOnly.replace(/\bFOR\s+(?:NO\s+KEY\s+)?UPDATE\b/gi, ' ')
+  if (
+    /\b(?:INSERT|UPDATE|DELETE|MERGE|DROP|TRUNCATE|ALTER|CREATE|CALL|EXEC|EXECUTE)\b/i.test(
+      codeWithoutRowLockUpdate
+    ) ||
+    /\bREPLACE\b(?!\s*\()/i.test(codeWithoutRowLockUpdate) ||
+    /\bINTO\s+(?:OUTFILE|DUMPFILE)\b/i.test(codeWithoutRowLockUpdate) ||
+    /\bSELECT\b[^;]*?\bINTO\b[^;]*?\bFROM\b/i.test(codeWithoutRowLockUpdate)
+  ) {
+    return { ok: false, reason: 'mutating_sql' }
   }
 
   // Ensure a top-level SELECT and FROM exist, and reject set operations (UNION/INTERSECT/EXCEPT/MINUS)
@@ -382,6 +402,9 @@ export function injectSqlColumnFilter(
     }
     if (selectIdx < 0) continue
 
+    if (fromIdx < 0 && tok.upper === 'INTO') {
+      return { ok: false, reason: 'mutating_sql' }
+    }
     if (fromIdx < 0 && tok.upper === 'FROM') {
       fromIdx = idx
       inFromSource = true

@@ -39,6 +39,7 @@ import {
   maskConnectionUriSecret,
   scrubSensitiveText,
 } from '../shared-sql-safety.js'
+import { formatRelativeTime as sharedFormatRelativeTime, t } from '../shared-i18n.js'
 
 export { analyzeDangerousSql, maskConnectionUriSecret }
 
@@ -413,13 +414,8 @@ export function formatRelativeTime(ts, nowMs = Date.now()) {
   const num = Number(ts)
   if (!Number.isFinite(num) || num <= 0) return ''
   const diffSec = Math.max(0, Math.floor((nowMs - num) / 1000))
-  if (diffSec < 15) return 'just now'
-  if (diffSec < 60) return `${diffSec}s ago`
-  const diffMin = Math.floor(diffSec / 60)
-  if (diffMin < 60) return `${diffMin}m ago`
-  const diffHr = Math.floor(diffMin / 60)
-  if (diffHr < 24) return `${diffHr}h ago`
-  return `${Math.floor(diffHr / 24)}d ago`
+  if (diffSec < 15) return t('common.justNow')
+  return sharedFormatRelativeTime(num, nowMs, 'narrow')
 }
 
 export function compactPathLabel(fullPath) {
@@ -484,11 +480,18 @@ export function buildPanelExportData({
   driver,
   primaryKeys,
   sourceRows,
+  sanitizeSpreadsheetFormulas = false,
 }) {
   const colNames = columns.map((c) => (typeof c === 'string' ? c : c.name))
   if (colNames.length === 0) return ''
   const qTable = quoteTableRef(tableName || 'table_name', schema, driver || 'postgres')
-  const readCell = (row, colIdx) => (Array.isArray(row) ? row[colIdx] : row[colNames[colIdx]])
+  const readCell = (row, colIdx) => {
+    if (Array.isArray(row)) return row[colIdx]
+    const key = colNames[colIdx]
+    return row && typeof row === 'object' && Object.prototype.hasOwnProperty.call(row, key)
+      ? row[key]
+      : undefined
+  }
 
   if (format === 'sql-insert') {
     const qCols = colNames.map((c) => quoteIdent(c, driver)).join(', ')
@@ -502,11 +505,12 @@ export function buildPanelExportData({
       .join('\n')
   }
   if (format === 'sql-update') {
-    const pkCols = primaryKeys && primaryKeys.length > 0 ? primaryKeys : [colNames[0]]
+    const hasExplicitPk = Array.isArray(primaryKeys) && primaryKeys.length > 0
+    const pkCols = hasExplicitPk ? primaryKeys : [colNames[0]]
     const pkSet = new Set(pkCols)
     const nonPkIndices = colNames.map((c, ci) => (!pkSet.has(c) ? ci : -1)).filter((ci) => ci >= 0)
     const setIndices = nonPkIndices.length > 0 ? nonPkIndices : colNames.map((_, ci) => ci)
-    return rows
+    const statements = rows
       .map((row, ri) => {
         const srcRow = Array.isArray(sourceRows) ? sourceRows[ri] : null
         const sets = setIndices
@@ -516,11 +520,21 @@ export function buildPanelExportData({
           .map((pk) => {
             const pkIdx = colNames.indexOf(pk)
             let v
-            if (srcRow && typeof srcRow === 'object' && !Array.isArray(srcRow) && pk in srcRow) {
+            if (
+              srcRow &&
+              typeof srcRow === 'object' &&
+              !Array.isArray(srcRow) &&
+              Object.prototype.hasOwnProperty.call(srcRow, pk)
+            ) {
               v = srcRow[pk]
             } else if (pkIdx >= 0) {
               v = readCell(row, pkIdx)
-            } else if (row && typeof row === 'object' && !Array.isArray(row) && pk in row) {
+            } else if (
+              row &&
+              typeof row === 'object' &&
+              !Array.isArray(row) &&
+              Object.prototype.hasOwnProperty.call(row, pk)
+            ) {
               v = row[pk]
             } else {
               v = null
@@ -533,19 +547,41 @@ export function buildPanelExportData({
         return `UPDATE ${qTable} SET ${sets} WHERE ${wheres};`
       })
       .join('\n')
+    if (!hasExplicitPk) {
+      return `-- WARNING: Table has no primary key; matching first column.\n${statements}`
+    }
+    return statements
   }
   const uniqueKeys = []
-  const keyCounts = new Map()
+  const usedKeys = new Set()
   for (const name of colNames) {
-    const count = (keyCounts.get(name) || 0) + 1
-    keyCounts.set(name, count)
-    uniqueKeys.push(count === 1 ? name : `${name}_${count}`)
+    if (!usedKeys.has(name)) {
+      usedKeys.add(name)
+      uniqueKeys.push(name)
+    } else {
+      let n = 2
+      while (usedKeys.has(`${name}_${n}`)) n++
+      const candidate = `${name}_${n}`
+      usedKeys.add(candidate)
+      uniqueKeys.push(candidate)
+    }
   }
   const projectRow = (row) => {
     const out = {}
     for (let ci = 0; ci < colNames.length; ci++) {
+      const key = uniqueKeys[ci]
       const v = readCell(row, ci)
-      out[uniqueKeys[ci]] = v === undefined ? null : v
+      const val = v === undefined ? null : v
+      if (key === '__proto__') {
+        Object.defineProperty(out, key, {
+          value: val,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        })
+      } else {
+        out[key] = val
+      }
     }
     return out
   }
@@ -553,10 +589,15 @@ export function buildPanelExportData({
   if (format === 'ndjson') return rows.map((r) => JSON.stringify(projectRow(r))).join('\n')
   if (format === 'csv' || format === 'tsv') {
     const delim = format === 'csv' ? ',' : '\t'
-    const esc = (text) =>
-      text.includes(delim) || text.includes('"') || text.includes('\n') || text.includes('\r')
+    const esc = (rawText) => {
+      const text =
+        sanitizeSpreadsheetFormulas && /^[\t\r\n ]*[=+\-@]/.test(rawText)
+          ? `'${rawText}`
+          : rawText
+      return text.includes(delim) || text.includes('"') || text.includes('\n') || text.includes('\r')
         ? `"${text.replace(/"/g, '""')}"`
         : text
+    }
     const head = colNames.map(esc).join(delim)
     const body = rows.map((row) =>
       colNames
@@ -569,7 +610,14 @@ export function buildPanelExportData({
     return [head, ...body].join('\n')
   }
   if (format === 'markdown') {
-    const escMd = (text) => text.replace(/\|/g, '\\|').replace(/\r\n|\r|\n/g, '<br>')
+    const escMd = (text) =>
+      text
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/\\/g, '\\\\')
+        .replace(/\|/g, '\\|')
+        .replace(/\r\n|\r|\n/g, '<br>')
     const head = `| ${colNames.map(escMd).join(' | ')} |`
     const sep = `| ${colNames.map(() => '---').join(' | ')} |`
     const body = rows.map(
@@ -906,21 +954,21 @@ export function formatDdlForDisplay(ddl) {
 
 export function buildCreateTableSql(tableName, cols, driver, schema) {
   if (driver === 'redis' || driver === 'mongodb') {
-    throw new Error(`CREATE TABLE SQL is not supported on ${driver}.`)
+    throw new Error(t('panel.core.errCreateUnsupported', { driver }))
   }
   const cleanName = String(tableName || '').trim()
-  if (!cleanName) throw new Error('Table name is required.')
-  if (FORBIDDEN_DEFAULT_TOKENS_RE.test(cleanName)) throw new Error('Table name contains invalid characters.')
-  if (!Array.isArray(cols) || cols.length === 0) throw new Error('At least one column is required.')
+  if (!cleanName) throw new Error(t('panel.core.errTableRequired'))
+  if (FORBIDDEN_DEFAULT_TOKENS_RE.test(cleanName)) throw new Error(t('panel.core.errTableInvalidChars'))
+  if (!Array.isArray(cols) || cols.length === 0) throw new Error(t('panel.core.errMinOneCol'))
   const seen = new Set()
   const pkCols = []
   const colLines = []
   for (const col of cols) {
     const cn = String(col.name || '').trim()
-    if (!cn) throw new Error('Column name cannot be empty.')
-    if (FORBIDDEN_DEFAULT_TOKENS_RE.test(cn)) throw new Error(`Column "${cn}" contains invalid characters.`)
+    if (!cn) throw new Error(t('panel.core.errColEmpty'))
+    if (FORBIDDEN_DEFAULT_TOKENS_RE.test(cn)) throw new Error(t('panel.core.errColInvalidChars', { col: cn }))
     const key = cn.toLowerCase()
-    if (seen.has(key)) throw new Error(`Duplicate column name "${cn}".`)
+    if (seen.has(key)) throw new Error(t('panel.core.errColDuplicate', { col: cn }))
     seen.add(key)
     const ct = validatePanelTypeSpec(col.dataType)
     if (col.isPrimaryKey) pkCols.push(cn)
@@ -955,8 +1003,8 @@ export function buildCreateTableSql(tableName, cols, driver, schema) {
 export function buildCreateObjectCommand(tableName, cols, driver, schema) {
   if (driver === 'mongodb') {
     const cleanName = String(tableName || '').trim()
-    if (!cleanName) throw new Error('Collection name is required.')
-    if (FORBIDDEN_DEFAULT_TOKENS_RE.test(cleanName)) throw new Error('Collection name contains invalid characters.')
+    if (!cleanName) throw new Error(t('panel.core.errCollectionRequired'))
+    if (FORBIDDEN_DEFAULT_TOKENS_RE.test(cleanName)) throw new Error(t('panel.core.errCollectionInvalidChars'))
     return `db.createCollection(${JSON.stringify(cleanName)});`
   }
   return buildCreateTableSql(tableName, cols, driver, schema)
@@ -965,7 +1013,7 @@ export function buildCreateObjectCommand(tableName, cols, driver, schema) {
 export function buildTruncateOrDropSql(action, obj, driver) {
   if (driver === 'mongodb') {
     const cleanName = String(obj?.name || '').trim()
-    if (!cleanName) throw new Error('Collection name is required.')
+    if (!cleanName) throw new Error(t('panel.core.errCollectionRequired'))
     const colCall = `db.getCollection(${JSON.stringify(cleanName)})`
     return action === 'truncate' ? `${colCall}.deleteMany({});` : `${colCall}.drop();`
   }
@@ -1538,14 +1586,17 @@ function findPanelSqliteRebuildBlockers(draft, driver, isRebuild = requiresPanel
       ...Array.from(activeSelfRefCols.values()),
     ]
     if (blockingRefs.length > 0) {
-      const fkKindLabel =
+      const errKey =
         externalInbound.length > 0 && activeSelfRefCols.size > 0
-          ? 'inbound and self-referencing foreign key(s)'
+          ? 'panel.core.errD1RebuildBothFks'
           : activeSelfRefCols.size > 0
-            ? 'self-referencing foreign key(s)'
-            : 'inbound foreign key(s)'
+            ? 'panel.core.errD1RebuildSelfFks'
+            : 'panel.core.errD1RebuildInboundFks'
       blockers.push(
-        `Cloudflare D1 table rebuild is blocked while ${fkKindLabel} reference "${origTbl}" (${blockingRefs.join(', ')}). Drop or migrate referencing foreign keys before rebuilding on D1.`
+        t(errKey, {
+          table: origTbl,
+          refs: blockingRefs.join(', '),
+        })
       )
     }
   }
@@ -1557,7 +1608,11 @@ function findPanelSqliteRebuildBlockers(draft, driver, isRebuild = requiresPanel
     if (resolved.originalCount >= 2 && resolved.missingCols.length > 0) {
       const kindLabel = isUniqueConstraint ? 'constraint' : 'index'
       blockers.push(
-        `Cannot silently narrow composite UNIQUE ${kindLabel} "${idx.name || 'UNIQUE'}" after dropping column(s): ${resolved.missingCols.join(', ')}. Delete the UNIQUE ${kindLabel} explicitly before dropping its columns.`
+        t('panel.core.errUniqueNarrow', {
+          kind: kindLabel,
+          name: idx.name || 'UNIQUE',
+          cols: resolved.missingCols.join(', '),
+        })
       )
     }
   }
@@ -1585,13 +1640,16 @@ function findPanelSqliteRebuildBlockers(draft, driver, isRebuild = requiresPanel
       const analysis = sharedAnalyzeSqliteTriggerReferences(trg.sql, origTbl, mutatedCols)
       if (analysis.referencedIdents.length > 0) {
         blockers.push(
-          `Trigger "${trgName}" references renamed or deleted column(s) (${analysis.referencedIdents.join(', ')}). Update or drop the trigger before rebuilding this table.`
+          t('panel.core.errTriggerCols', {
+            name: trgName,
+            cols: analysis.referencedIdents.join(', '),
+          })
         )
       } else if (tableRenamed && (!isRebuild || analysis.referencesOrigTableInBody || !analysis.onTargetMatchesOrigTable)) {
         blockers.push(
           !isRebuild
-            ? `Trigger "${trgName}" exists on "${origTbl}". Direct table rename to "${nextTbl}" does not recreate triggers; update or drop the trigger before renaming.`
-            : `Trigger "${trgName}" references renamed table "${origTbl}". Drop or recreate the trigger manually after renaming the table.`
+            ? t('panel.core.errTriggerRenameNoRebuild', { name: trgName, from: origTbl, to: nextTbl })
+            : t('panel.core.errTriggerRenameRebuild', { name: trgName, from: origTbl })
         )
       }
     }
@@ -1602,15 +1660,13 @@ function findPanelSqliteRebuildBlockers(draft, driver, isRebuild = requiresPanel
       if (!col.isGenerated) continue
       const expr = String(col.generatedExpression || '').trim()
       if (!expr) {
-        blockers.push(
-          `Generated column "${col.name}" is missing its SQL expression and cannot be safely preserved during table rebuild.`
-        )
+        blockers.push(t('panel.core.errGeneratedMissingExpr', { col: col.name }))
         continue
       }
       const refs = findPanelReferencedSqliteColumns(expr, changedColMap)
       if (refs.length > 0) {
         blockers.push(
-          `Generated column "${col.name}" references renamed or dropped column(s) (${refs.join(', ')}); update or drop the generated column before rebuilding this table.`
+          t('panel.core.errGeneratedColRefs', { col: col.name, cols: refs.join(', ') })
         )
       }
     }
@@ -1622,7 +1678,7 @@ function findPanelSqliteRebuildBlockers(draft, driver, isRebuild = requiresPanel
         const refs = findPanelReferencedSqliteColumns(trimmedChk, changedColMap)
         if (refs.length > 0) {
           blockers.push(
-            `CHECK constraint "${trimmedChk}" references renamed or dropped column(s) (${refs.join(', ')}); update table constraints before rebuilding this table.`
+            t('panel.core.errCheckRefs', { expr: trimmedChk, cols: refs.join(', ') })
           )
         }
       }
@@ -1631,23 +1687,19 @@ function findPanelSqliteRebuildBlockers(draft, driver, isRebuild = requiresPanel
     for (const idx of draft.indexes || []) {
       if (idx.status === 'deleted' || idx.isPrimary) continue
       if (idx.isExpression) {
-        blockers.push(
-          `Expression index "${idx.name}" cannot be reconstructed safely during a SQLite table rebuild. Drop the expression index before rebuilding and recreate it afterwards.`
-        )
+        blockers.push(t('panel.core.errExprIndexRebuild', { name: idx.name }))
         continue
       }
       if (idx.partial) {
         const whereSql = String(idx.whereClause || '').trim()
         if (!whereSql) {
-          blockers.push(
-            `Partial index "${idx.name}" is missing its WHERE predicate and cannot be preserved safely during table rebuild.`
-          )
+          blockers.push(t('panel.core.errPartialIndexRebuild', { name: idx.name }))
           continue
         }
         const refs = findPanelReferencedSqliteColumns(whereSql, changedColMap)
         if (refs.length > 0) {
           blockers.push(
-            `Partial index "${idx.name}" WHERE clause references renamed or dropped column(s) (${refs.join(', ')}); drop or update the index before rebuilding this table.`
+            t('panel.core.errPartialIndexRefs', { name: idx.name, cols: refs.join(', ') })
           )
         }
       }
@@ -1704,15 +1756,15 @@ export function buildPanelMigrationSql(draft, driver) {
   if (count === 0) return []
   const origTable = draft.originalTableName.trim()
   const finalTable = (draft.tableName || origTable).trim()
-  if (!origTable || !finalTable) throw new Error('Table name is required.')
+  if (!origTable || !finalTable) throw new Error(t('panel.core.errTableRequired'))
 
   const activeColsCheck = draft.columns.filter((c) => c.status !== 'deleted')
-  if (activeColsCheck.length === 0) throw new Error('Table must keep at least one column.')
+  if (activeColsCheck.length === 0) throw new Error(t('panel.core.errMinActiveCol'))
   const seenActive = new Set()
   for (const c of activeColsCheck) {
     const cn = String(c.name || '').trim()
-    if (!cn) throw new Error('Column name cannot be empty.')
-    if (seenActive.has(cn.toLowerCase())) throw new Error(`Duplicate column name "${cn}".`)
+    if (!cn) throw new Error(t('panel.core.errColEmpty'))
+    if (seenActive.has(cn.toLowerCase())) throw new Error(t('panel.core.errColDuplicate', { col: cn }))
     seenActive.add(cn.toLowerCase())
   }
 
@@ -1792,7 +1844,7 @@ export function buildPanelMigrationSql(draft, driver) {
       const col = getFkColName(draft, fk)
       const refTbl = String(fk.foreignTable || '').trim()
       const refCol = String(fk.foreignColumn || '').trim()
-      if (!col || !refTbl || !refCol) throw new Error('Foreign key requires local column, target table, and target column.')
+      if (!col || !refTbl || !refCol) throw new Error(t('panel.core.errFkMissingParts'))
       const fkName =
         String(fk.constraintName || '').trim() || `fk_${finalTable}_${col}_${refTbl}`.replace(/[^A-Za-z0-9_]/g, '_')
       const onDeleteNorm = PANEL_REF_ACTIONS.has(String(fk.onDelete || '').toUpperCase())
@@ -1935,7 +1987,7 @@ export function buildPanelMigrationSql(draft, driver) {
     if (col.status !== 'existing') continue
     const oldName = (col.originalName || col.name).trim()
     const newName = col.name.trim()
-    if (!newName) throw new Error('Column name cannot be empty.')
+    if (!newName) throw new Error(t('panel.core.errColEmpty'))
     if (oldName !== newName) {
       if (driver === 'mssql') {
         const prefix = draft.schema
@@ -2049,7 +2101,7 @@ export function buildPanelMigrationSql(draft, driver) {
   }
 
   if (pkMembershipChanged) {
-    if (driver === 'clickhouse') throw new Error('Modifying PRIMARY KEY in place is not supported on ClickHouse.')
+    if (driver === 'clickhouse') throw new Error(t('panel.core.errClickHousePkModify'))
     const nextPkCols = activeColsCheck.filter((c) => c.isPrimaryKey).map((c) => quoteIdent(c.name.trim(), driver))
     const hadOrigPk = draft.columns.some((c) => c.status !== 'new' && c.originalIsPrimaryKey)
     if (driver === 'postgres' || driver === 'cockroachdb') {
@@ -2083,7 +2135,7 @@ export function buildPanelMigrationSql(draft, driver) {
   for (const idx of draft.indexes) {
     if (idx.status !== 'new') continue
     const cols = getActiveIndexColNames(draft, idx)
-    if (!cols.length) throw new Error('Index must select at least one column.')
+    if (!cols.length) throw new Error(t('panel.core.errIndexMinCol'))
     const idxName =
       String(idx.name || '').trim() || `idx_${curTbl}_${cols.join('_')}`.replace(/[^A-Za-z0-9_]/g, '_')
     if (driver === 'clickhouse') {
@@ -2110,7 +2162,7 @@ export function buildPanelMigrationSql(draft, driver) {
     const col = getFkColName(draft, fk)
     const refTbl = String(fk.foreignTable || '').trim()
     const refCol = String(fk.foreignColumn || '').trim()
-    if (!col || !refTbl || !refCol) throw new Error('Foreign key requires local column, target table, and target column.')
+    if (!col || !refTbl || !refCol) throw new Error(t('panel.core.errFkMissingParts'))
     const fkName =
       String(fk.constraintName || '').trim() || `fk_${curTbl}_${col}_${refTbl}`.replace(/[^A-Za-z0-9_]/g, '_')
     const onDeleteNorm = PANEL_REF_ACTIONS.has(String(fk.onDelete || '').toUpperCase())
@@ -2153,7 +2205,7 @@ export function validatePanelStructDraft(draft, driver, knownTableNames = []) {
   if (driver === 'redis' || driver === 'mongodb') {
     return {
       valid: false,
-      errors: [`Visual SQL table structure migration is not supported on ${driver}.`],
+      errors: [t('panel.core.errMigrationUnsupported', { driver })],
       warnings: [],
       diffs: [],
       statements: [],
@@ -2162,35 +2214,35 @@ export function validatePanelStructDraft(draft, driver, knownTableNames = []) {
 
   const origTbl = String(draft.originalTableName || '').trim()
   const nextTbl = String(draft.tableName || '').trim()
-  if (!nextTbl) errors.push('Table name cannot be empty.')
+  if (!nextTbl) errors.push(t('panel.core.errTableNameEmpty'))
   else if (FORBIDDEN_DEFAULT_TOKENS_RE.test(nextTbl) || nextTbl.includes('\0')) {
-    errors.push('Table name contains invalid characters.')
+    errors.push(t('panel.core.errTableInvalidChars'))
   } else if (nextTbl !== origTbl) {
-    diffs.push(`Rename table: "${origTbl}" -> "${nextTbl}"`)
-    warnings.push(`Renaming "${origTbl}" to "${nextTbl}" may break queries referencing the old name.`)
+    diffs.push(t('panel.core.diffRenameTable', { from: origTbl, to: nextTbl }))
+    warnings.push(t('panel.core.warnRenameTable', { from: origTbl, to: nextTbl }))
   }
 
   const activeCols = draft.columns.filter((c) => c.status !== 'deleted')
-  if (activeCols.length === 0) errors.push('Table must keep at least one active column.')
+  if (activeCols.length === 0) errors.push(t('panel.core.errMinActiveColStruct'))
 
   const seenCols = new Map()
   for (const col of draft.columns) {
     const cn = String(col.name || '').trim()
     if (col.status === 'deleted') {
       const tgt = (col.originalName || cn).trim()
-      diffs.push(`- Drop column "${tgt}"`)
-      warnings.push(`Dropping column "${tgt}" permanently deletes all stored values in that column.`)
+      diffs.push(t('panel.core.diffDropCol', { col: tgt }))
+      warnings.push(t('panel.core.warnDropCol', { col: tgt }))
       continue
     }
-    if (!cn) errors.push('Column name cannot be empty.')
-    else if (FORBIDDEN_DEFAULT_TOKENS_RE.test(cn)) errors.push(`Column "${cn}" contains invalid SQL characters.`)
+    if (!cn) errors.push(t('panel.core.errColEmpty'))
+    else if (FORBIDDEN_DEFAULT_TOKENS_RE.test(cn)) errors.push(t('panel.core.errColInvalidSqlChars', { col: cn }))
     else {
       const key = cn.toLowerCase()
       const cCount = (seenCols.get(key) || 0) + 1
       seenCols.set(key, cCount)
-      if (cCount === 2) errors.push(`Duplicate column name "${cn}".`)
+      if (cCount === 2) errors.push(t('panel.core.errColDuplicate', { col: cn }))
     }
-    try { validatePanelTypeSpec(col.dataType) } catch (err) { errors.push(err?.message || 'Invalid column type.') }
+    try { validatePanelTypeSpec(col.dataType) } catch (err) { errors.push(err?.message || t('panel.core.errInvalidColType')) }
     const rawDef = String(col.defaultValue || '').trim()
     const origDef = String(col.originalDefaultValue || '').trim()
     const isUntouchedExistingDef =
@@ -2198,12 +2250,19 @@ export function validatePanelStructDraft(draft, driver, knownTableNames = []) {
       rawDef === origDef &&
       String(col.dataType || '').trim().toUpperCase() === String(col.originalDataType || '').trim().toUpperCase()
     if (rawDef && !isUntouchedExistingDef) {
-      try { normalizePanelDefaultExpr(rawDef, col.dataType) } catch (err) { errors.push(err?.message || 'Invalid default value.') }
+      try { normalizePanelDefaultExpr(rawDef, col.dataType) } catch (err) { errors.push(err?.message || t('panel.core.errInvalidDefault')) }
     }
     if (col.status === 'new') {
-      diffs.push(`+ Add column "${cn || '(unnamed)'}" ${col.dataType}${col.nullable ? '' : ' NOT NULL'}${rawDef ? ` DEFAULT ${rawDef}` : ''}`)
+      diffs.push(
+        t('panel.core.diffAddCol', {
+          col: cn || t('panel.struct.unnamed'),
+          type: col.dataType,
+          notNull: col.nullable ? '' : ' NOT NULL',
+          defaultExpr: rawDef ? ` DEFAULT ${rawDef}` : '',
+        })
+      )
     } else if (isPanelColDirty(col)) {
-      diffs.push(`~ Modify column "${cn || col.originalName}"`)
+      diffs.push(t('panel.core.diffModifyCol', { col: cn || col.originalName }))
     }
   }
 
@@ -2213,18 +2272,18 @@ export function validatePanelStructDraft(draft, driver, knownTableNames = []) {
   for (const idx of draft.indexes) {
     const idxName = String(idx.name || '').trim()
     if (idx.status === 'deleted') {
-      diffs.push(`- Drop index "${idx.originalName || idx.name}"`)
-      warnings.push(`Dropping index "${idx.originalName || idx.name}" removes index optimization.`)
+      diffs.push(t('panel.core.diffDropIdx', { name: idx.originalName || idx.name }))
+      warnings.push(t('panel.core.warnDropIdx', { name: idx.originalName || idx.name }))
       continue
     }
     const iCount = (seenIdx.get(idxName.toLowerCase()) || 0) + 1
     seenIdx.set(idxName.toLowerCase(), iCount)
     if (idx.status === 'new') {
-      if (!idxName) errors.push('New index name cannot be empty.')
-      else if (iCount === 2) errors.push(`Duplicate index name "${idxName}".`)
+      if (!idxName) errors.push(t('panel.core.errNewIdxEmpty'))
+      else if (iCount === 2) errors.push(t('panel.core.errDupIdx', { name: idxName }))
       const idxCols = getIndexColNames(draft, idx)
       if (idxCols.length === 0) {
-        errors.push('New index requires at least one column.')
+        errors.push(t('panel.core.errIdxMinCol'))
       } else {
         const missingCols = []
         if (Array.isArray(idx.columnRefs)) {
@@ -2233,7 +2292,7 @@ export function validatePanelStructDraft(draft, driver, knownTableNames = []) {
               const activeC = activeColById.get(ref.colId)
               if (!activeC || !String(activeC.name || '').trim()) {
                 const origC = draft.columns.find((c) => c.id === ref.colId)
-                missingCols.push(String(origC?.originalName || origC?.name || ref.fallbackName || '(unnamed)').trim())
+                missingCols.push(String(origC?.originalName || origC?.name || ref.fallbackName || t('panel.struct.unnamed')).trim())
               }
             } else if (!activeSet.has(ref.fallbackName)) {
               missingCols.push(ref.fallbackName)
@@ -2245,10 +2304,16 @@ export function validatePanelStructDraft(draft, driver, knownTableNames = []) {
           }
         }
         if (missingCols.length) {
-          errors.push(`Index "${idxName}" references missing/dropped column(s): ${missingCols.join(', ')}.`)
+          errors.push(t('panel.core.errIdxMissingCols', { name: idxName, cols: missingCols.join(', ') }))
         }
       }
-      diffs.push(`+ Create ${idx.unique ? 'UNIQUE ' : ''}index "${idx.name}" (${idxCols.join(', ')})`)
+      diffs.push(
+        t('panel.core.diffCreateIdx', {
+          unique: idx.unique ? 'UNIQUE ' : '',
+          name: idx.name,
+          cols: idxCols.join(', '),
+        })
+      )
     }
   }
 
@@ -2256,8 +2321,8 @@ export function validatePanelStructDraft(draft, driver, knownTableNames = []) {
   for (const fk of draft.foreignKeys) {
     const col = getFkColName(draft, fk)
     if (fk.status === 'deleted') {
-      diffs.push(`- Drop FK "${fk.constraintName || col}"`)
-      warnings.push(`Dropping FK "${fk.constraintName || col}" disables referential checking.`)
+      diffs.push(t('panel.core.diffDropFk', { name: fk.constraintName || col }))
+      warnings.push(t('panel.core.warnDropFk', { name: fk.constraintName || col }))
     } else if (fk.status === 'new') {
       const refTbl = String(fk.foreignTable || '').trim()
       const refCol = String(fk.foreignColumn || '').trim()
@@ -2265,14 +2330,14 @@ export function validatePanelStructDraft(draft, driver, knownTableNames = []) {
       const colValid = fk.columnId
         ? Boolean(fkColActive && String(fkColActive.name || '').trim())
         : Boolean(col && activeSet.has(col))
-      if (!col || !colValid) errors.push(`FK local column "${col || '(none)'}" missing.`)
-      if (!refTbl) errors.push('FK target table is required.')
+      if (!col || !colValid) errors.push(t('panel.core.errFkLocalMissing', { col: col || t('common.none') }))
+      if (!refTbl) errors.push(t('panel.core.errFkTargetTableReq'))
       else if (connTables.size > 0 && !connTables.has(refTbl.toLowerCase())) {
-        errors.push(`FK target table "${refTbl}" not found.`)
+        errors.push(t('panel.core.errFkTargetTableNotFound', { table: refTbl }))
       }
-      if (!refCol) errors.push('FK target column is required.')
-      if (driver === 'clickhouse') errors.push('ClickHouse does not support FOREIGN KEY constraints.')
-      diffs.push(`+ Add FK "${col}" -> "${refTbl}"("${refCol}")`)
+      if (!refCol) errors.push(t('panel.core.errFkTargetColReq'))
+      if (driver === 'clickhouse') errors.push(t('panel.core.errClickHouseNoFk'))
+      diffs.push(t('panel.core.diffAddFk', { col, refTable: refTbl, refCol }))
     }
   }
 
@@ -2288,13 +2353,9 @@ export function validatePanelStructDraft(draft, driver, knownTableNames = []) {
 
   if (isSqliteRebuild) {
     if (driver === 'd1') {
-      warnings.push(
-        'Cloudflare D1 Table Rebuild executes in a single D1 batch HTTP request with PRAGMA defer_foreign_keys = ON and server-side foreign key verification (D1 does not support BEGIN/COMMIT SQL statements).'
-      )
+      warnings.push(t('panel.core.warnD1Rebuild'))
     } else {
-      warnings.push(
-        'SQLite 12-Step Table Rebuild will recreate the table and copy surviving rows transactionally.'
-      )
+      warnings.push(t('panel.core.warnSqliteRebuild'))
     }
   }
 
@@ -2443,13 +2504,13 @@ export function scrubClientUrlCredentials(raw) {
 export function getPanelCreateTableRowAriaLabels(idx) {
   const n = idx + 1
   return {
-    name: `Column ${n} name`,
-    type: `Column ${n} type`,
-    typeToggle: `Choose type for column ${n}`,
-    primaryKey: `Column ${n} primary key`,
-    nullable: `Column ${n} nullable`,
-    defaultValue: `Column ${n} default value`,
-    remove: `Remove column ${n}`,
+    name: t('panel.modals.colRowNameAria', { n }),
+    type: t('panel.modals.colRowTypeAria', { n }),
+    typeToggle: t('panel.modals.colRowTypeToggleAria', { n }),
+    primaryKey: t('panel.modals.colRowPkAria', { n }),
+    nullable: t('panel.modals.colRowNullAria', { n }),
+    defaultValue: t('panel.modals.colRowDefaultAria', { n }),
+    remove: t('panel.modals.colRowRemoveAria', { n }),
   }
 }
 
@@ -2493,8 +2554,9 @@ export function isActionableTlsErrorMessage(message) {
 /**
  * Formats a connection-scoped message so users always see which database connection failed.
  */
-export function formatConnectionScopedMessage(conn, rawMessage, fallback = 'Connection error') {
-  const msg = String(rawMessage || '').trim() || fallback
+export function formatConnectionScopedMessage(conn, rawMessage, fallback) {
+  const resolvedFallback = fallback ?? t('panel.core.connErrorFallback')
+  const msg = String(rawMessage || '').trim() || resolvedFallback
   const name = typeof conn?.name === 'string' ? conn.name.trim() : ''
   if (!name) return msg
   const driverLabel =
@@ -2530,15 +2592,18 @@ export function summarizeSchemaErrors(connections, schemaErrors, latestConnId) {
     (latestConnId && entries.find(([cid]) => cid === latestConnId)) || entries[entries.length - 1]
   const [targetId, targetMsg] = preferredEntry
   const targetConn = connById.get(targetId)
-  const rawError = String(targetMsg || '').trim() || 'Failed to inspect schema'
+  const inspectFallback = t('panel.core.inspectSchemaFallback')
+  const rawError = String(targetMsg || '').trim() || inspectFallback
   if (entries.length === 1) {
     return {
       connectionId: targetId,
       rawError,
-      text: formatConnectionScopedMessage(targetConn, rawError, 'Failed to inspect schema'),
+      text: formatConnectionScopedMessage(targetConn, rawError, inspectFallback),
       failingIds: [targetId],
-      retryLabel: 'Retry',
-      editLabel: isActionableTlsErrorMessage(rawError) ? 'Change Encryption' : 'Edit',
+      retryLabel: t('common.retry'),
+      editLabel: isActionableTlsErrorMessage(rawError)
+        ? t('panel.core.changeEncryption')
+        : t('common.edit'),
       tlsRemedy: isActionableTlsErrorMessage(rawError),
     }
   }
@@ -2551,16 +2616,22 @@ export function summarizeSchemaErrors(connections, schemaErrors, latestConnId) {
   const shownNames = allNames.slice(0, MAX_DISPLAY_NAMES)
   const remaining = allNames.length - shownNames.length
   const namesSummary =
-    remaining > 0 ? `${shownNames.join(', ')}, +${remaining} more` : shownNames.join(', ')
+    remaining > 0
+      ? `${shownNames.join(', ')}, ${t('panel.core.moreNames', { count: remaining })}`
+      : shownNames.join(', ')
   const targetName = targetConn?.name || targetId
   const shortTarget = targetName.length > 16 ? `${targetName.slice(0, 15)}…` : targetName
   return {
     connectionId: targetId,
     rawError,
-    text: `${entries.length} connections failed (${namesSummary}) — ${formatConnectionScopedMessage(targetConn, rawError, 'Failed to inspect schema')}`,
+    text: t('panel.core.multiConnSchemaFailed', {
+      count: entries.length,
+      names: namesSummary,
+      firstError: formatConnectionScopedMessage(targetConn, rawError, inspectFallback),
+    }),
     failingIds: entries.map(([cid]) => cid),
-    retryLabel: 'Retry All',
-    editLabel: `Edit ${shortTarget}`,
+    retryLabel: t('panel.core.retryAll'),
+    editLabel: t('panel.core.editNamed', { name: shortTarget }),
     tlsRemedy: isActionableTlsErrorMessage(rawError),
   }
 }

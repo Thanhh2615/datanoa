@@ -22,6 +22,7 @@ import {
   createElapsedTimer,
   syncSelectTooltip,
 } from './panel-utils.js'
+import { formatNumber, t } from '../shared-i18n.js'
 
 const MSSQL_PANEL_TYPE_SUGGESTIONS = [
   'INT',
@@ -123,7 +124,7 @@ export function createPanelStructureController(ctx) {
     btn.className = 'struct-combo-toggle'
     btn.tabIndex = -1
     btn.disabled = Boolean(disabled)
-    btn.title = 'Choose type'
+    btn.title = t('panel.struct.chooseTypeTitle')
     btn.textContent = '▾'
 
     const openPop = () => {
@@ -275,8 +276,11 @@ export function createPanelStructureController(ctx) {
     if (applyBtn) {
       applyBtn.textContent =
         count > 0 && plan.errors.length > 0
-          ? `Fix Errors (${plan.errors.length}) [${count}]`
-          : `Review & Apply [${count}]`
+          ? t('panel.struct.fixErrorsBtn', {
+              errors: formatNumber(plan.errors.length),
+              count: formatNumber(count),
+            })
+          : t('panel.struct.reviewApplyCount', { count: formatNumber(count) })
       applyBtn.disabled = count === 0
     }
     const revertBtn = $('btnStructRevert')
@@ -286,7 +290,9 @@ export function createPanelStructureController(ctx) {
     if (valBanner && valText) {
       const showErr = count > 0 && plan.errors.length > 0
       valBanner.hidden = !showErr
-      valText.textContent = showErr ? `Validation Error(s):\n• ${plan.errors.join('\n• ')}` : ''
+      valText.textContent = showErr
+        ? t('panel.struct.validationErrors', { errors: plan.errors.join('\n• ') })
+        : ''
     }
     const previewDrawer = $('structPreviewDrawer')
     const previewCode = $('structPreviewCode')
@@ -296,10 +302,10 @@ export function createPanelStructureController(ctx) {
       previewDrawer.hidden = !state.structPreviewOpen
       if (state.structPreviewOpen && draft) {
         previewCode.textContent = plan.errors.length
-          ? plan.errors.map((e) => `-- Validation Error: ${e}`).join('\n')
+          ? plan.errors.map((e) => t('panel.struct.validationLineComment', { error: e })).join('\n')
           : plan.statements.length
             ? plan.statements.join('\n\n')
-            : '-- No staged structure changes yet.'
+            : t('panel.struct.noStagedSql')
       }
     }
   }
@@ -341,7 +347,7 @@ export function createPanelStructureController(ctx) {
     if (state.isMigrating || !state.activeConnectionId || !state.structDraft) return
     const conn = getActiveConn()
     if (conn?.readOnly) {
-      reportStructureConnectionError(state.activeConnectionId, 'Read-Only connection — cannot alter table structure.')
+      reportStructureConnectionError(state.activeConnectionId, t('panel.struct.roAlterBlocked'))
       return
     }
     const driver = conn?.driver || 'sqlite'
@@ -358,18 +364,23 @@ export function createPanelStructureController(ctx) {
     }
     pendingMigrationPlan = pinnedPlan
     $('confirmMigrationTitle').textContent = pinnedPlan.valid
-      ? `Confirm Migration — ${state.structDraft.originalTableName}`
-      : 'Fix Invalid Schema Changes'
-    $('confirmMigrationBadge').textContent = `${driver.toUpperCase()} · ${count} change(s)`
+      ? t('panel.struct.confirmMigrationName', { table: state.structDraft.originalTableName })
+      : t('panel.struct.fixErrorsTitle')
+    $('confirmMigrationBadge').textContent = t('panel.struct.migrationBadgeChanges', {
+      driver: driver.toUpperCase(),
+      count: formatNumber(count),
+    })
 
     const errEl = $('confirmMigrationErrors')
     errEl.hidden = pinnedPlan.errors.length === 0
-    errEl.textContent = pinnedPlan.errors.length ? `Blocking Errors:\n• ${pinnedPlan.errors.join('\n• ')}` : ''
+    errEl.textContent = pinnedPlan.errors.length
+      ? t('panel.struct.blockingErrors', { errors: pinnedPlan.errors.join('\n• ') })
+      : ''
 
     const warnEl = $('confirmMigrationWarnings')
     warnEl.hidden = pinnedPlan.warnings.length === 0
     warnEl.textContent = pinnedPlan.warnings.length
-      ? `Safety Warnings:\n• ${pinnedPlan.warnings.join('\n• ')}`
+      ? t('panel.struct.safetyWarnings', { warnings: pinnedPlan.warnings.join('\n• ') })
       : ''
 
     const diffEl = $('confirmMigrationDiffs')
@@ -378,7 +389,7 @@ export function createPanelStructureController(ctx) {
 
     $('confirmMigrationSql').textContent = pinnedPlan.statements.length
       ? pinnedPlan.statements.join('\n\n')
-      : '-- Resolve errors above to generate valid migration SQL.'
+      : t('panel.struct.resolveErrorsSql')
 
     const execBtn = $('confirmMigrationExecuteBtn')
     const hasDestructive =
@@ -386,7 +397,9 @@ export function createPanelStructureController(ctx) {
       state.structDraft.foreignKeys.some((f) => f.status === 'deleted')
     setButtonLoading(execBtn, false)
     execBtn.disabled = !pinnedPlan.valid || pinnedPlan.statements.length === 0
-    execBtn.textContent = pinnedPlan.valid ? 'Confirm & Execute' : 'Fix Errors to Apply'
+    execBtn.textContent = pinnedPlan.valid
+      ? t('panel.modals.migrationExecute')
+      : t('panel.struct.fixErrorsToApply')
     execBtn.className = `btn btn-sm ${hasDestructive ? 'btn-danger-solid' : 'btn-primary'}`
     if ($('cancelMigrationBtn')) $('cancelMigrationBtn').disabled = false
     if ($('copyMigrationSqlModalBtn')) $('copyMigrationSqlModalBtn').disabled = false
@@ -408,16 +421,17 @@ export function createPanelStructureController(ctx) {
             return
           }
           if (txStatus && (txStatus.active || (txStatus.supported && !txStatus.autoCommit))) {
-            const txErr =
-              'Cannot rebuild SQLite/LibSQL table while a manual transaction is active (SQLite ignores PRAGMA foreign_keys = OFF inside a transaction). Commit or rollback the transaction first.'
+            const txErr = t('panel.struct.txActiveError')
             if (!pinnedPlan.errors.includes(txErr)) {
               pinnedPlan.errors.push(txErr)
             }
             pinnedPlan.valid = false
             errEl.hidden = false
-            errEl.textContent = `Blocking Errors:\n• ${pinnedPlan.errors.join('\n• ')}`
+            errEl.textContent = t('panel.struct.blockingErrors', {
+              errors: pinnedPlan.errors.join('\n• '),
+            })
             execBtn.disabled = true
-            execBtn.textContent = 'Fix Errors to Apply'
+            execBtn.textContent = t('panel.struct.fixErrorsToApply')
           }
         })
         .catch(() => {})
@@ -446,7 +460,7 @@ export function createPanelStructureController(ctx) {
       closeMigrationConfirmModal(true)
       reportStructureConnectionError(
         state.activeConnectionId,
-        'Migration aborted: active connection or table changed after preview.'
+        t('panel.struct.migrationAborted')
       )
       return
     }
@@ -454,7 +468,7 @@ export function createPanelStructureController(ctx) {
       closeMigrationConfirmModal(true)
       reportStructureConnectionError(
         plan.targetConnId,
-        'Read-Only connection — cannot alter table structure.'
+        t('panel.struct.roAlterBlocked')
       )
       return
     }
@@ -476,16 +490,17 @@ export function createPanelStructureController(ctx) {
       errEl.hidden = true
       errEl.textContent = ''
     }
-    setButtonLoading(execBtn, true, 'Applying migration... (0.0s)')
+    setButtonLoading(execBtn, true, t('panel.struct.applyingElapsed', { elapsed: '0.0s' }))
     if (cancelBtn) cancelBtn.disabled = true
     if (copyBtn) copyBtn.disabled = true
     if ($('btnStructApply')) $('btnStructApply').disabled = true
     if ($('btnStructRevert')) $('btnStructRevert').disabled = true
 
     const stopTimer = createElapsedTimer((elapsed) => {
-      updateButtonLoadingLabel(execBtn, `Applying migration... (${elapsed})`)
+      updateButtonLoadingLabel(execBtn, t('panel.struct.applyingElapsed', { elapsed }))
     })
     const sql = plan.statements.join('\n')
+    let ddlDispatched = false
     try {
       if (isSqliteRebuild) {
         let txStatus
@@ -493,16 +508,15 @@ export function createPanelStructureController(ctx) {
           txStatus = await rpc('tx.status', { connectionId: targetConnId })
         } catch (err) {
           throw new Error(
-            `Cannot verify transaction status before SQLite/LibSQL table rebuild (${err?.message || String(err)}). Ensure no manual transaction is active and retry.`
+            t('panel.struct.txCheckFailed', { error: err?.message || String(err) })
           )
         }
         if (txStatus && (txStatus.active || (txStatus.supported && !txStatus.autoCommit))) {
-          throw new Error(
-            'Cannot rebuild SQLite/LibSQL table while a manual transaction is active (SQLite ignores PRAGMA foreign_keys = OFF inside a transaction). Commit or rollback the transaction first.'
-          )
+          throw new Error(t('panel.struct.txActiveError'))
         }
       }
       const queryId = `panel_migrate_${Date.now()}`
+      ddlDispatched = true
       await rpc(
         'query.run',
         { connectionId: targetConnId, queryId, sql },
@@ -528,7 +542,10 @@ export function createPanelStructureController(ctx) {
         state.structDraftKey = null
         state.structDraft = null
         state.structPreviewOpen = false
-        showBanner(`Applied ${plan.statements.length} schema change(s)`, 'success')
+        showBanner(
+          t('panel.struct.appliedChanges', { count: formatNumber(plan.statements.length) }),
+          'success'
+        )
         savePanelViewState()
         await loadSchema(targetConnId)
         if (
@@ -540,7 +557,9 @@ export function createPanelStructureController(ctx) {
           await loadTablePage(targetConnId, state.activeTable, 1, state.activeSchema)
         }
       } else if (getConnById(targetConnId)) {
-        const successMsg = `Applied ${plan.statements.length} schema change(s)`
+        const successMsg = t('panel.struct.appliedChanges', {
+          count: formatNumber(plan.statements.length),
+        })
         if (state.activeConnectionId === targetConnId) {
           showBanner(successMsg, 'success')
         } else if (typeof showConnectionBanner === 'function') {
@@ -561,9 +580,37 @@ export function createPanelStructureController(ctx) {
       const msg = err?.message || String(err)
       if (errEl) {
         errEl.hidden = false
-        errEl.textContent = `Migration Failed:\n${msg}`
+        errEl.textContent = t('panel.struct.migrationFailed', { error: msg })
       }
-      reportStructureConnectionError(targetConnId, `Schema migration failed: ${msg}`)
+      reportStructureConnectionError(
+        targetConnId,
+        t('panel.struct.migrationFailedBanner', { error: msg })
+      )
+      const mayPartialDdlCommit =
+        ddlDispatched &&
+        plan.statements.length > 1 &&
+        (driver === 'mysql' ||
+          driver === 'mariadb' ||
+          driver === 'mssql' ||
+          driver === 'oracle' ||
+          driver === 'clickhouse')
+      if (ddlDispatched && getConnById(targetConnId)) {
+        void loadSchema(targetConnId)
+        if (
+          state.activeConnectionId === targetConnId &&
+          state.activeTable === targetTable &&
+          (state.activeSchema || '') === (targetSchema || '')
+        ) {
+          if (mayPartialDdlCommit) {
+            state.structDraft = null
+            state.structDraftKey = null
+          }
+          void loadTableDetails(targetConnId, targetTable, targetSchema)
+        }
+      }
+      if (mayPartialDdlCommit && execBtn) {
+        execBtn.disabled = true
+      }
     }
   }
 
@@ -608,7 +655,13 @@ export function createPanelStructureController(ctx) {
           colTbl.textContent = ''
           const thead = document.createElement('thead')
           const hr = document.createElement('tr')
-          for (const h of ['Column', 'Type', 'PK', 'Null', 'Default']) {
+          for (const h of [
+            t('panel.struct.thColumn'),
+            t('panel.struct.thType'),
+            'PK', // i18n-ignore: Primary key SQL header abbreviation
+            'Null', // i18n-ignore: SQL NULLability header keyword
+            t('panel.struct.thDefault'),
+          ]) {
             const th = document.createElement('th')
             th.textContent = h
             hr.appendChild(th)
@@ -632,7 +685,9 @@ export function createPanelStructureController(ctx) {
         }
         $('structureIdxWrap').hidden = true
         $('structureFkWrap').hidden = true
-        $('structureDdlCode').textContent = `-- Loading schema for ${state.activeTable}...`
+        $('structureDdlCode').textContent = t('panel.struct.loadingSchemaComment', {
+          table: state.activeTable,
+        })
         return
       }
       const emptyBox = $('structureEmpty')
@@ -640,32 +695,31 @@ export function createPanelStructureController(ctx) {
       $('structureContent').hidden = true
       emptyBox.textContent = ''
       if (state.structureError && state.activeTable) {
-        const t = document.createElement('div')
-        t.className = 'empty-title'
-        t.style.color = 'var(--danger)'
-        t.textContent = `Failed to load schema for "${state.activeTable}"`
+        const tEl = document.createElement('div')
+        tEl.className = 'empty-title'
+        tEl.style.color = 'var(--danger)'
+        tEl.textContent = t('panel.struct.loadFailedTitle', { table: state.activeTable })
         const d = document.createElement('div')
         d.className = 'empty-desc'
         d.textContent = state.structureError
         const retryBtn = document.createElement('button')
         retryBtn.type = 'button'
         retryBtn.className = 'btn btn-primary btn-sm'
-        retryBtn.textContent = 'Retry'
+        retryBtn.textContent = t('common.retry')
         retryBtn.addEventListener('click', () => {
           if (state.activeConnectionId && state.activeTable) {
             void loadTableDetails(state.activeConnectionId, state.activeTable, state.activeSchema)
           }
         })
-        emptyBox.append(t, d, retryBtn)
+        emptyBox.append(tEl, d, retryBtn)
       } else {
-        const t = document.createElement('div')
-        t.className = 'empty-title'
-        t.textContent = 'No Table Selected'
+        const tEl = document.createElement('div')
+        tEl.className = 'empty-title'
+        tEl.textContent = t('panel.data.noTableTitle')
         const d = document.createElement('div')
         d.className = 'empty-desc'
-        d.textContent =
-          'Select a table in Explorer to inspect columns, primary keys, indexes, foreign keys, and live CREATE DDL.'
-        emptyBox.append(t, d)
+        d.textContent = t('panel.struct.emptyDesc')
+        emptyBox.append(tEl, d)
       }
       return
     }
@@ -742,10 +796,10 @@ export function createPanelStructureController(ctx) {
     const kv = $('structureKv')
     kv.textContent = ''
     const kvData = [
-      [isMongo ? 'Collection' : 'Table', details.name],
-      ['Primary Key', (details.primaryKey || []).join(', ') || 'None'],
+      [t(isMongo ? 'panel.struct.kvCollection' : 'panel.struct.kvTable'), details.name],
+      [t('panel.struct.kvPrimaryKey'), (details.primaryKey || []).join(', ') || t('common.none')],
       [
-        'Cols / Idx / FK',
+        t('panel.struct.kvCounts'),
         `${details.columns.length} / ${(details.indexes || []).length} / ${(details.foreignKeys || []).length}`,
       ],
     ]
@@ -765,16 +819,29 @@ export function createPanelStructureController(ctx) {
     $('structureDdlCode').textContent = details.ddl
       ? formatDdlForDisplay(details.ddl)
       : isMongo
-        ? '-- MongoDB collections are schemaless; inferred fields and indexes are shown below.'
-        : '-- DDL unavailable for this object.'
+        ? t('panel.struct.mongoSchemalessDdl')
+        : t('panel.struct.ddlUnavailable')
 
     const colTbl = $('structureColTable')
     colTbl.textContent = ''
     const thead = document.createElement('thead')
     const hr = document.createElement('tr')
     const colHeaders = canEditStructure
-      ? ['Column', 'Type', 'PK', 'Null', 'Default', 'Act']
-      : ['Column', 'Type', 'Key', 'Null', 'Default']
+      ? [
+          t('panel.struct.thColumn'),
+          t('panel.struct.thType'),
+          'PK', // i18n-ignore: Primary key SQL column header
+          'Null', // i18n-ignore: SQL NULLability column header
+          t('panel.struct.thDefault'),
+          t('panel.struct.thAct'),
+        ]
+      : [
+          t('panel.struct.thColumn'),
+          t('panel.struct.thType'),
+          t('panel.struct.thKey'),
+          'Null', // i18n-ignore: SQL NULLability column header
+          t('panel.struct.thDefault'),
+        ]
     for (const h of colHeaders) {
       const th = document.createElement('th')
       th.textContent = h
@@ -792,9 +859,9 @@ export function createPanelStructureController(ctx) {
         const vals = [
           c.name,
           c.nativeType || c.type,
-          c.isPrimaryKey ? 'PK' : '',
-          c.nullable ? 'YES' : 'NO',
-          c.defaultValue ?? 'NULL',
+          c.isPrimaryKey ? 'PK' : '', // i18n-ignore: Primary key SQL token
+          c.nullable ? t('panel.struct.nullableYes') : t('panel.struct.nullableNo'),
+          c.defaultValue ?? 'NULL', // i18n-ignore: SQL NULL default literal
         ]
         for (const v of vals) {
           const td = document.createElement('td')
@@ -916,12 +983,16 @@ export function createPanelStructureController(ctx) {
         defInp.className = 'struct-cell-input'
         defInp.value = col.defaultValue
         defInp.disabled = isFieldDisabled
-        defInp.placeholder = isGeneratedLocked ? 'GENERATED' : col.nullable ? 'NULL' : 'None'
+        defInp.placeholder = isGeneratedLocked
+          ? 'GENERATED' // i18n-ignore: SQL generated column keyword
+          : col.nullable
+            ? 'NULL' // i18n-ignore: SQL NULL keyword
+            : t('common.none')
         const clrBtn = document.createElement('button')
         clrBtn.type = 'button'
         clrBtn.className = 'struct-clear-btn'
         clrBtn.textContent = '×'
-        clrBtn.title = 'Clear Default'
+        clrBtn.title = t('panel.struct.clearDefaultTitle')
         clrBtn.hidden = !col.defaultValue || isFieldDisabled
 
         const syncDef = () => {
@@ -958,7 +1029,7 @@ export function createPanelStructureController(ctx) {
         actBtn.className = 'btn btn-sm'
         if (col.status === 'new') {
           actBtn.textContent = '×'
-          actBtn.title = 'Remove staged column'
+          actBtn.title = t('panel.struct.removeStagedColTitle')
           actBtn.addEventListener('click', () => {
             const p = draft.columns.indexOf(col)
             if (p !== -1) draft.columns.splice(p, 1)
@@ -966,13 +1037,13 @@ export function createPanelStructureController(ctx) {
             renderStructure()
           })
         } else if (col.status === 'deleted') {
-          actBtn.textContent = 'Undo'
+          actBtn.textContent = t('panel.struct.undo')
           actBtn.addEventListener('click', () => {
             col.status = 'existing'
             renderStructure()
           })
         } else {
-          actBtn.textContent = 'Drop'
+          actBtn.textContent = t('panel.struct.drop')
           actBtn.classList.add('btn-danger')
           actBtn.addEventListener('click', () => {
             col.status = 'deleted'
@@ -1001,7 +1072,7 @@ export function createPanelStructureController(ctx) {
         const note = document.createElement('div')
         note.className = 'muted'
         note.style.fontSize = '12px'
-        note.textContent = 'No indexes yet. Click + Index above to create an INDEX or UNIQUE KEY.'
+        note.textContent = t('panel.struct.noIndexes')
         idxList.appendChild(note)
       }
       for (const idx of items) {
@@ -1022,8 +1093,18 @@ export function createPanelStructureController(ctx) {
           const kindSel = document.createElement('select')
           kindSel.className = 'struct-cell-select'
           kindSel.style.width = 'auto'
-          const o1 = new Option('INDEX', 'index', !idx.unique, !idx.unique)
-          const o2 = new Option('UNIQUE', 'unique', Boolean(idx.unique), Boolean(idx.unique))
+          const o1 = new Option(
+            t('panel.struct.badgeIndex'),
+            'index',
+            !idx.unique,
+            !idx.unique
+          )
+          const o2 = new Option(
+            t('panel.struct.badgeUnique'),
+            'unique',
+            Boolean(idx.unique),
+            Boolean(idx.unique)
+          )
           kindSel.append(o1, o2)
           syncSelectTooltip(kindSel)
           kindSel.addEventListener('change', () => {
@@ -1057,7 +1138,7 @@ export function createPanelStructureController(ctx) {
             const isSelected = selectedIds.has(c.id)
             pill.className = `struct-col-pill${isSelected ? ' active' : ''}`
             pill.dataset.colId = c.id
-            pill.textContent = c.name.trim() || '(unnamed)'
+            pill.textContent = c.name.trim() || t('panel.struct.unnamed')
             pill.addEventListener('click', () => {
               const pos = idx.columnRefs.findIndex((r) => r.colId === c.id)
               if (pos !== -1) {
@@ -1087,10 +1168,10 @@ export function createPanelStructureController(ctx) {
           const b = document.createElement('span')
           b.className = idx.isUnique || idx.unique ? 'badge badge-ok' : 'badge badge-neutral'
           b.textContent = idx.isPrimary
-            ? 'PRIMARY'
+            ? t('panel.struct.badgePrimary')
             : idx.isUnique || idx.unique
-              ? 'UNIQUE'
-              : 'INDEX'
+              ? t('panel.struct.badgeUnique')
+              : t('panel.struct.badgeIndex')
           grp.appendChild(b)
           const isUniqueAutoIndex =
             idx.origin === 'u' ||
@@ -1106,7 +1187,7 @@ export function createPanelStructureController(ctx) {
             const dropBtn = document.createElement('button')
             dropBtn.type = 'button'
             dropBtn.className = 'btn btn-sm'
-            dropBtn.textContent = idx.status === 'deleted' ? 'Undo' : 'Drop'
+            dropBtn.textContent = idx.status === 'deleted' ? t('panel.struct.undo') : t('panel.struct.drop')
             dropBtn.addEventListener('click', () => {
               idx.status = idx.status === 'deleted' ? 'existing' : 'deleted'
               renderStructure()
@@ -1149,7 +1230,7 @@ export function createPanelStructureController(ctx) {
         const note = document.createElement('div')
         note.className = 'muted'
         note.style.fontSize = '12px'
-        note.textContent = 'No foreign keys yet. Click + FK above to link to another table.'
+        note.textContent = t('panel.struct.noFks')
         fkList.appendChild(note)
       }
       for (const fk of fks) {
@@ -1165,7 +1246,7 @@ export function createPanelStructureController(ctx) {
           for (const c of activeCols) {
             const isMatch = fk.columnId ? c.id === fk.columnId : c.name === fk.column
             if (isMatch) matchedFkCol = true
-            const opt = new Option(c.name.trim() || '(unnamed)', c.name, isMatch, isMatch)
+            const opt = new Option(c.name.trim() || t('panel.struct.unnamed'), c.name, isMatch, isMatch)
             opt.dataset.colId = c.id
             colSel.appendChild(opt)
           }
@@ -1197,13 +1278,15 @@ export function createPanelStructureController(ctx) {
             }
           )
           refTblComboWrap.style.flex = '1'
-          refTblInp.placeholder = connTables[0] ? `Target (${connTables[0]})` : 'Target table'
+          refTblInp.placeholder = connTables[0]
+            ? t('panel.struct.targetTableWithExample', { table: connTables[0] })
+            : t('panel.struct.targetTable')
 
           const refColInp = document.createElement('input')
           refColInp.type = 'text'
           refColInp.className = 'struct-cell-input'
           refColInp.value = fk.foreignColumn || 'id'
-          refColInp.placeholder = 'Target col'
+          refColInp.placeholder = t('panel.struct.targetCol')
           refColInp.addEventListener('input', () => {
             fk.foreignColumn = refColInp.value
             refreshPanelStructStageBar()
@@ -1251,13 +1334,13 @@ export function createPanelStructureController(ctx) {
           grp.style.gap = '4px'
           const b = document.createElement('span')
           b.className = 'badge badge-warn'
-          b.textContent = 'FK'
+          b.textContent = 'FK' // i18n-ignore: Foreign key SQL badge
           grp.appendChild(b)
           if (canEditStructure) {
             const dropBtn = document.createElement('button')
             dropBtn.type = 'button'
             dropBtn.className = 'btn btn-sm'
-            dropBtn.textContent = fk.status === 'deleted' ? 'Undo' : 'Drop'
+            dropBtn.textContent = fk.status === 'deleted' ? t('panel.struct.undo') : t('panel.struct.drop')
             dropBtn.addEventListener('click', () => {
               fk.status = fk.status === 'deleted' ? 'existing' : 'deleted'
               renderStructure()

@@ -33,7 +33,13 @@ import {
   getDefaultPortForDriver,
 } from '../drivers/common/engine-catalog'
 import type { SshHostKeyChallengeStore } from './ssh-host-key-challenge-store'
-import { appendActionableTlsErrorHint, scrubCredentialsInText } from './worker-utils'
+import {
+  appendActionableTlsErrorHint,
+  createHostError,
+  formatActionableWorkerErrorMessage,
+  sanitizeTlsFailure,
+  scrubCredentialsInText,
+} from './worker-utils'
 
 /** TCP engines that can be reached through an SSH bastion */
 const SSH_TUNNEL_ENGINES: ReadonlySet<DatabaseDriverType> = new Set(
@@ -79,23 +85,38 @@ export interface SessionManagerOptions {
   onSessionClosed?: (connectionId: string) => Promise<void> | void
 }
 
+const BUILTIN_DRIVER_ID_SET: ReadonlySet<string> = new Set(
+  BUILTIN_ENGINE_CATALOG.map((engine) => engine.id)
+)
+
 /** Default port for URL-based engines when the URL does not spell one out */
-function defaultUrlPort(driver: DatabaseDriverType, protocol: string): number {
-  if (driver === 'redis') return getDefaultPortForDriver('redis')
-  if (driver === 'mongodb') return getDefaultPortForDriver('mongodb')
+function defaultUrlPort(driver: string, protocol: string): number {
+  const norm = typeof driver === 'string' ? driver.trim().toLowerCase() : ''
+  if (norm === 'redis') return getDefaultPortForDriver('redis')
+  if (norm === 'mongodb') return getDefaultPortForDriver('mongodb')
   if (/^https:$/i.test(protocol)) return 443
   if (/^clickhouses:$/i.test(protocol)) return 8443
-  return getDefaultPortForDriver(driver)
+  if (/^http:$/i.test(protocol)) return 80
+  if (BUILTIN_DRIVER_ID_SET.has(norm)) {
+    return getDefaultPortForDriver(norm as DatabaseDriverType)
+  }
+  return getByodDefaultPort(norm)
 }
 
-function isUrlTunnelDriver(driver: DatabaseDriverType): boolean {
-  return (
-    driver === 'clickhouse' ||
-    driver === 'redis' ||
-    driver === 'mongodb' ||
-    driver === 'mssql' ||
-    driver === 'oracle'
-  )
+const URL_TUNNEL_DRIVERS: ReadonlySet<string> = new Set([
+  'clickhouse',
+  'redis',
+  'mongodb',
+  'mssql',
+  'oracle',
+  'elasticsearch',
+  'neo4j',
+  'custom',
+])
+
+function isUrlTunnelDriver(driver: string): boolean {
+  const norm = typeof driver === 'string' ? driver.trim().toLowerCase() : ''
+  return URL_TUNNEL_DRIVERS.has(norm)
 }
 
 function parseAdoNetServerTarget(
@@ -317,13 +338,14 @@ export function resolveSshTunnelTarget(profile: ConnectionProfile): {
     }
   }
 
+  const normDriver = typeof profile.driver === 'string' ? profile.driver.trim().toLowerCase() : ''
   return {
     targetHost: rawHost || 'localhost',
     targetPort:
       explicitPort ??
-      (isByodDriverId(profile.driver)
-        ? getByodDefaultPort(profile.driver)
-        : getDefaultPortForDriver(profile.driver)),
+      (BUILTIN_DRIVER_ID_SET.has(normDriver)
+        ? getDefaultPortForDriver(normDriver as DatabaseDriverType)
+        : getByodDefaultPort(normDriver)),
   }
 }
 
@@ -432,6 +454,7 @@ export class SessionManager {
   private readonly pendingSessions = new Map<string, Promise<IDatabaseSession>>()
   private readonly activeTunnels = new Set<SshTunnelHandle>()
   private readonly tunnelOwners = new Map<SshTunnelHandle, string>()
+  private readonly tunnelGenerations = new Map<SshTunnelHandle, number>()
   private readonly healthPolicies = new Map<string, HealthPolicy>()
   private readonly generations = new Map<string, number>()
   private readonly connectionMutationChains = new Map<string, Promise<void>>()
@@ -470,8 +493,10 @@ export class SessionManager {
     return (this.generations.get(connectionId) ?? 0) + this.globalGeneration
   }
 
-  private bumpGeneration(connectionId: string): void {
-    this.generations.set(connectionId, (this.generations.get(connectionId) ?? 0) + 1)
+  private bumpGeneration(connectionId: string): number {
+    const next = (this.generations.get(connectionId) ?? 0) + 1
+    this.generations.set(connectionId, next)
+    return next
   }
 
   /**
@@ -481,7 +506,7 @@ export class SessionManager {
   async withConnectionMutation<T>(connectionId: string, fn: () => Promise<T>): Promise<T> {
     this.bumpGeneration(connectionId)
     const prev = this.connectionMutationChains.get(connectionId) ?? Promise.resolve()
-    let release!: () => void
+    let release: () => void = () => {}
     const next = new Promise<void>((resolve) => {
       release = resolve
     })
@@ -511,7 +536,7 @@ export class SessionManager {
       return await fn()
     }
     const prev = this.storageOpChain
-    let release!: () => void
+    let release: () => void = () => {}
     const next = new Promise<void>((resolve) => {
       release = resolve
     })
@@ -639,7 +664,8 @@ export class SessionManager {
       status = undefined
     }
     if (status !== 'os-keyring') {
-      throw new Error(
+      throw createHostError(
+        'unavailable',
         'Cannot save credentials securely because Orca OS keyring protection is unavailable on this machine.'
       )
     }
@@ -870,7 +896,18 @@ export class SessionManager {
       }
       this.getOrCreateHealthPolicy(connectionId).recordFailure('Session is no longer alive')
       this.activeSessions.delete(connectionId)
-      void existing.close().catch(() => {})
+      if (this.onSessionClosed) {
+        try {
+          await this.onSessionClosed(connectionId)
+        } catch {
+          // Best-effort dead-session cleanup
+        }
+      }
+      try {
+        await this.closeWithGrace(() => existing.close())
+      } catch {
+        // Best-effort dead-session close
+      }
     }
 
     const retryToken =
@@ -952,14 +989,16 @@ export class SessionManager {
     return buildTunnelProxiedProfile(profile, tunnel)
   }
 
-  private trackTunnel(tunnel: SshTunnelHandle, ownerId: string): void {
+  private trackTunnel(tunnel: SshTunnelHandle, ownerId: string, generation: number): void {
     this.activeTunnels.add(tunnel)
     this.tunnelOwners.set(tunnel, ownerId)
+    this.tunnelGenerations.set(tunnel, generation)
   }
 
   private async releaseTunnel(tunnel: SshTunnelHandle): Promise<void> {
     this.activeTunnels.delete(tunnel)
     this.tunnelOwners.delete(tunnel)
+    this.tunnelGenerations.delete(tunnel)
     try {
       await tunnel.close()
     } catch (e) {
@@ -969,9 +1008,17 @@ export class SessionManager {
   }
 
   /** Closes any tunnel already forwarding for a connection invalidated mid-`createSession` */
-  private async closeOwnedTunnels(connectionId: string): Promise<void> {
+  private async closeOwnedTunnels(
+    connectionId: string,
+    maxGenerationExclusive?: number
+  ): Promise<void> {
     const owned = Array.from(this.tunnelOwners)
-      .filter(([, ownerId]) => ownerId === connectionId)
+      .filter(
+        ([tunnel, ownerId]) =>
+          ownerId === connectionId &&
+          (maxGenerationExclusive === undefined ||
+            (this.tunnelGenerations.get(tunnel) ?? -1) < maxGenerationExclusive)
+      )
       .map(([tunnel]) => tunnel)
     await Promise.all(owned.map(async (tunnel) => await this.releaseTunnel(tunnel)))
   }
@@ -1198,7 +1245,7 @@ export class SessionManager {
     const target = this.resolveTunnelTarget(profile)
     const tunnelSni = profile.tlsServername?.trim() || target.targetHost
     const tunnel = await this.openTrackedSshTunnel(profile, target, extraSecrets, retryToken)
-    this.trackTunnel(tunnel, profile.id)
+    this.trackTunnel(tunnel, profile.id, this.getGeneration(profile.id))
     try {
       const proxied = this.buildProxiedProfile(profile, tunnel)
       const tlsOpts = this.buildDriverTlsOptions(extraSecrets, tunnelSni)
@@ -1291,7 +1338,7 @@ export class SessionManager {
         retryToken,
       })
     }
-    this.trackTunnel(tunnel, profile.id)
+    this.trackTunnel(tunnel, profile.id, expectedGen)
     const superseded = (): Error =>
       new Error(`SSH tunnel for '${profile.id}' was superseded by close/update`)
 
@@ -1361,22 +1408,68 @@ export class SessionManager {
     sshChallenge?: SshHostKeyChallenge
   }> {
     const useRetryScope = this.shouldTunnel(profile)
-    const scopeKey = useRetryScope ? this.resolveSshPinScopeKey(profile, extraSecrets) : ''
-    const hopSignature = useRetryScope ? this.buildSshHopChainSignature(profile) : ''
-    const retryToken =
-      useRetryScope && this.challengeStore
-        ? this.challengeStore.beginRetryScope(scopeKey, hopSignature, extraSecrets?.sshRetryToken)
-        : undefined
+    let scopeKey = ''
+    let hopSignature = ''
+    let retryToken: string | undefined
     let keepRetryPins = false
     try {
+      if (useRetryScope) {
+        scopeKey = this.resolveSshPinScopeKey(profile, extraSecrets)
+        hopSignature = this.buildSshHopChainSignature(profile)
+        retryToken = this.challengeStore
+          ? this.challengeStore.beginRetryScope(scopeKey, hopSignature, extraSecrets?.sshRetryToken)
+          : undefined
+      }
       const driver = await this.resolveDriver(profile.driver)
       const outcome = await this.withTunnel(
         profile,
         extraSecrets,
         async (target, tlsOptions) => {
-          const res = await driver.testConnection(target, secret, tlsOptions)
+          let res: { ok: boolean; message?: string; tlsFailure?: TlsFailure }
+          let caughtDriverErr: unknown
+          let existingTlsFailure: TlsFailure | undefined
+          try {
+            const rawRes: unknown = await driver.testConnection(target, secret, tlsOptions)
+            if (!rawRes || typeof rawRes !== 'object' || Array.isArray(rawRes)) {
+              res = { ok: false, message: 'Driver testConnection returned an invalid result' }
+            } else {
+              const rec = rawRes as Record<string, unknown>
+              const normMsg =
+                rec.message === undefined
+                  ? undefined
+                  : typeof rec.message === 'string'
+                    ? rec.message
+                    : String(rec.message)
+              existingTlsFailure = sanitizeTlsFailure(rec.tlsFailure)
+              res = {
+                ok: Boolean(rec.ok),
+                ...(normMsg !== undefined ? { message: normMsg } : {}),
+                ...(existingTlsFailure ? { tlsFailure: existingTlsFailure } : {}),
+              }
+            }
+          } catch (driverErr: unknown) {
+            if (driverErr instanceof SshHostKeyVerificationError) {
+              throw driverErr
+            }
+            caughtDriverErr = driverErr
+            if (driverErr && typeof driverErr === 'object' && 'tlsFailure' in driverErr) {
+              existingTlsFailure = sanitizeTlsFailure(
+                (driverErr as { tlsFailure?: unknown }).tlsFailure
+              )
+            }
+            const rawDriverMsg =
+              driverErr instanceof Error ? driverErr.message : String(driverErr)
+            res = {
+              ok: false,
+              message: formatActionableWorkerErrorMessage(
+                rawDriverMsg || 'Connection test failed',
+                driverErr
+              ),
+              ...(existingTlsFailure ? { tlsFailure: existingTlsFailure } : {}),
+            }
+          }
           if (res.ok) {
-            return res as { ok: boolean; message?: string; tlsFailure?: TlsFailure }
+            return res
           }
           const probeHost =
             typeof target.host === 'string' && target.host.trim()
@@ -1390,16 +1483,18 @@ export class SessionManager {
               : TCP_TLS_PROBE_DRIVERS.has(profile.driver)
                 ? this.resolveTunnelTarget(profile).targetPort
                 : 0
-          const tlsFailure = await this.maybeDiagnoseConnectionTlsFailure(
-            profile,
-            probeHost,
-            probePort,
-            tlsOptions?.tlsServername ?? probeHost,
-            new Error(res.message || 'Connection test failed')
-          )
+          const diagnosedTlsFailure =
+            existingTlsFailure ??
+            (await this.maybeDiagnoseConnectionTlsFailure(
+              profile,
+              probeHost,
+              probePort,
+              tlsOptions?.tlsServername ?? probeHost,
+              caughtDriverErr ?? new Error(res.message || 'Connection test failed')
+            ))
           return {
             ...res,
-            ...(tlsFailure ? { tlsFailure } : {}),
+            ...(diagnosedTlsFailure ? { tlsFailure: diagnosedTlsFailure } : {}),
           }
         },
         retryToken
@@ -1440,25 +1535,35 @@ export class SessionManager {
           sshChallenge: enhanced.sshChallenge,
         }
       }
+      const rawMsg = err instanceof Error ? err.message : String(err)
       if (profile.id) {
-        const msg = scrubCredentialsInText(err instanceof Error ? err.message : String(err))
-        this.getOrCreateHealthPolicy(profile.id).recordFailure(msg)
+        this.getOrCreateHealthPolicy(profile.id).recordFailure(scrubCredentialsInText(rawMsg))
       }
-      const tlsFailure =
+      const tlsFailure = sanitizeTlsFailure(
         err && typeof err === 'object' && 'tlsFailure' in err
-          ? (err as { tlsFailure?: TlsFailure }).tlsFailure
+          ? (err as { tlsFailure?: unknown }).tlsFailure
           : undefined
+      )
       if (tlsFailure) {
-        const rawMsg = err instanceof Error ? err.message : String(err)
         return {
           ok: false,
-          message: appendActionableTlsErrorHint(scrubCredentialsInText(rawMsg)),
+          message: formatActionableWorkerErrorMessage(rawMsg || 'Connection test failed', err),
           tlsFailure,
         }
       }
-      throw err
+      const isUnknownDriverWithoutManager =
+        !this.driverManager &&
+        !BUILTIN_ENGINE_CATALOG.some((e) => e.id === profile.driver) &&
+        !isByodDriverId(profile.driver)
+      if (isUnknownDriverWithoutManager) {
+        throw err
+      }
+      return {
+        ok: false,
+        message: formatActionableWorkerErrorMessage(rawMsg || 'Connection test failed', err),
+      }
     } finally {
-      if (useRetryScope) {
+      if (useRetryScope && scopeKey) {
         this.challengeStore?.endRetryScope(scopeKey, {
           keepPins: keepRetryPins,
           hopSignature,
@@ -1497,7 +1602,7 @@ export class SessionManager {
    * clean protocol shutdown (e.g. PG Terminate / MySQL COM_QUIT / rollback) succeeds.
    */
   async closeSession(connectionId: string): Promise<void> {
-    this.bumpGeneration(connectionId)
+    const closedAtGen = this.bumpGeneration(connectionId)
     this.pendingSessions.delete(connectionId)
     this.healthPolicies.delete(connectionId)
     if (this.onSessionClosed) {
@@ -1517,7 +1622,7 @@ export class SessionManager {
         this.orca.log(`[SessionManager] Error closing session [${connectionId}]: ${msg}`)
       }
     }
-    await this.closeOwnedTunnels(connectionId)
+    await this.closeOwnedTunnels(connectionId, closedAtGen)
   }
 
   /**

@@ -658,7 +658,7 @@ interface DatanoaPluginRequests {
     }
   }
   'connection.parseUri': {
-    input: { uri?: string; candidateId?: string }
+    input: { uri?: string; candidateId?: string; preferredDriver?: string }
     output: ParsedConnectionUriResult
   }
   'schema.listObjects': {

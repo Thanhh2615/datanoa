@@ -1,3 +1,5 @@
+import type { I18nKey } from './shared-i18n'
+
 export type SqlDiagnosticSeverity = 'error' | 'warning'
 
 export interface SqlDiagnostic {
@@ -6,6 +8,8 @@ export interface SqlDiagnostic {
   severity: SqlDiagnosticSeverity
   code: string
   message: string
+  messageKey?: I18nKey
+  messageParams?: Record<string, string | number | boolean | null | undefined>
   suggestion?: string
 }
 

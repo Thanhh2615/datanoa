@@ -210,9 +210,10 @@ function scrubLibsqlErrorText(input: string): string {
 }
 
 function resolveLibsqlPipelineUrl(profile: ConnectionProfile, authToken?: string): string {
+  const wantsPlaintext = profile.ssl === false || profile.sslMode === 'disable'
   let raw = (profile.url || '').trim()
   if (!raw && profile.host) {
-    const proto = profile.ssl === false ? 'http' : 'https'
+    const proto = wantsPlaintext ? 'http' : 'https'
     const isDefaultPort =
       !profile.port ||
       (proto === 'https' && profile.port === 443) ||
@@ -225,7 +226,7 @@ function resolveLibsqlPipelineUrl(profile: ConnectionProfile, authToken?: string
     throw new DatabaseDriverError('Missing LibSQL URL or host', 'invalid_params', 'libsql')
   }
 
-  const preferredProto = profile.ssl === false ? 'http' : 'https'
+  const preferredProto = wantsPlaintext ? 'http' : 'https'
   if (/^libsql:\/\//i.test(raw)) {
     raw = raw.replace(/^libsql:\/\//i, `${preferredProto}://`)
   } else if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw)) {
@@ -603,7 +604,14 @@ export class LibsqlSession implements IDatabaseSession {
     let fetchedResponse: Response | null = null
     try {
       const parsedTarget = new URL(targetUrl)
-      if (this.tlsOptions !== undefined && parsedTarget.protocol === 'https:') {
+      if (this.tlsOptions !== undefined) {
+        if (parsedTarget.protocol !== 'https:') {
+          throw new DatabaseDriverError(
+            'Refusing to send LibSQL request over plaintext HTTP when TLS options are explicitly configured.',
+            'TLS_REQUIRED',
+            'libsql'
+          )
+        }
         const res = await sendLibsqlHttpsPost(
           parsedTarget,
           headers,

@@ -3,6 +3,7 @@
 
 import type { DatabaseDriverType, ForeignKeyInfo } from '../protocol.js'
 import { formatSqlInList, formatSqlLiteral } from '../drivers/common/sql-tools.js'
+import { t, tp } from '../shared-i18n.js'
 import type { SelectionSummary } from './grid-selection.js'
 import type { ColumnHeaderFilterOp } from './sql-column-filter.js'
 import {
@@ -132,61 +133,70 @@ export function buildGridCellContextMenu(opts: GridCellContextMenuOptions): HTML
     menu.appendChild(sep)
   }
 
-  addItem(isMultiCell ? `Copy (${summary.cellCount} cells TSV)` : 'Copy Cell (TSV)', false, () => {
-    copySelection('tsv')
-    onNotify?.(
-      isMultiCell ? `Copied ${summary.cellCount} cells (TSV)` : `Copied ${columnName} to clipboard`
-    )
-  })
+  addItem(
+    isMultiCell
+      ? t('studio.gridMenu.copyCellsTsv', { count: summary.cellCount })
+      : t('studio.gridMenu.copyCellTsv'),
+    false,
+    () => {
+      copySelection('tsv')
+      onNotify?.(
+        isMultiCell
+          ? t('studio.gridMenu.copiedCellsTsv', { count: summary.cellCount })
+          : t('studio.gridMenu.copiedCell', { column: columnName })
+      )
+    }
+  )
 
-  addItem('Copy with Headers (TSV)', false, () => {
+  addItem(t('studio.gridMenu.copyWithHeadersTsv'), false, () => {
     copySelection('tsv-headers')
-    onNotify?.('Copied selection with headers (TSV)')
+    onNotify?.(t('studio.gridMenu.copiedTsvHeaders'))
   })
 
-  addItem('Copy as CSV', false, () => {
+  addItem(t('studio.gridMenu.copyCsv'), false, () => {
     copySelection('csv')
-    onNotify?.('Copied selection as CSV')
+    onNotify?.(t('studio.gridMenu.copiedCsv'))
   })
 
-  addItem('Copy as JSON', false, () => {
+  addItem(t('studio.gridMenu.copyJson'), false, () => {
     copySelection('json')
-    onNotify?.('Copied selection as JSON')
+    onNotify?.(t('studio.gridMenu.copiedJson'))
   })
 
-  addItem('Copy as SQL IN (...)', false, () => {
+  addItem(t('studio.gridMenu.copySqlIn'), false, () => {
     const sqlIn = copySelection('sql-in')
     if (sqlIn) {
-      onNotify?.('Copied selection as SQL IN list')
+      onNotify?.(t('studio.gridMenu.copiedSqlIn'))
     }
   })
 
-  addItem('Copy as SQL INSERT', false, () => {
+  addItem(t('studio.gridMenu.copySqlInsert'), false, () => {
     const sqlIns = copySelection('sql-insert')
     if (sqlIns) {
-      onNotify?.('Copied selection as SQL INSERT')
+      onNotify?.(t('studio.gridMenu.copiedSqlInsert'))
     }
   })
 
-  addItem('Copy SQL Literal', false, () => {
+  addItem(t('studio.gridMenu.copySqlLiteral'), false, () => {
     const literal = formatSqlLiteral(rawValue, dialect)
     copyTextToClipboard(literal)
-    onNotify?.(`Copied SQL literal: ${literal}`)
+    const preview = literal.length > 60 ? `${literal.slice(0, 60)}...` : literal
+    onNotify?.(t('studio.gridMenu.copiedSqlLiteral', { literal: preview }))
   })
 
   const canInsertRows = !interactionLocked && model.canEdit
 
-  addItem('Paste (Overwrite & Insert Overflow) (Ctrl+V)', !canEditRow && !canInsertRows, () => {
+  addItem(t('studio.gridMenu.pasteOverwrite'), !canEditRow && !canInsertRows, () => {
     void triggerPasteAction(false)
   })
 
-  addItem('Paste as New Row(s) (Ctrl+Shift+V)', !canInsertRows, () => {
+  addItem(t('studio.gridMenu.pasteAsNewRows'), !canInsertRows, () => {
     void triggerPasteAction(true)
   })
 
   addSep()
 
-  addItem('Edit in Value Inspector', false, () => {
+  addItem(t('studio.gridMenu.editInValueInspector'), false, () => {
     const info = buildSelectedCellInfo()
     if (info) {
       onInspectCell?.(info)
@@ -196,17 +206,19 @@ export function buildGridCellContextMenu(opts: GridCellContextMenuOptions): HTML
   const canEditTargetCell = isMultiCell ? canEditRow : isCellEditable
   const canSetNullTargetCell = isMultiCell ? canEditRow : canEditTargetCell && isColumnNullable
   addItem(
-    isMultiCell ? `Bulk Set NULL (${summary.cellCount} cells)` : 'Set NULL',
+    isMultiCell
+      ? t('studio.gridMenu.bulkSetNull', { count: summary.cellCount })
+      : t('studio.gridMenu.setNull'),
     !canSetNullTargetCell,
     () => {
       if (isMultiCell || batchMode || stagedCount > 0 || rowState?.kind === 'inserted') {
         const count = bulkSetCellsValue(null)
         if (count > 0) {
-          onNotify?.(`Set ${count} cell${count === 1 ? '' : 's'} to NULL`)
+          onNotify?.(tp('studio.grid.setNullCount', count))
         }
       } else {
         if (!isColumnNullable) {
-          onNotify?.(`Column "${columnName}" is NOT NULL — cannot set NULL.`)
+          onNotify?.(t('studio.grid.colNotNull', { column: columnName }))
           return
         }
         applyDirectNull()
@@ -214,7 +226,7 @@ export function buildGridCellContextMenu(opts: GridCellContextMenuOptions): HTML
     }
   )
 
-  addItem('Bulk Fill Value...', !canEditTargetCell, () => {
+  addItem(t('studio.gridMenu.bulkFillBtn'), !canEditTargetCell, () => {
     openBulkFill(clientX, clientY, summary.cellCount || 1)
   })
 
@@ -224,7 +236,9 @@ export function buildGridCellContextMenu(opts: GridCellContextMenuOptions): HTML
   const isNullVal = rawValue === null || rawValue === undefined
 
   addItem(
-    isNullVal ? `Filter: ${columnName} IS NULL` : `Filter: ${columnName} = ${valPreview}`,
+    isNullVal
+      ? t('studio.gridMenu.filterIsNull', { column: columnName })
+      : t('studio.gridMenu.filterEq', { column: columnName, value: valPreview }),
     false,
     () => {
       triggerQuickFilter(columnName, rawValue, isNullVal ? 'is-null' : 'eq', 'replace')
@@ -232,7 +246,9 @@ export function buildGridCellContextMenu(opts: GridCellContextMenuOptions): HTML
   )
 
   addItem(
-    isNullVal ? `Filter: ${columnName} IS NOT NULL` : `Filter: ${columnName} != ${valPreview}`,
+    isNullVal
+      ? t('studio.gridMenu.filterIsNotNull', { column: columnName })
+      : t('studio.gridMenu.filterNeq', { column: columnName, value: valPreview }),
     false,
     () => {
       triggerQuickFilter(columnName, rawValue, isNullVal ? 'is-not-null' : 'neq', 'replace')
@@ -240,7 +256,9 @@ export function buildGridCellContextMenu(opts: GridCellContextMenuOptions): HTML
   )
 
   addItem(
-    isNullVal ? `Filter AND: ${columnName} IS NULL` : `Filter AND: ${columnName} = ${valPreview}`,
+    isNullVal
+      ? t('studio.gridMenu.filterAndIsNull', { column: columnName })
+      : t('studio.gridMenu.filterAndEq', { column: columnName, value: valPreview }),
     false,
     () => {
       triggerQuickFilter(columnName, rawValue, isNullVal ? 'is-null' : 'eq', 'and')
@@ -248,27 +266,33 @@ export function buildGridCellContextMenu(opts: GridCellContextMenuOptions): HTML
   )
 
   if (!isNullVal) {
-    addItem(`Filter: ${columnName} IS NULL`, false, () => {
+    addItem(t('studio.gridMenu.filterIsNull', { column: columnName }), false, () => {
       triggerQuickFilter(columnName, null, 'is-null', 'replace')
     })
   }
 
   if (fk && !isNullVal && hasFkHandler) {
     addSep()
-    addItem(`Go to ${fk.referencedTable}.${fk.referencedColumn}`, false, () => {
-      triggerFkJump()
-    })
+    addItem(
+      t('studio.gridMenu.goToFk', { table: fk.referencedTable, col: fk.referencedColumn }),
+      false,
+      () => {
+        triggerFkJump()
+      }
+    )
   }
 
   addSep()
 
   addItem(
-    selectedRowCount > 1 ? `Clone ${selectedRowCount} Rows` : 'Clone Row',
+    selectedRowCount > 1
+      ? t('studio.gridMenu.cloneRows', { count: selectedRowCount })
+      : t('studio.gridMenu.cloneRow'),
     !model.canEdit || interactionLocked,
     () => {
       if (selectedRowCount > 1) {
         const cloned = bulkCloneSelectedRows()
-        if (cloned > 0) onNotify?.(`Cloned ${cloned} rows`)
+        if (cloned > 0) onNotify?.(t('studio.gridMenu.clonedRowsStatus', { count: cloned }))
       } else {
         cloneSingleRow()
       }
@@ -277,10 +301,10 @@ export function buildGridCellContextMenu(opts: GridCellContextMenuOptions): HTML
 
   const delLabel =
     selectedRowCount > 1
-      ? `Mark ${selectedRowCount} Rows Deleted`
+      ? t('studio.gridMenu.markRowsDeleted', { count: selectedRowCount })
       : rowState?.deleted
-        ? 'Restore Row'
-        : 'Mark Row Deleted'
+        ? t('studio.gridMenu.restoreRow')
+        : t('studio.gridMenu.markRowDeleted')
 
   addItem(
     delLabel,
@@ -328,10 +352,10 @@ export function buildGridCanvasContextMenu(opts: GridCanvasContextMenuOptions): 
     menu.appendChild(btn)
   }
 
-  addItem('Paste as New Row(s) (Ctrl+V)', !canInsert, () => {
+  addItem(t('studio.gridMenu.pasteAsNewRowsShort'), !canInsert, () => {
     void onPasteNewRows()
   })
-  addItem('+ Add Blank Row', !canInsert, () => {
+  addItem(t('studio.gridMenu.addBlankRow'), !canInsert, () => {
     onAddBlankRow()
   })
 
@@ -401,9 +425,9 @@ export function buildGridHeaderContextMenu(opts: GridHeaderContextMenuOptions): 
     menu.appendChild(sep)
   }
 
-  addItem('Select Column', false, selectColumn)
+  addItem(t('studio.gridMenu.selectColumn'), false, selectColumn)
 
-  addItem('Copy Column Values', false, () => {
+  addItem(t('studio.gridMenu.copyColValues'), false, () => {
     const lines = rowIndices.map((rIdx) => {
       const val = getCellValue(model.rows[rIdx], modelColIdx, header)
       if (val === null || val === undefined) return ''
@@ -417,33 +441,37 @@ export function buildGridHeaderContextMenu(opts: GridHeaderContextMenuOptions): 
       return str
     })
     copyTextToClipboard(lines.join('\n'))
-    onNotify?.(`Copied ${lines.length} values from "${header}"`)
+    onNotify?.(t('studio.gridMenu.copiedColValues', { count: lines.length, header }))
   })
 
-  addItem('Copy as SQL IN (...)', false, () => {
+  addItem(t('studio.gridMenu.copySqlIn'), false, () => {
     const vals = rowIndices.map((rIdx) => getCellValue(model.rows[rIdx], modelColIdx, header))
     const sqlIn = formatSqlInList(vals, dialect, { deduplicate: true, columnName: header })
     if (sqlIn) {
       copyTextToClipboard(sqlIn)
-      onNotify?.(`Copied "${header}" as SQL IN list`)
+      onNotify?.(t('studio.gridMenu.copiedColSqlIn', { header }))
     }
   })
 
-  addItem('Copy Column Name', false, () => {
+  addItem(t('studio.gridMenu.copyColName'), false, () => {
     copyTextToClipboard(header)
-    onNotify?.(`Copied column name "${header}"`)
+    onNotify?.(t('studio.gridMenu.copiedColName', { header }))
   })
 
   addSep()
 
-  addItem('Sort Ascending (ASC)', false, () => onSort('ASC'))
-  addItem('Sort Descending (DESC)', false, () => onSort('DESC'))
+  addItem(t('studio.gridMenu.sortAsc'), false, () => onSort('ASC'))
+  addItem(t('studio.gridMenu.sortDesc'), false, () => onSort('DESC'))
 
   addSep()
 
-  addItem(isPinned ? 'Unpin Column' : 'Pin Column', false, togglePin)
-  addItem('Hide Column', visibleColsCount <= 1, hideColumn)
-  addItem('Auto-fit Column', false, autoFitColumn)
+  addItem(
+    isPinned ? t('studio.gridMenu.unpinColumn') : t('studio.gridMenu.pinColumn'),
+    false,
+    togglePin
+  )
+  addItem(t('studio.gridMenu.hideColumn'), visibleColsCount <= 1, hideColumn)
+  addItem(t('studio.gridMenu.autoFitColumn'), false, autoFitColumn)
 
   document.body.appendChild(menu)
   clampFixedPopup(menu, clientX, clientY)
@@ -467,13 +495,13 @@ export function buildGridBulkFillPopover(opts: GridBulkFillPopoverOptions): HTML
 
   const title = document.createElement('div')
   title.className = 'datanoa-bulk-fill-title'
-  title.textContent = `Fill ${cellCount} Selected Cell${cellCount === 1 ? '' : 's'}`
+  title.textContent = tp('studio.gridMenu.bulkFillTitle', cellCount)
   pop.appendChild(title)
 
   const input = document.createElement('input')
   input.type = 'text'
   input.className = 'datanoa-search-input'
-  input.placeholder = 'Enter value to fill...'
+  input.placeholder = t('studio.gridMenu.bulkFillPlaceholder')
   pop.appendChild(input)
 
   const actions = document.createElement('div')
@@ -482,29 +510,29 @@ export function buildGridBulkFillPopover(opts: GridBulkFillPopoverOptions): HTML
   const nullBtn = document.createElement('button')
   nullBtn.type = 'button'
   nullBtn.className = 'datanoa-btn datanoa-btn-sm'
-  nullBtn.textContent = 'Set NULL'
+  nullBtn.textContent = t('studio.gridMenu.setNull')
   nullBtn.addEventListener('click', () => {
     closePopover()
     const updated = onApplyValue(null)
-    if (updated > 0) onNotify?.(`Set ${updated} cells to NULL`)
+    if (updated > 0) onNotify?.(t('studio.gridMenu.setNullBulkResult', { count: updated }))
   })
 
   const cancelBtn = document.createElement('button')
   cancelBtn.type = 'button'
   cancelBtn.className = 'datanoa-btn datanoa-btn-sm'
-  cancelBtn.textContent = 'Cancel'
+  cancelBtn.textContent = t('common.cancel')
   cancelBtn.addEventListener('click', closePopover)
 
   const applyBtn = document.createElement('button')
   applyBtn.type = 'button'
   applyBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-btn-primary'
-  applyBtn.textContent = 'Apply'
+  applyBtn.textContent = t('common.apply')
   const doApply = (): void => {
     const val = input.value
     closePopover()
     const updated = onApplyValue(val)
     if (updated > 0) {
-      onNotify?.(`Filled ${updated} cell${updated === 1 ? '' : 's'}`)
+      onNotify?.(tp('studio.gridMenu.bulkFillSuccess', updated))
     }
   }
   applyBtn.addEventListener('click', doApply)
@@ -545,21 +573,21 @@ export function buildGridColumnFilterPopover(opts: GridColumnFilterPopoverOption
   const pop = document.createElement('div')
   pop.className = 'datanoa-col-filter-popover'
   pop.setAttribute('role', 'dialog')
-  pop.setAttribute('aria-label', `Filter column ${column}`)
+  pop.setAttribute('aria-label', t('studio.colFilter.ariaLabel', { column }))
 
   const title = document.createElement('div')
   title.className = 'datanoa-col-filter-title'
-  title.textContent = `Filter: ${column}`
+  title.textContent = t('studio.colFilter.title', { column })
   pop.appendChild(title)
 
   const opSel = document.createElement('select')
   opSel.className = 'datanoa-select datanoa-col-filter-select'
   const ops: Array<[ColumnHeaderFilterOp, string]> = [
-    ['contains', 'Contains (LIKE)'],
-    ['eq', 'Equals (=)'],
-    ['neq', 'Not equals (<>)'],
-    ['is-null', 'IS NULL'],
-    ['is-not-null', 'IS NOT NULL'],
+    ['contains', t('studio.colFilter.opContains')],
+    ['eq', t('studio.colFilter.opEq')],
+    ['neq', t('studio.colFilter.opNeq')],
+    ['is-null', t('studio.colFilter.opIsNull')],
+    ['is-not-null', t('studio.colFilter.opIsNotNull')],
   ]
   for (const [val, label] of ops) {
     const opt = document.createElement('option')
@@ -573,7 +601,7 @@ export function buildGridColumnFilterPopover(opts: GridColumnFilterPopoverOption
   const valInp = document.createElement('input')
   valInp.type = 'text'
   valInp.className = 'datanoa-filter-input datanoa-col-filter-input'
-  valInp.placeholder = 'Filter value...'
+  valInp.placeholder = t('studio.colFilter.valuePlaceholder')
   valInp.value =
     existingForCol && existingForCol.value !== null && existingForCol.value !== undefined
       ? stringifyFilterValue(existingForCol.value)
@@ -583,7 +611,9 @@ export function buildGridColumnFilterPopover(opts: GridColumnFilterPopoverOption
   const syncInputDisabled = (): void => {
     const noVal = opSel.value === 'is-null' || opSel.value === 'is-not-null'
     valInp.disabled = noVal
-    valInp.placeholder = noVal ? '(no value needed)' : 'Filter value...'
+    valInp.placeholder = noVal
+      ? t('studio.colFilter.noValueNeeded')
+      : t('studio.colFilter.valuePlaceholder')
   }
   opSel.addEventListener('change', syncInputDisabled)
   syncInputDisabled()
@@ -606,21 +636,21 @@ export function buildGridColumnFilterPopover(opts: GridColumnFilterPopoverOption
   const applyBtn = document.createElement('button')
   applyBtn.type = 'button'
   applyBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-btn-primary'
-  applyBtn.textContent = 'Apply'
-  applyBtn.title = 'Apply filter to query / table'
+  applyBtn.textContent = t('common.apply')
+  applyBtn.title = t('studio.colFilter.applyTitle')
   applyBtn.addEventListener('click', () => applyMode('query'))
 
   const localBtn = document.createElement('button')
   localBtn.type = 'button'
   localBtn.className = 'datanoa-btn datanoa-btn-sm'
-  localBtn.textContent = 'Loaded'
-  localBtn.title = 'Filter loaded rows instantly without re-querying'
+  localBtn.textContent = t('studio.colFilter.loadedBtn')
+  localBtn.title = t('studio.colFilter.loadedTitle')
   localBtn.addEventListener('click', () => applyMode('client'))
 
   const clearBtn = document.createElement('button')
   clearBtn.type = 'button'
   clearBtn.className = 'datanoa-btn datanoa-btn-sm'
-  clearBtn.textContent = 'Clear'
+  clearBtn.textContent = t('common.clear')
   clearBtn.addEventListener('click', () => {
     closePopover()
     onClear('contains')

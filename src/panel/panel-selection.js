@@ -13,6 +13,7 @@ import {
   subtractRowFromRange,
   subtractColFromRange,
 } from './panel-core.js'
+import { formatNumber, t, tp } from '../shared-i18n.js'
 
 export class PanelGridSelection {
   constructor(opts) {
@@ -382,15 +383,25 @@ export class PanelGridSelection {
   formatStatsText() {
     const s = this.computeSummary()
     if (!s || s.cellCount === 0) return ''
+    const rowWord = tp('panel.selection.rowWord', s.rowCount)
+    const colWord = tp('panel.selection.colWord', s.colCount)
+    const trunc = s.truncated ? '+' : ''
     const parts = [
-      `Selected: ${s.rowCount} row${s.rowCount === 1 ? '' : 's'} × ${s.colCount} col${s.colCount === 1 ? '' : 's'} (${s.cellCount}${s.truncated ? '+' : ''} cell${s.cellCount === 1 ? '' : 's'})`,
-      `Non-null: ${s.nonNullCount}`,
+      tp('panel.selection.summarySelected', s.cellCount, {
+        rows: formatNumber(s.rowCount),
+        rowWord,
+        cols: formatNumber(s.colCount),
+        colWord,
+        count: formatNumber(s.cellCount, { useGrouping: false }),
+        trunc,
+      }),
+      t('panel.selection.nonNull', { count: formatNumber(s.nonNullCount) }),
     ]
     if (s.numericCount > 0) {
-      parts.push(`Sum: ${s.sumFormatted ?? formatAggNum(s.sum)}`)
-      parts.push(`Avg: ${s.avgFormatted ?? formatAggNum(s.avg)}`)
-      parts.push(`Min: ${s.minFormatted ?? formatAggNum(s.min)}`)
-      parts.push(`Max: ${s.maxFormatted ?? formatAggNum(s.max)}`)
+      parts.push(t('panel.selection.sum', { value: s.sumFormatted ?? formatAggNum(s.sum) }))
+      parts.push(t('panel.selection.avg', { value: s.avgFormatted ?? formatAggNum(s.avg) }))
+      parts.push(t('panel.selection.min', { value: s.minFormatted ?? formatAggNum(s.min) }))
+      parts.push(t('panel.selection.max', { value: s.maxFormatted ?? formatAggNum(s.max) }))
     }
     return parts.join(' · ')
   }

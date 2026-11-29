@@ -476,6 +476,7 @@ function lexSql(sql, dialect) {
           severity: 'error',
           code: 'unterminated-comment',
           message: 'Unterminated block comment "/*"',
+          messageKey: 'shared.diag.unterminatedBlockComment',
         })
       }
       i = res.end
@@ -493,6 +494,7 @@ function lexSql(sql, dialect) {
           severity: 'error',
           code: 'unterminated-string',
           message: 'Unterminated Oracle quoted string literal',
+          messageKey: 'shared.diag.unterminatedOracleString',
         })
       } else {
         tokens.push({
@@ -543,6 +545,7 @@ function lexSql(sql, dialect) {
               severity: 'error',
               code: 'unterminated-string',
               message: 'Unterminated string literal',
+              messageKey: 'shared.diag.unterminatedString',
             })
           } else {
             tokens.push({
@@ -574,6 +577,7 @@ function lexSql(sql, dialect) {
           severity: 'error',
           code: 'unterminated-string',
           message: 'Unterminated string literal',
+          messageKey: 'shared.diag.unterminatedString',
         })
       } else {
         tokens.push({
@@ -602,6 +606,8 @@ function lexSql(sql, dialect) {
             severity: 'error',
             code: 'unterminated-string',
             message: `Unterminated dollar-quoted string ${tag}`,
+            messageKey: 'shared.diag.unterminatedDollarString',
+            messageParams: { tag },
           })
           i = len
         } else {
@@ -632,6 +638,7 @@ function lexSql(sql, dialect) {
             severity: 'error',
             code: 'unterminated-string',
             message: 'Unterminated string literal',
+            messageKey: 'shared.diag.unterminatedString',
           })
         } else {
           tokens.push({
@@ -655,6 +662,7 @@ function lexSql(sql, dialect) {
           severity: 'error',
           code: 'unterminated-identifier',
           message: 'Unterminated double-quoted identifier',
+          messageKey: 'shared.diag.unterminatedDoubleQuotedIdent',
         })
       } else {
         tokens.push({
@@ -681,6 +689,7 @@ function lexSql(sql, dialect) {
           severity: 'error',
           code: 'unterminated-identifier',
           message: 'Unterminated backtick-quoted identifier',
+          messageKey: 'shared.diag.unterminatedBacktickIdent',
         })
       } else {
         tokens.push({
@@ -708,6 +717,7 @@ function lexSql(sql, dialect) {
             severity: 'error',
             code: 'unterminated-identifier',
             message: 'Unterminated bracket-quoted identifier "["',
+            messageKey: 'shared.diag.unterminatedBracketIdent',
           })
         } else {
           tokens.push({
@@ -771,6 +781,7 @@ function lexSql(sql, dialect) {
           severity: 'error',
           code: 'unmatched-paren',
           message: 'Unmatched closing parenthesis ")"',
+          messageKey: 'shared.diag.unmatchedClosingParen',
         })
         tokens.push({
           type: 'rparen',
@@ -1042,6 +1053,7 @@ function lexSql(sql, dialect) {
       severity: 'error',
       code: 'unmatched-paren',
       message: 'Unclosed opening parenthesis "("',
+      messageKey: 'shared.diag.unclosedOpeningParen',
     })
   }
 
@@ -1719,6 +1731,8 @@ function analyzeQueryBranch(branch, branchStarter, meta, diagnostics) {
         severity: 'error',
         code: 'duplicate-keyword',
         message: `Duplicate keyword "${tok.upper}"`,
+        messageKey: 'shared.diag.duplicateKeyword',
+        messageParams: { keyword: tok.upper },
       })
       continue
     }
@@ -1747,6 +1761,7 @@ function analyzeQueryBranch(branch, branchStarter, meta, diagnostics) {
           severity: 'error',
           code: 'missing-select-expr',
           message: 'Missing column or expression between SELECT and FROM',
+          messageKey: 'shared.diag.missingSelectExpr',
         })
       }
     }
@@ -1765,6 +1780,8 @@ function analyzeQueryBranch(branch, branchStarter, meta, diagnostics) {
             severity: 'error',
             code: 'trailing-comma',
             message: `Trailing comma before ${next.upper}`,
+            messageKey: 'shared.diag.trailingCommaBefore',
+            messageParams: { keyword: next.upper },
           })
         }
       }
@@ -1790,6 +1807,8 @@ function analyzeQueryBranch(branch, branchStarter, meta, diagnostics) {
             severity: 'error',
             code: 'incomplete-clause',
             message: `Incomplete FROM clause: expected table name before ${next.upper}`,
+            messageKey: 'shared.diag.incompleteFromBefore',
+            messageParams: { keyword: next.upper },
           })
         } else if (
           (tok.upper === 'WHERE' || tok.upper === 'HAVING') &&
@@ -1801,6 +1820,8 @@ function analyzeQueryBranch(branch, branchStarter, meta, diagnostics) {
             severity: 'error',
             code: 'incomplete-clause',
             message: `Incomplete ${tok.upper} clause: expected condition before ${next.upper}`,
+            messageKey: 'shared.diag.incompleteClauseConditionBefore',
+            messageParams: { clause: tok.upper, keyword: next.upper },
           })
         } else if (
           (tok.upper === 'LIMIT' || tok.upper === 'OFFSET') &&
@@ -1817,6 +1838,8 @@ function analyzeQueryBranch(branch, branchStarter, meta, diagnostics) {
             severity: 'error',
             code: 'incomplete-clause',
             message: `Incomplete ${tok.upper} clause: expected value before ${next.upper}`,
+            messageKey: 'shared.diag.incompleteClauseValueBefore',
+            messageParams: { clause: tok.upper, keyword: next.upper },
           })
         } else if (
           (tok.upper === 'AND' || tok.upper === 'OR') &&
@@ -1830,6 +1853,8 @@ function analyzeQueryBranch(branch, branchStarter, meta, diagnostics) {
             severity: 'error',
             code: 'incomplete-clause',
             message: `Incomplete ${tok.upper} expression before ${next.upper}`,
+            messageKey: 'shared.diag.incompleteBoolExprBefore',
+            messageParams: { op: tok.upper, keyword: next.upper },
           })
         }
       }
@@ -1866,6 +1891,8 @@ function analyzeQueryBranch(branch, branchStarter, meta, diagnostics) {
               severity: 'error',
               code: 'missing-by',
               message: `${tok.upper} must be followed by BY`,
+              messageKey: 'shared.diag.missingByAfter',
+              messageParams: { clause: tok.upper },
               suggestion: `${tok.upper} BY`,
             })
           }
@@ -2042,6 +2069,11 @@ function analyzeQueryBranch(branch, branchStarter, meta, diagnostics) {
           severity: 'error',
           code: 'misspelled-clause',
           message: `Misspelled SQL keyword "${tok.raw}". Did you mean "${detectedMisspelledClause.suggestion}"?`,
+          messageKey: 'shared.diag.misspelledKeyword',
+          messageParams: {
+            token: tok.raw,
+            suggestion: detectedMisspelledClause.suggestion,
+          },
           suggestion: detectedMisspelledClause.suggestion,
         })
         if (detectedMisspelledClause.clause === 'FROM') {
@@ -2115,6 +2147,8 @@ function analyzeQueryBranch(branch, branchStarter, meta, diagnostics) {
         severity: 'error',
         code: 'incomplete-clause',
         message: `Incomplete ${lastTok.upper} clause`,
+        messageKey: 'shared.diag.incompleteClause',
+        messageParams: { clause: lastTok.upper },
       })
     }
   }
@@ -2133,6 +2167,7 @@ function analyzeStatement(stmt, isLastStatement, dialect, cursorOffset, diagnost
         severity: 'error',
         code: 'duplicate-comma',
         message: 'Duplicate comma',
+        messageKey: 'shared.diag.duplicateComma',
       })
     }
   }
@@ -2158,6 +2193,7 @@ function analyzeStatement(stmt, isLastStatement, dialect, cursorOffset, diagnost
         severity: 'error',
         code: 'unclosed-case',
         message: 'Unclosed CASE expression: missing matching END',
+        messageKey: 'shared.diag.unclosedCase',
         suggestion: 'END',
       })
     }
@@ -2187,6 +2223,8 @@ function analyzeStatement(stmt, isLastStatement, dialect, cursorOffset, diagnost
           severity: 'error',
           code: 'unknown-keyword',
           message: `Unknown SQL keyword "${first.raw}". Did you mean "${suggestion}"?`,
+          messageKey: 'shared.diag.unknownKeyword',
+          messageParams: { token: first.raw, suggestion },
           suggestion,
         })
         effectiveStarter = suggestion
@@ -2197,6 +2235,8 @@ function analyzeStatement(stmt, isLastStatement, dialect, cursorOffset, diagnost
           severity: 'error',
           code: 'unexpected-statement-start',
           message: `Unexpected token "${first.raw}" at start of SQL statement`,
+          messageKey: 'shared.diag.unexpectedStatementStart',
+          messageParams: { token: first.raw },
         })
         return
       }
@@ -2208,6 +2248,8 @@ function analyzeStatement(stmt, isLastStatement, dialect, cursorOffset, diagnost
       severity: 'error',
       code: 'unexpected-statement-start',
       message: `Unexpected token "${first.raw}" at start of SQL statement`,
+      messageKey: 'shared.diag.unexpectedStatementStart',
+      messageParams: { token: first.raw },
     })
     return
   }
@@ -2235,6 +2277,8 @@ function analyzeStatement(stmt, isLastStatement, dialect, cursorOffset, diagnost
           severity: 'error',
           code: 'unknown-keyword',
           message: `Unknown SQL keyword "${nextTok.raw}". Did you mean "${suggestion}"?`,
+          messageKey: 'shared.diag.unknownKeyword',
+          messageParams: { token: nextTok.raw, suggestion },
           suggestion,
         })
         return suggestion
@@ -2345,24 +2389,16 @@ function finalizeDiagnostics(diagnostics, docLength) {
     const key = `${from}:${to}`
     if (seenSpans.has(key)) continue
     seenSpans.add(key)
-    deduped.push(
-      diag.suggestion !== undefined
-        ? {
-            from,
-            to,
-            severity: diag.severity,
-            code: diag.code,
-            message: diag.message,
-            suggestion: diag.suggestion,
-          }
-        : {
-            from,
-            to,
-            severity: diag.severity,
-            code: diag.code,
-            message: diag.message,
-          }
-    )
+    deduped.push({
+      from,
+      to,
+      severity: diag.severity,
+      code: diag.code,
+      message: diag.message,
+      ...(diag.messageKey !== undefined ? { messageKey: diag.messageKey } : {}),
+      ...(diag.messageParams !== undefined ? { messageParams: diag.messageParams } : {}),
+      ...(diag.suggestion !== undefined ? { suggestion: diag.suggestion } : {}),
+    })
     if (deduped.length >= MAX_DIAGNOSTICS) break
   }
   return deduped

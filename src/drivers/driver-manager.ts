@@ -17,7 +17,7 @@ import {
 } from '../protocol'
 import type { IDatabaseDriver } from './common/driver'
 import { BUILTIN_ENGINE_CATALOG } from './common/engine-catalog'
-import { readRegularFileBounded } from './common/tls-and-tunnel'
+import { readRegularFileBounded } from './common/bounded-file-reader'
 
 const MAX_BYOD_ENTRY_BYTES = 4 * 1024 * 1024
 const MAX_BYOD_PACKAGE_JSON_BYTES = 1024 * 1024
@@ -131,8 +131,12 @@ async function isPackageTypeModule(entryPath: string): Promise<boolean> {
   for (let depth = 0; depth < 8; depth++) {
     const pkgPath = path.join(dir, 'package.json')
     try {
-      const raw = await fs.promises.readFile(pkgPath, 'utf8')
-      const parsed = JSON.parse(raw) as unknown
+      const pkgBytes = await readRegularFileBounded(
+        pkgPath,
+        MAX_BYOD_PACKAGE_JSON_BYTES,
+        'package.json'
+      )
+      const parsed = JSON.parse(pkgBytes.toString('utf8')) as unknown
       if (isRecord(parsed) && typeof parsed.type === 'string') {
         return parsed.type === 'module'
       }
@@ -305,15 +309,28 @@ export class DriverManager {
     const directory = absolute
     const realDirectory = await fs.promises.realpath(directory)
     let candidate: string | undefined
-    const packageJsonPath = path.join(directory, 'package.json')
-    if (await this.pathExists(packageJsonPath)) {
+    const packageJsonPath = path.join(realDirectory, 'package.json')
+    let packageJsonLstat: fs.Stats | null = null
+    try {
+      packageJsonLstat = await fs.promises.lstat(packageJsonPath)
+    } catch {
+      packageJsonLstat = null
+    }
+    if (packageJsonLstat) {
+      if (packageJsonLstat.isSymbolicLink()) {
+        throw new Error('package.json inside the driver directory must not be a symbolic link')
+      }
+      if (!packageJsonLstat.isFile()) {
+        throw new Error('package.json inside the driver directory must be a regular file')
+      }
       let mainField: unknown
       let exportsField: unknown
       try {
         const pkgBytes = await readRegularFileBounded(
           packageJsonPath,
           MAX_BYOD_PACKAGE_JSON_BYTES,
-          'package.json'
+          'package.json',
+          { noFollow: true }
         )
         const parsed = JSON.parse(pkgBytes.toString('utf8')) as unknown
         mainField = isRecord(parsed) ? parsed.main : undefined
@@ -466,6 +483,11 @@ export class DriverManager {
     const registerHooksFn = (
       moduleApi as unknown as {
         registerHooks?: (hooks: {
+          resolve?: (
+            specifier: string,
+            context: Record<string, unknown>,
+            nextResolve: (specifier: string, context: Record<string, unknown>) => unknown
+          ) => unknown
           load: (
             url: string,
             context: Record<string, unknown>,
@@ -501,12 +523,30 @@ export class DriverManager {
     }
 
     // ESM: serve verified in-memory bytes via Node registerHooks (zero entry TOCTOU)
-    const pinnedUrl = `${pathToFileURL(entryPath).href}?v=${expectedSha256}`
+    const entryBaseHref = pathToFileURL(entryPath).href
+    const pinnedUrl = `${entryBaseHref}?v=${expectedSha256}`
+    const normalizeHrefForMatch = (href: string): string => {
+      const stripped = href.split(/[?#]/, 1)[0]
+      return process.platform === 'win32' ? stripped.toLowerCase() : stripped
+    }
+    const normalizedEntryHref = normalizeHrefForMatch(entryBaseHref)
+    const isPinnedEntryUrl = (candidateUrl: string): boolean =>
+      candidateUrl === pinnedUrl || normalizeHrefForMatch(candidateUrl) === normalizedEntryHref
 
     if (typeof registerHooksFn === 'function') {
       const hook = registerHooksFn({
+        resolve(specifier, context, nextResolve) {
+          if (isPinnedEntryUrl(specifier)) {
+            return { url: pinnedUrl, format: 'module', shortCircuit: true }
+          }
+          const resolved = nextResolve(specifier, context) as { url?: unknown } | undefined
+          if (resolved && typeof resolved.url === 'string' && isPinnedEntryUrl(resolved.url)) {
+            return { ...resolved, url: pinnedUrl, format: 'module', shortCircuit: true }
+          }
+          return resolved
+        },
         load(url, context, nextLoad) {
-          if (url === pinnedUrl) {
+          if (isPinnedEntryUrl(url)) {
             return { format: 'module', source: bytes, shortCircuit: true }
           }
           return nextLoad(url, context)

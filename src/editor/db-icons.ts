@@ -18,6 +18,7 @@ import {
   normalizeFolderOrder,
   sortFoldersByOrder,
 } from '../shared-connection-order.js'
+import { formatRelativeTime, t } from '../shared-i18n.js'
 import { copyTextToClipboardAsync } from './grid-formatters.js'
 
 export { DB_LOGO_COLORS }
@@ -55,16 +56,16 @@ export const BYOD_ENGINES: ReadonlyArray<StudioEngineMeta> = [
   { id: 'cassandra' as DatabaseDriverType, label: 'Cassandra', defaultPort: 9042, defaultDb: 'system', defaultUser: 'cassandra', defaultSsl: false },
   { id: 'elasticsearch' as DatabaseDriverType, label: 'Elasticsearch', defaultPort: 9200, defaultDb: '_all', defaultUser: 'elastic', defaultSsl: false },
   { id: 'neo4j' as DatabaseDriverType, label: 'Neo4j', defaultPort: 7687, defaultDb: 'neo4j', defaultUser: 'neo4j', defaultSsl: false },
-  { id: 'custom' as DatabaseDriverType, label: 'Custom BYOD', defaultPort: 5432, defaultDb: 'default', defaultUser: 'admin', defaultSsl: false },
+  { id: 'custom' as DatabaseDriverType, get label() { return t('studio.connModal.customByod') }, defaultPort: 5432, defaultDb: 'default', defaultUser: 'admin', defaultSsl: false },
 ]
 
 export const CONNECTION_ENGINES = STUDIO_ENGINES
 
 export const CONNECTION_ENV_TAGS: ReadonlyArray<{ id: ConnectionColorTag; label: string }> = [
-  { id: 'none', label: 'None' },
-  { id: 'dev', label: 'Dev' },
-  { id: 'staging', label: 'Staging' },
-  { id: 'prod', label: 'Prod' },
+  { id: 'none', get label() { return t('common.none') } },
+  { id: 'dev', get label() { return t('studio.env.dev') } },
+  { id: 'staging', get label() { return t('studio.env.staging') } },
+  { id: 'prod', get label() { return t('studio.env.prod') } },
 ]
 
 export function getStudioEngineMeta(driver: DatabaseDriverType): StudioEngineMeta {
@@ -88,6 +89,8 @@ export function isByodConnectionDriver(value: unknown): boolean {
   return typeof value === 'string' && BYOD_ENGINES.some((e) => e.id === value)
 }
 
+export function createSvgElement(tag: 'svg', attrs: Record<string, string>): SVGSVGElement
+export function createSvgElement(tag: string, attrs: Record<string, string>): SVGElement
 export function createSvgElement(tag: string, attrs: Record<string, string>): SVGElement {
   const el = document.createElementNS('http://www.w3.org/2000/svg', tag)
   for (const [k, v] of Object.entries(attrs)) {
@@ -202,15 +205,7 @@ export function formatAggregateNumber(value: number): string {
 
 export function formatRelativeTimestamp(ts: number): string {
   if (!Number.isFinite(ts) || ts <= 0) return ''
-  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000))
-  if (diffSec < 10) return 'just now'
-  if (diffSec < 60) return `${diffSec}s ago`
-  const diffMin = Math.floor(diffSec / 60)
-  if (diffMin < 60) return `${diffMin}m ago`
-  const diffHr = Math.floor(diffMin / 60)
-  if (diffHr < 24) return `${diffHr}h ago`
-  const diffDay = Math.floor(diffHr / 24)
-  return `${diffDay}d ago`
+  return formatRelativeTime(ts, Date.now(), 'narrow')
 }
 
 export type DownloadTextResult = 'saved' | 'cancelled' | 'failed'
@@ -374,14 +369,28 @@ export function parseClientQuickFilterPredicate(
   return null
 }
 
+function foldSearchDiacritics(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+}
+
 export function fuzzyMatchScore(query: string, candidate: string): number {
-  const q = query.trim().toLowerCase()
+  const qRaw = query.trim().toLowerCase()
+  const q = foldSearchDiacritics(query.trim())
   if (!q) return 1
-  const c = candidate.toLowerCase()
-  if (c === q) return 100
-  if (c.startsWith(q)) return 80
+  const cRaw = candidate.toLowerCase()
+  const c = foldSearchDiacritics(candidate)
+  if (cRaw === qRaw) return 100
+  if (c === q) return 98
+  if (cRaw.startsWith(qRaw)) return 80
+  if (c.startsWith(q)) return 78
+  const idxRaw = cRaw.indexOf(qRaw)
+  if (idxRaw >= 0) return 60 - Math.min(idxRaw, 30)
   const idx = c.indexOf(q)
-  if (idx >= 0) return 60 - Math.min(idx, 30)
+  if (idx >= 0) return 58 - Math.min(idx, 30)
   let qi = 0
   let consecutive = 0
   let score = 0
@@ -427,9 +436,9 @@ export async function copyTextFallback(
     if (extBtn._copyResetTimer !== undefined) {
       clearTimeout(extBtn._copyResetTimer)
     }
-    const orig = triggerBtn.dataset.origLabel || triggerBtn.textContent || 'Copy'
+    const orig = triggerBtn.dataset.origLabel || triggerBtn.textContent || t('common.copy')
     triggerBtn.dataset.origLabel = orig
-    triggerBtn.textContent = 'Copied'
+    triggerBtn.textContent = t('common.copied')
     extBtn._copyResetTimer = setTimeout(() => {
       extBtn._copyResetTimer = undefined
       triggerBtn.textContent = orig
@@ -518,7 +527,7 @@ export function syncStudioSelectTooltip(
     customPrefix ||
     selectEl.dataset?.tooltipPrefix ||
     selectEl.getAttribute?.('aria-label') ||
-    'Selected option'
+    t('studio.select.selectedOption')
   if (selectEl.dataset && customPrefix) {
     selectEl.dataset.tooltipPrefix = customPrefix
   }
@@ -533,14 +542,21 @@ export function syncStudioSelectTooltip(
     selectEl.value ||
     ''
   ).trim()
-  selectEl.title = valText ? `${prefix}: ${valText}` : prefix
+  selectEl.title = valText ? t('studio.select.selectedValue', { prefix, value: valText }) : prefix
   const syncFn = (selectEl as unknown as { _studioCustomSync?: () => void })._studioCustomSync
   if (typeof syncFn === 'function') {
     syncFn()
   }
 }
 
+export type ConnectionSelectorGroupKind =
+  | 'current-workspace'
+  | 'other-workspaces'
+  | 'ungrouped'
+  | 'folder'
+
 export interface ConnectionSelectorGroup<T> {
+  kind: ConnectionSelectorGroupKind
   label: string
   items: T[]
 }
@@ -586,7 +602,11 @@ export function groupConnectionsForSelector<
 
   const groups: ConnectionSelectorGroup<T>[] = []
   if (currentWorkspace.length > 0) {
-    groups.push({ label: 'Current Workspace', items: currentWorkspace })
+    groups.push({
+      kind: 'current-workspace',
+      label: t('studio.select.currentWorkspace'),
+      items: currentWorkspace,
+    })
   }
   const folderOrderKeys = Array.from(byFolder.keys())
   if (general.length > 0) {
@@ -600,21 +620,33 @@ export function groupConnectionsForSelector<
   for (const key of sortedFolderKeys) {
     if (key === UNGROUPED_FOLDER_ORDER_KEY) {
       if (!hasExplicitUngroupedRank && otherWorkspace.length > 0 && !pushedOtherWorkspace) {
-        groups.push({ label: 'Other Workspaces', items: otherWorkspace })
+        groups.push({
+          kind: 'other-workspaces',
+          label: t('studio.select.otherWorkspaces'),
+          items: otherWorkspace,
+        })
         pushedOtherWorkspace = true
       }
       if (general.length > 0) {
-        groups.push({ label: 'General (Ungrouped)', items: general })
+        groups.push({
+          kind: 'ungrouped',
+          label: t('studio.select.generalUngrouped'),
+          items: general,
+        })
       }
       continue
     }
     const list = byFolder.get(key)
     if (list && list.length > 0) {
-      groups.push({ label: key, items: list })
+      groups.push({ kind: 'folder', label: key, items: list })
     }
   }
   if (otherWorkspace.length > 0 && !pushedOtherWorkspace) {
-    groups.push({ label: 'Other Workspaces', items: otherWorkspace })
+    groups.push({
+      kind: 'other-workspaces',
+      label: t('studio.select.otherWorkspaces'),
+      items: otherWorkspace,
+    })
   }
   return { grouped: true, groups }
 }
@@ -680,8 +712,8 @@ const studioSelectController = createCollapsibleSelectController({
   closeOnRefresh: false,
   fallbackQuerySelected: true,
   setActionAriaLabel: true,
-  expandTitle: 'Expand all folders',
-  collapseTitle: 'Collapse all folders',
+  expandTitle: () => t('studio.select.expandAllFolders'),
+  collapseTitle: () => t('studio.select.collapseAllFolders'),
   beforeEnhance: (selectEl, options) => {
     if (selectEl) syncStudioSelectTooltip(selectEl, options?.tooltipPrefix)
   },

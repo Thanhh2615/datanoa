@@ -357,18 +357,23 @@ export function buildCompletionRequest(
       isQwenCoderModel(provider.model) &&
       (schemaDdl.length > 0 || historySql.length > 0 || priorTabSql.length > 0)
     ) {
-      const rawPrefix = req.prefix.slice(-AI_PREFIX_CHARS)
-      const repoName = req.dialect || 'sql'
-      const schemaBlock = schemaDdl ? `<|file_sep|>schema.sql\n${schemaDdl}\n` : ''
-      const historyBlock = historySql ? `<|file_sep|>history.sql\n${historySql}\n` : ''
-      const recentBlock = priorTabSql ? `<|file_sep|>recent.sql\n${priorTabSql}\n` : ''
+      const stripQwenTokens = (text: string): string => text.replace(/<\|[^|<>]*\|>/g, '')
+      const safeSchemaDdl = stripQwenTokens(schemaDdl)
+      const safeHistorySql = stripQwenTokens(historySql)
+      const safePriorTabSql = stripQwenTokens(priorTabSql)
+      const rawPrefix = stripQwenTokens(req.prefix.slice(-AI_PREFIX_CHARS))
+      const safeSuffix = stripQwenTokens(effectiveSuffix)
+      const repoName = stripQwenTokens(req.dialect || 'sql')
+      const schemaBlock = safeSchemaDdl ? `<|file_sep|>schema.sql\n${safeSchemaDdl}\n` : ''
+      const historyBlock = safeHistorySql ? `<|file_sep|>history.sql\n${safeHistorySql}\n` : ''
+      const recentBlock = safePriorTabSql ? `<|file_sep|>recent.sql\n${safePriorTabSql}\n` : ''
       const rawPrompt =
         `<|repo_name|>${repoName}\n` +
         schemaBlock +
         historyBlock +
         recentBlock +
         `<|file_sep|>query.sql\n` +
-        `<|fim_prefix|>${rawPrefix}<|fim_suffix|>${effectiveSuffix}<|fim_middle|>`
+        `<|fim_prefix|>${rawPrefix}<|fim_suffix|>${safeSuffix}<|fim_middle|>`
       return postJson(joinUrl(withoutV1(provider.baseUrl), '/api/generate'), bearer(provider.apiKey), {
         model: provider.model,
         prompt: rawPrompt,
@@ -4754,7 +4759,7 @@ function isBlockedMetadataOrUnspecifiedHost(rawHost: string): boolean {
   }
   if (normalized.includes(':')) {
     const h = parseIpv6Hextets(normalized)
-    if (!h) return false
+    if (!h) return true
     // Unspecified ::
     if (h.every((part) => part === 0)) return true
     // Link-local fe80::/10
@@ -4772,15 +4777,39 @@ function isBlockedMetadataOrUnspecifiedHost(rawHost: string): boolean {
     ) {
       return true
     }
+    const extractTrailingIpv4 = (): [number, number, number, number] => [
+      (h[6] >> 8) & 0xff,
+      h[6] & 0xff,
+      (h[7] >> 8) & 0xff,
+      h[7] & 0xff,
+    ]
     // IPv4-mapped IPv6 ::ffff:a.b.c.d
     if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0xffff) {
-      const v4: [number, number, number, number] = [
-        (h[6] >> 8) & 0xff,
-        h[6] & 0xff,
-        (h[7] >> 8) & 0xff,
-        h[7] & 0xff,
-      ]
-      return isBlockedIpv4Address(v4)
+      return isBlockedIpv4Address(extractTrailingIpv4())
+    }
+    // IPv4-compatible IPv6 ::a.b.c.d (excluding ::1 loopback)
+    if (
+      h[0] === 0 &&
+      h[1] === 0 &&
+      h[2] === 0 &&
+      h[3] === 0 &&
+      h[4] === 0 &&
+      h[5] === 0 &&
+      !(h[6] === 0 && h[7] === 1)
+    ) {
+      return isBlockedIpv4Address(extractTrailingIpv4())
+    }
+    // IPv4-translated IPv6 ::ffff:0:a.b.c.d
+    if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0xffff && h[5] === 0) {
+      return isBlockedIpv4Address(extractTrailingIpv4())
+    }
+    // RFC 6052 Well-Known NAT64 64:ff9b::/96
+    if (h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) {
+      return isBlockedIpv4Address(extractTrailingIpv4())
+    }
+    // RFC 8215 Local-Use NAT64 64:ff9b:1::/48
+    if (h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 0x0001) {
+      return isBlockedIpv4Address(extractTrailingIpv4())
     }
     return false
   }
@@ -4878,9 +4907,13 @@ function isRedirectFailureError(error: unknown): boolean {
   return typeof cause === 'string' && /\bredirect/i.test(cause)
 }
 
-export function redactAiSecretsInText(input: string, knownSecrets: readonly string[] = []): string {
+export function redactAiSecretsInText(
+  input: string,
+  knownSecrets: readonly string[] = [],
+  options?: { stripAllFragments?: boolean }
+): string {
   if (typeof input !== 'string' || !input) return ''
-  let out = scrubSensitiveText(input, { stripAllFragments: true })
+  let out = scrubSensitiveText(input, { stripAllFragments: options?.stripAllFragments ?? true })
   for (const secret of knownSecrets) {
     if (typeof secret === 'string' && secret.length >= 4) {
       out = out.split(secret).join('[REDACTED]')

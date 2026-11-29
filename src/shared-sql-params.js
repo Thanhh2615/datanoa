@@ -279,9 +279,21 @@ function shouldEscapeBackslashInLiteral(normDialect, options) {
   return BACKTICK_DIALECTS.has(normDialect)
 }
 
+function createBindParamError(message, code, params) {
+  const err = new Error(message)
+  err.code = code
+  if (params) {
+    err.params = params
+  }
+  return err
+}
+
 function formatSqlBindStringLiteral(raw, dialect, options) {
   if (raw.includes('\0')) {
-    throw new Error('Parameter value cannot contain NUL (\\0) bytes')
+    throw createBindParamError(
+      'Parameter value cannot contain NUL (\\0) bytes',
+      'shared.bindParams.error.nulByte'
+    )
   }
   const normDialect = normalizeSqlDialect(dialect)
   if (normDialect === 'mssql' && /\\(?:\r\n|\r|\n)/.test(raw)) {
@@ -978,7 +990,10 @@ export function coerceBindParamValue(input) {
     case 'number': {
       const trimmed = value.trim()
       if (trimmed === '') {
-        throw new Error('Invalid numeric parameter value: empty string')
+        throw createBindParamError(
+          'Invalid numeric parameter value: empty string',
+          'shared.bindParams.error.emptyNumber'
+        )
       }
       if (/^[+-]?\d+$/.test(trimmed)) {
         const num = Number(trimmed)
@@ -988,14 +1003,18 @@ export function coerceBindParamValue(input) {
         return num
       }
       if (!/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(trimmed)) {
-        throw new Error(
-          `Invalid numeric parameter value: "${value}" is not a valid decimal number`
+        throw createBindParamError(
+          `Invalid numeric parameter value: "${value}" is not a valid decimal number`,
+          'shared.bindParams.error.invalidDecimal',
+          { value }
         )
       }
       const num = Number(trimmed)
       if (!Number.isFinite(num)) {
-        throw new Error(
-          `Invalid numeric parameter value: "${value}" is not a finite number`
+        throw createBindParamError(
+          `Invalid numeric parameter value: "${value}" is not a finite number`,
+          'shared.bindParams.error.nonFiniteNumber',
+          { value }
         )
       }
       return num
@@ -1021,8 +1040,10 @@ export function coerceBindParamValue(input) {
       ) {
         return false
       }
-      throw new Error(
-        `Invalid boolean parameter value: "${value}" is not true/false, 1/0, yes/no, or y/n`
+      throw createBindParamError(
+        `Invalid boolean parameter value: "${value}" is not true/false, 1/0, yes/no, or y/n`,
+        'shared.bindParams.error.invalidBoolean',
+        { value }
       )
     }
 
@@ -1125,7 +1146,10 @@ export function bindSqlParameters(sql, values, dialect, options) {
         result += sql.slice(token.start, token.end)
       } else {
         if (typeof input.value === 'string' && input.value.includes('\0')) {
-          throw new Error('Parameter value cannot contain NUL (\\0) bytes')
+          throw createBindParamError(
+            'Parameter value cannot contain NUL (\\0) bytes',
+            'shared.bindParams.error.nulByte'
+          )
         }
         const coerced = coerceBindParamValue(input)
         const rawFormatted = formatSqlBindLiteral(coerced, dialect, options)
