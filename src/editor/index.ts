@@ -11,6 +11,7 @@ import {
   createInitialTableDraft,
   formatSql,
   normalizeSqlDefaultExpression,
+  quoteIdentForDialect,
   requiresSqliteTableRebuild,
   sanitizeFilterClause,
   validateTableStructureDraft,
@@ -47,12 +48,25 @@ import {
   type SelectedCellInfo,
 } from './grid.js'
 import { copyTextToClipboardAsync } from './grid-formatters.js'
+import { setGridRailButtonLabel } from './grid-icons.js'
 import {
   areTableDisplayStateEntriesEquivalent,
+  buildInjectiveTableDisplayKey as buildStudioTableKey,
+  canUseLegacyTableDisplayKeyFallback as canUseLegacyStudioTableKeyFallback,
+  normalizeTableDisplayKey as normalizeStudioTableKey,
   normalizeTableDisplayStateEntry,
   rebaseTableDisplayStateEntry,
+  tableDisplayKeyMatchesConnection as studioTableKeyMatchesConnection,
 } from '../shared-table-display.js'
+import {
+  createPanelRpcScheduler,
+  createSessionSnapshotCoalescer,
+  inferDefaultRpcPriority,
+  isPanelRateLimitError,
+  isUnsupportedRpcMethodError,
+} from '../shared-rpc-scheduler.js'
 import { getLocale, onLocaleChange, setLocale, t, tp } from '../shared-i18n.js'
+import { localizeConnectionCredentialError } from '../shared-connection-credential.js'
 import {
   closeActiveSharedLanguagePicker,
   formatUiLanguageButtonTitle,
@@ -119,10 +133,7 @@ import {
   type DiscoveredEnvConnection,
   type WorkspaceDetectResponse,
 } from './connection-modal.js'
-import {
-  openStudioDriverManagerModal,
-  openDriverManagerModal,
-} from './driver-manager-modal.js'
+import { openStudioDriverManagerModal } from './driver-manager-modal.js'
 import {
   openStudioCreateTableModal,
   openCreateTableModal,
@@ -190,23 +201,25 @@ import {
 } from './bind-params-modal.js'
 import {
   createRememberedBindParamsStore,
-  openSharedBindParamsModal,
   type RememberedBindParamsStore,
 } from '../shared-bind-params-modal.js'
 import {
   analyzeDangerousSql,
+  analyzeReadOnlyAdvisorySql,
   type DangerousSqlFinding,
   type DangerousSqlKind,
 } from './sql-safety.js'
 import {
   containsSensitiveSqlText,
-  sanitizeSqlResultForStorage,
+  isSqlReadOnlyHardBlocked,
 } from '../shared-sql-safety.js'
 import {
+  buildDialectCountQuery,
   remapSqlTargetRange,
   resolveSqlReplacementSpan,
   splitExplainTargetStatements,
 } from '../shared-sql-core.js'
+import { BYOD_DRIVERS, getDriverCapabilities } from '../shared-driver-capabilities.js'
 import {
   normalizeShortcutSettings,
   parseShortcutBinding,
@@ -242,6 +255,7 @@ import { QueryHistoryDrawerController } from './query-history-drawer.js'
 import {
   STUDIO_VIEW_STATE_STORAGE_KEY,
   parseDatanoaDocument,
+  extractDatanoaDocumentKey,
   composeDatanoaDocument,
   upsertDatanoaMetadataHeader,
   removeDatanoaMetadataHeader,
@@ -265,23 +279,25 @@ import {
   executeStudioExportAction,
 } from './studio-export.js'
 import { createExplorerLayoutIconSvg, createStudioDomTree } from './studio-dom.js'
+import { workspaceIdsMatch } from '../shared-workspace-id.js'
 import {
   isTabularObjectKind,
-  formatQualifiedSqlTable,
   buildSqlTemplateForObject,
   createSidebarContextMenu,
   renderStudioSidebarSkeleton,
   renderStudioTopbarObjects,
   renderStudioTopbarObjectsPopover,
   renderStudioSidebarList,
+  renderStudioSidebarRowCount,
 } from './studio-sidebar.js'
 import { mountStudioColumnsPopover } from './studio-columns-popover.js'
-import { splitSqlStatements } from '../drivers/common/sql-lexer.js'
+import { isMutatingStatement, splitSqlStatements } from '../drivers/common/sql-lexer.js'
 export { analyzeEditableSelectQuery, type EditableSelectAnalysis }
 import {
   ACTIVE_CONNECTION_STORAGE_KEY,
   SAVED_CONNECTIONS_STORAGE_KEY,
   SAVED_FOLDER_ORDER_STORAGE_KEY,
+  BACKGROUND_COUNT_DRIVERS,
   sanitizeJsonPayload,
   type AiExplainAnalysisResult,
   type AiFixQueryResult,
@@ -289,13 +305,19 @@ import {
   type AiRole,
   type AiRoleStatus,
   type AiStatusSnapshot,
+  type PluginLogsSnapshot,
+  type PluginLogsUpdatedEvent,
   type ColumnInfo,
   type ConnectionProfile,
   type DatabaseDriverType,
+  type PluginRequests,
   type QueryResult,
   type QueryResultSet,
   type SshHostKeyDecision,
+  type StudioOpenIntent,
   type StudioViewMode,
+  type TableBrowseChunkMeta,
+  type TableBrowseChunkResult,
   type TableBrowseResult,
   type TableDetails,
   type TableDisplayStateEntry,
@@ -320,6 +342,18 @@ import {
   saveOrcaSettingsPatch,
   type ExplainAiPanelState,
 } from '../shared-ai-ui.js'
+import {
+  createLogsBadgeController,
+  openSharedPluginLogsModal,
+  type LogsBadgeController,
+} from '../shared-logs-ui.js'
+import {
+  openSharedMcpApprovalModal,
+  openSharedMcpSettingsModal,
+  type McpApprovalClaim,
+  type McpSettingsSnapshot,
+  type SharedMcpApprovalHandle,
+} from '../shared-mcp-ui.js'
 import { DEFAULT_RPC_TIMEOUT_MS } from '../shared-constants.js'
 
 function extractFailedStatementMetaFromError(err: unknown): {
@@ -477,28 +511,6 @@ export {
   type StudioSavedQueriesModalContext,
 }
 
-const V2_STUDIO_TABLE_KEY_COMPONENT_RE = /[:%|]|^\s|\s$/
-
-function buildStudioTableKey(
-  connectionId: string,
-  schema: string | undefined,
-  table: string
-): string {
-  const rawConn = connectionId == null ? '' : String(connectionId)
-  const conn = rawConn.trim().length > 0 ? rawConn : 'none'
-  const sch = schema == null ? '' : String(schema)
-  const tbl = table == null ? '' : String(table)
-  if (
-    conn === 'v2' ||
-    V2_STUDIO_TABLE_KEY_COMPONENT_RE.test(conn) ||
-    V2_STUDIO_TABLE_KEY_COMPONENT_RE.test(sch) ||
-    V2_STUDIO_TABLE_KEY_COMPONENT_RE.test(tbl)
-  ) {
-    return `v2:${encodeURIComponent(conn)}:${encodeURIComponent(sch)}:${encodeURIComponent(tbl)}`
-  }
-  return `${conn}:${sch}:${tbl}`
-}
-
 function buildLegacyStudioTableKey(
   connectionId: string,
   schema: string | undefined,
@@ -507,54 +519,17 @@ function buildLegacyStudioTableKey(
   return `${connectionId || ''}:${schema || ''}:${table || ''}`
 }
 
-function canUseLegacyStudioTableKeyFallback(
-  connectionId: string,
-  schema: string | undefined,
-  table: string
-): boolean {
-  const rawConn = connectionId == null ? '' : String(connectionId)
-  const conn = rawConn.trim().length > 0 ? rawConn : 'none'
-  const sch = schema == null ? '' : String(schema)
-  const tbl = table == null ? '' : String(table)
-  return (
-    conn !== 'v2' &&
-    !V2_STUDIO_TABLE_KEY_COMPONENT_RE.test(conn) &&
-    !V2_STUDIO_TABLE_KEY_COMPONENT_RE.test(sch) &&
-    !V2_STUDIO_TABLE_KEY_COMPONENT_RE.test(tbl)
-  )
-}
-
-function normalizeStudioTableKey(rawKey: string): string {
-  const raw = rawKey == null ? '' : String(rawKey)
-  if (!raw.startsWith('v2:')) return raw
-  const parts = raw.slice(3).split(':')
-  if (parts.length !== 3) return raw
+function clearStoredActiveConnectionId(): void {
+  if (typeof window === 'undefined') return
   try {
-    return buildStudioTableKey(
-      decodeURIComponent(parts[0]),
-      decodeURIComponent(parts[1]),
-      decodeURIComponent(parts[2])
-    )
-  } catch {
-    return raw
-  }
-}
-
-function studioTableKeyMatchesConnection(key: string, connectionId: string): boolean {
-  if (!key || !connectionId) return false
-  const conn = connectionId.trim()
-  if (!conn) return false
-  if (key.startsWith('v2:')) {
-    const parts = key.slice(3).split(':')
-    if (parts.length !== 3) return false
-    try {
-      const decodedConn = decodeURIComponent(parts[0])
-      return decodedConn === connectionId || decodedConn === conn
-    } catch {
-      return false
+    if (typeof window.orca?.storage?.delete === 'function') {
+      void Promise.resolve(window.orca.storage.delete(ACTIVE_CONNECTION_STORAGE_KEY)).catch(() => {})
+    } else if (typeof window.orca?.storage?.set === 'function') {
+      void Promise.resolve(window.orca.storage.set(ACTIVE_CONNECTION_STORAGE_KEY, null)).catch(() => {})
     }
+  } catch {
+    // Ignore storage write errors
   }
-  return key.startsWith(`${connectionId}:`) || key.startsWith(`${conn}:`)
 }
 
 function extractDatanoaDocumentAction(docText: string): 'import' | null {
@@ -679,11 +654,9 @@ export class DatanoaStudioEditor {
   private connSelectEl: HTMLSelectElement | null = null
   private envPillEl: HTMLSpanElement | null = null
   private roBadgeEl: HTMLSpanElement | null = null
-  private addConnBtn: HTMLButtonElement | null = null
   private editConnBtn: HTMLButtonElement | null = null
   private cautionStripEl: HTMLDivElement | null = null
   private cautionStripTextEl: HTMLSpanElement | null = null
-  private cautionStripCloseBtn: HTMLButtonElement | null = null
   private dismissedCautionKey: string | null = null
   private activeCautionKey: string | null = null
   private runBtn: HTMLButtonElement | null = null
@@ -730,6 +703,7 @@ export class DatanoaStudioEditor {
   private splitResizerEl: HTMLDivElement | null = null
   private sidebarContextMenuEl: HTMLDivElement | null = null
   private gridSubbarEl: HTMLDivElement | null = null
+  private gridActionBarEl: HTMLDivElement | null = null
   private gridToolbarEl: HTMLDivElement | null = null
   private gridSubbarTitleEl: HTMLSpanElement | null = null
   private gridPageInfoEl: HTMLSpanElement | null = null
@@ -751,8 +725,6 @@ export class DatanoaStudioEditor {
   private lastQueryErrorText = ''
   private whereInputEl: HTMLInputElement | null = null
   private orderByInputEl: HTMLInputElement | null = null
-  private filterBtn: HTMLButtonElement | null = null
-  private clearFilterBtn: HTMLButtonElement | null = null
   private clientSearchEl: HTMLInputElement | null = null
   private searchMode: 'filter' | 'find' = 'filter'
   private searchModeBtn: HTMLButtonElement | null = null
@@ -772,6 +744,17 @@ export class DatanoaStudioEditor {
   private importDataBtn: HTMLButtonElement | null = null
   private importModalOpenSeq = 0
   private exportSelectEl: HTMLSelectElement | null = null
+  private gridRailToggleBtn: HTMLButtonElement | null = null
+  private toggleGridPaneBtn: HTMLButtonElement | null = null
+  private gridStageEl: HTMLDivElement | null = null
+  private gridViewRailEl: HTMLDivElement | null = null
+  private moveGridActionGroups: ((rail: boolean) => void) | null = null
+  private gridPaneMainEl: HTMLDivElement | null = null
+  private tableViewBtn: HTMLButtonElement | null = null
+  private gridViewLayout: 'rail' | 'toolbar' = 'rail'
+  private valueInspectorEl: HTMLElement | null = null
+  private gridPaneCollapsed = false
+  private valueInspectorWasVisibleBeforeCollapse = false
   private batchModeBtn: HTMLButtonElement | null = null
   private editTableBtn: HTMLButtonElement | null = null
   private isRestoringViewState = false
@@ -791,9 +774,16 @@ export class DatanoaStudioEditor {
   private statusStateEl: HTMLSpanElement | null = null
   private statusSelectionEl: HTMLButtonElement | null = null
   private statusMetricsEl: HTMLSpanElement | null = null
+  private mcpBtn: HTMLButtonElement | null = null
+  private mcpDotEl: HTMLSpanElement | null = null
+  private activeMcpApproval: SharedMcpApprovalHandle | null = null
+  private claimingMcpApprovalId: string | null = null
+  private inFlightMcpClaimIds = new Set<string>()
+  private closedMcpApprovalIds = new Set<string>()
   private langBtn: HTMLButtonElement | null = null
-  private shortcutsBtn: HTMLButtonElement | null = null
-  private feedbackBtn: HTMLButtonElement | null = null
+  private logsDotEl: HTMLSpanElement | null = null
+  private logsBadgeController: LogsBadgeController | null = null
+  private logsUpdateListeners = new Set<(ev: PluginLogsUpdatedEvent) => void>()
   private currentUiLanguageSetting: UiLanguageSetting = 'auto'
   private gridAreaEl: HTMLDivElement | null = null
   private aiFixEl: HTMLDivElement | null = null
@@ -845,6 +835,8 @@ export class DatanoaStudioEditor {
   private expectedSelfChangedEvents = 0
   private consumedSelfChangedEvents = 0
   private refreshConnectionsAfterReorder = false
+  private selfConnChangedDeadlines: number[] = []
+  private selfConnMutationSuppressUntil = 0
   private schemaObjects: SchemaObject[] = []
   private filterQuery = ''
   private availableSchemas: string[] = []
@@ -855,6 +847,10 @@ export class DatanoaStudioEditor {
   private availableSchemasByConn: Record<string, string[]> = {}
   private defaultSchemaByConn: Record<string, string> = {}
   private schemaObjectsByConnSchema = new Map<string, SchemaObject[]>()
+  private readonly exactSidebarCounts = new WeakMap<SchemaObject, number>()
+  private readonly sidebarCountLabels = new Map<SchemaObject, HTMLSpanElement>()
+  private sidebarCountSnapshot: SchemaObject[] | null = null
+  private sidebarCountAbort: AbortController | null = null
   private schemaSelectEl: HTMLSelectElement | null = null
   private exportDdlBtn: HTMLButtonElement | null = null
   private collapsedSidebarGroups = new Set<SchemaObjectKind>()
@@ -903,6 +899,7 @@ export class DatanoaStudioEditor {
   private scrollRestoreRafId: number | null = null
   private isDestroyed = false
   private lastPageData: TableBrowseResult | null = null
+  private activeChunkTransferId: string | null = null
   private pendingBootDataCache: StudioWarmCacheSnapshot | null = null
   private hasWarmBootHydrated = false
   private warmBootUpdatedAt = 0
@@ -932,6 +929,22 @@ export class DatanoaStudioEditor {
   private schemaMap: Record<string, string[]> = {}
   private tableDetailsCache = new Map<string, TableDetails>()
   private inFlightTableDetails = new Map<string, Promise<TableDetails>>()
+  private inFlightIntrospect = new Map<string, Promise<void>>()
+  private readonly rpcScheduler = createPanelRpcScheduler({
+    maxConcurrent: 4,
+    maxBackgroundConcurrent: 1,
+  })
+  private readonly snapshotCoalescer = createSessionSnapshotCoalescer((patch, meta) => {
+    if (typeof window === 'undefined' || !window.orca?.plugin?.request) return
+    const priority = meta?.sync ? 'bypass' : 'background'
+    return this.requestPlugin(
+      'ui.saveSessionSnapshot',
+      { surface: 'studio', ...patch },
+      { priority }
+    ).catch(() => {})
+  })
+  private expandedSidebarObjects = new Set<string>()
+  private sidebarDetailsErrors = new Map<string, string>()
   private columnConfigByTable: Record<string, TableColumnConfig> = {}
   private lastSelectionSummary: SelectionSummary | null = null
   private documentSession: DocumentSessionLike | null = null
@@ -939,6 +952,7 @@ export class DatanoaStudioEditor {
     docText: string
     navToken: string | null
     claimedPromise: Promise<boolean>
+    documentRevision: number
   } | null = null
   private stagedImportSeq = 0
   private activeImportModalKey: string | null = null
@@ -946,8 +960,22 @@ export class DatanoaStudioEditor {
   private disposables: Array<{ dispose(): void }> = []
   private activeTimerStops = new Set<() => void>()
   private suppressDocSync = false
+  private suppressManagedNavDocSync = false
   private isShowingSqlResult = false
   private currentWorkspaceScope = ''
+  private currentWorkspaceScopeAlias = ''
+  private workspaceScopeRefreshSeq = 0
+  private boundWorkspaceScope = ''
+  private boundDocumentKey: string | null = null
+  private documentRevision = 0
+  private documentIdentityRevision = 0
+  private hasEditedDocumentSql = false
+  private nextStudioIntentRequest = 0
+  private lastAppliedStudioIntentRequest = 0
+  private pendingIntentReadSeq = 0
+  private pendingBootIntentPromise: Promise<boolean> | null = null
+  private pendingModernOpenIntents = new Set<Promise<boolean>>()
+  private appliedBootIntent = false
   private currentWorkspaceRoot = ''
   private workspaceContextPromise: Promise<void> | null = null
   private activeExecutedSql = ''
@@ -994,7 +1022,6 @@ export class DatanoaStudioEditor {
       recentSelfRevisions: Set<number>
     }
   >()
-  private tableDisplayChangedUnsub: (() => void) | null = null
   private currentKeymapSettings: EditorKeymapSettings = normalizeShortcutSettings()
   private explainViewModeByTab = new Map<string, 'visual' | 'raw' | 'ai'>()
 
@@ -1021,6 +1048,9 @@ export class DatanoaStudioEditor {
     this.valueInspector = new ValueInspectorController({
       getInspectButton: () => this.inspectCellBtn,
       getDataGrid: () => this.dataGrid,
+      onOpenStateChange: () => {
+        this.syncGridViewRailStates()
+      },
       getActiveTarget: () => {
         const editable = this.resolveEditableTargetTable()
         return {
@@ -1199,6 +1229,10 @@ export class DatanoaStudioEditor {
         this.dataGrid.setTransposed(saved.isTransposed)
         this.transposeBtn?.classList.toggle('active', saved.isTransposed)
       }
+      if (saved.gridViewLayout === 'rail' || saved.gridViewLayout === 'toolbar') {
+        this.setGridViewLayout(saved.gridViewLayout, false)
+      }
+      this.syncGridViewRailStates()
       if ((forceOverwrite || !this.pendingDocConnectionId) && saved.activeConnectionId) {
         this.storedActiveConnectionId = saved.activeConnectionId
         this.pendingDocConnectionId = saved.activeConnectionId
@@ -1527,7 +1561,8 @@ export class DatanoaStudioEditor {
         this.pageSize
       )
       isTruncatedWarmPage = this.currentPageRowCount < expectedPageRows
-      this.currentCanEdit = Boolean(cachedPage.canEdit) && !readOnly
+      const bootCaps = getDriverCapabilities(matchedConn?.driver || 'sqlite', { readOnly })
+      this.currentCanEdit = Boolean(cachedPage.canEdit) && bootCaps.canEditGrid
       this.dataGrid?.setContextMeta(
         this.activeTable || '',
         matchedConn?.driver || 'sqlite',
@@ -1836,6 +1871,7 @@ export class DatanoaStudioEditor {
       clientFilter: this.clientSearchEl?.value || '',
       filterQuery: this.searchInputEl?.value || '',
       isTransposed: Boolean(this.dataGrid?.getTransposed()),
+      gridViewLayout: this.gridViewLayout,
       sidebarCollapsed: this.sidebarCollapsed,
       customSqlPanePx: this.customSqlPanePx,
       sqlDraft: this.sqlConsole?.getText() || '',
@@ -1860,10 +1896,7 @@ export class DatanoaStudioEditor {
       }
     }
     try {
-      void this.requestPlugin('ui.saveSessionSnapshot', {
-        surface: 'studio',
-        viewState: workerViewState,
-      }).catch(() => {})
+      this.snapshotCoalescer.enqueue({ viewState: workerViewState })
     } catch {
       // Ignore worker session save failure in minimal test contexts
     }
@@ -1937,7 +1970,9 @@ export class DatanoaStudioEditor {
         whereClause: containsSensitiveSqlText(this.activeWhereClause || '')
           ? ''
           : this.activeWhereClause || '',
-        orderByClause: this.activeOrderByClause || '',
+        orderByClause: containsSensitiveSqlText(this.activeOrderByClause || '')
+          ? ''
+          : this.activeOrderByClause || '',
         page: this.currentPage,
         pageSize: this.pageSize,
         schemaMap: this.utf8ByteLength(this.schemaMap) < 40_000 ? this.schemaMap : null,
@@ -1945,43 +1980,18 @@ export class DatanoaStudioEditor {
         pageData: null,
         lastSqlResult: null,
       }
-      if (!this.isShowingSqlResult && this.lastPageData) {
-        const candidate = {
-          ...this.lastPageData,
-          rows: Array.isArray(this.lastPageData.rows)
-            ? this.lastPageData.rows.slice(0, 200)
-            : [],
-        }
-        if (this.utf8ByteLength(candidate) < 360_000) {
-          cachePayload.pageData = candidate
-        }
-      }
-      if (this.isShowingSqlResult && this.activeQueryResult) {
-        const candidate = sanitizeSqlResultForStorage({
-          ...this.activeQueryResult,
-          rows: Array.isArray(this.activeQueryResult.rows)
-            ? this.activeQueryResult.rows.slice(0, 200)
-            : [],
-        })
-        if (this.utf8ByteLength(candidate) < 360_000) {
-          cachePayload.lastSqlResult = candidate
-        }
-      }
       writeLocalStudioWarmCache(cachePayload)
 
-      const workerPayload: Record<string, unknown> = { ...cachePayload }
+      const workerPayload: Record<string, unknown> = {
+        ...cachePayload,
+        pageData: null,
+        lastSqlResult: null,
+      }
       delete workerPayload.connections
       if (this.utf8ByteLength(workerPayload) > 450_000 && workerPayload.schemaObjectsByKey) {
         delete workerPayload.schemaObjectsByKey
       }
-      if (this.utf8ByteLength(workerPayload) > 450_000) {
-        workerPayload.pageData = null
-        workerPayload.lastSqlResult = null
-      }
-      void this.requestPlugin('ui.saveSessionSnapshot', {
-        surface: 'studio',
-        dataCache: workerPayload,
-      }).catch(() => {})
+      this.snapshotCoalescer.enqueue({ dataCache: workerPayload })
     } catch {
       // Ignore worker dataCache persistence errors
     }
@@ -2009,6 +2019,7 @@ export class DatanoaStudioEditor {
       this.saveViewStateTimer = null
     }
     this.writeStudioViewStateNow()
+    this.snapshotCoalescer.flushSync()
   }
 
   private cancelClientSearchDebounce(): void {
@@ -2021,7 +2032,12 @@ export class DatanoaStudioEditor {
   private async requestPlugin<T = unknown>(
     name: string,
     input?: Record<string, unknown>,
-    options?: { timeoutMs?: number; signal?: AbortSignal }
+    options?: {
+      timeoutMs?: number
+      signal?: AbortSignal
+      priority?: 'bypass' | 'foreground' | 'background'
+      maxRetries?: number
+    }
   ): Promise<T> {
     if (typeof window === 'undefined' || !window.orca?.plugin?.request) {
       throw new Error(t('studio.conn.orcaBridgeUnavailable'))
@@ -2032,14 +2048,52 @@ export class DatanoaStudioEditor {
       reqOptions?: { timeoutMs?: number; signal?: AbortSignal }
     ) => Promise<T>
 
-    if (input === undefined && options === undefined) {
-      return await reqFn(name)
-    }
+    const reqOptions: { timeoutMs?: number; signal?: AbortSignal } = {}
+    if (options?.timeoutMs !== undefined) reqOptions.timeoutMs = options.timeoutMs
+    if (options?.signal !== undefined) reqOptions.signal = options.signal
+    const hasReqOptions = reqOptions.timeoutMs !== undefined || reqOptions.signal !== undefined
     const cleanInput = input === undefined ? undefined : sanitizeJsonPayload(input)
-    if (options !== undefined) {
-      return await reqFn(name, cleanInput, options)
+
+    const tracksSelfConnEvent = name === 'connection.save' || name === 'connection.delete'
+    const deadline = tracksSelfConnEvent ? Date.now() + 2000 : 0
+    if (tracksSelfConnEvent) {
+      this.selfConnChangedDeadlines.push(deadline)
+      this.selfConnMutationSuppressUntil = Math.max(this.selfConnMutationSuppressUntil, deadline)
     }
-    return await reqFn(name, cleanInput)
+
+    try {
+      const result = await this.rpcScheduler.schedule(
+        async () => {
+          if (cleanInput === undefined && !hasReqOptions) {
+            return await reqFn(name)
+          }
+          if (hasReqOptions) {
+            return await reqFn(name, cleanInput, reqOptions)
+          }
+          return await reqFn(name, cleanInput)
+        },
+        {
+          method: name,
+          priority: options?.priority ?? inferDefaultRpcPriority(name),
+          signal: options?.signal,
+          timeoutMs: options?.timeoutMs,
+          maxRetries: options?.maxRetries,
+        }
+      )
+      if (tracksSelfConnEvent) {
+        this.selfConnMutationSuppressUntil = Date.now() + 250
+      }
+      return result
+    } catch (err) {
+      if (tracksSelfConnEvent) {
+        const idx = this.selfConnChangedDeadlines.indexOf(deadline)
+        if (idx !== -1) this.selfConnChangedDeadlines.splice(idx, 1)
+        if (this.selfConnChangedDeadlines.length === 0) {
+          this.selfConnMutationSuppressUntil = 0
+        }
+      }
+      throw err
+    }
   }
 
   private injectStyles(): void {
@@ -2075,6 +2129,7 @@ export class DatanoaStudioEditor {
     if (typeof document === 'undefined') return
 
     const valueInspectorEl = this.valueInspector.buildElement()
+    this.valueInspectorEl = valueInspectorEl
     const dom = createStudioDomTree(
       this.pageSize,
       (parent) => this.buildTransactionToolbar(parent),
@@ -2093,11 +2148,9 @@ export class DatanoaStudioEditor {
     this.roBadgeEl = dom.roBadgeEl
     this.roBadgeEl.hidden = true
     this.roBadgeEl.style.display = 'none'
-    this.addConnBtn = dom.addConnBtn
     this.editConnBtn = dom.editConnBtn
     this.cautionStripEl = dom.cautionStripEl
     this.cautionStripTextEl = dom.cautionStripTextEl
-    this.cautionStripCloseBtn = dom.cautionStripCloseBtn
     this.runBtn = dom.runBtn
     this.runAllBtn = dom.runAllBtn
     this.explainBtn = dom.explainBtn
@@ -2129,6 +2182,7 @@ export class DatanoaStudioEditor {
     this.clearHistoryBtn = dom.clearHistoryBtn
     this.historyListEl = dom.historyListEl
     this.gridSubbarEl = dom.gridSubbarEl
+    this.gridActionBarEl = dom.gridActionBarEl
     this.gridSubbarTitleEl = dom.gridSubbarTitleEl
     this.addRowBtn = dom.addRowBtn
     this.delRowBtn = dom.delRowBtn
@@ -2142,6 +2196,15 @@ export class DatanoaStudioEditor {
     this.editTableBtn = dom.editTableBtn
     this.importDataBtn = dom.importDataBtn
     this.exportSelectEl = dom.exportSelectEl
+    this.gridRailToggleBtn = dom.gridRailToggleBtn
+    this.toggleGridPaneBtn = dom.toggleGridPaneBtn
+    this.gridStageEl = dom.gridStageEl
+    this.gridViewRailEl = dom.gridViewRailEl
+    this.moveGridActionGroups = dom.moveGridActionGroups
+    this.gridPaneMainEl = dom.gridPaneMainEl
+    this.tableViewBtn = dom.tableViewBtn
+    this.setGridViewLayout(this.gridViewLayout, false)
+    this.syncGridPaneCollapseToggleUi()
     this.batchModeBtn = dom.batchModeBtn
     this.prevBtn = dom.prevBtn
     this.gridPageInfoEl = dom.gridPageInfoEl
@@ -2150,13 +2213,12 @@ export class DatanoaStudioEditor {
     this.gridToolbarEl = dom.gridToolbarEl
     this.whereInputEl = dom.whereInputEl
     this.orderByInputEl = dom.orderByInputEl
-    this.filterBtn = dom.filterBtn
-    this.clearFilterBtn = dom.clearFilterBtn
     this.searchModeBtn = dom.searchModeBtn
     this.clientSearchEl = dom.clientSearchEl
     this.findCountEl = dom.findCountEl
     this.findPrevBtn = dom.findPrevBtn
     this.findNextBtn = dom.findNextBtn
+    this.syncSearchModeUiOnly(this.searchMode)
     this.dmlPreviewEl = dom.dmlPreviewEl
     this.dmlApplyBtn = dom.dmlApplyBtn
     this.dmlPreviewPreEl = dom.dmlPreviewPreEl
@@ -2180,9 +2242,11 @@ export class DatanoaStudioEditor {
     this.vimModePillEl = dom.vimModePillEl
     this.statusSelectionEl = dom.statusSelectionEl
     this.statusMetricsEl = dom.statusMetricsEl
+    this.mcpBtn = dom.mcpBtn
+    this.mcpDotEl = dom.mcpBtn.querySelector('.datanoa-mcp-dot')
     this.langBtn = dom.langBtn
-    this.shortcutsBtn = dom.shortcutsBtn
-    this.feedbackBtn = dom.feedbackBtn
+    this.logsDotEl = dom.logsBtn.querySelector('.datanoa-logs-dot')
+    this.logsBadgeController = createLogsBadgeController(() => this.logsDotEl)
 
     // Wire toolbar & header controls
     dom.sidebarToggleBtn.addEventListener('click', () => {
@@ -2338,7 +2402,23 @@ export class DatanoaStudioEditor {
       const next = !this.dataGrid.getTransposed()
       this.dataGrid.setTransposed(next)
       this.transposeBtn.classList.toggle('active', next)
+      this.syncGridViewRailStates()
       this.saveStudioViewState()
+    })
+    dom.tableViewBtn.addEventListener('click', () => {
+      if (!this.dataGrid) return
+      if (this.dataGrid.getTransposed()) {
+        this.dataGrid.setTransposed(false)
+      }
+      if (this.valueInspector.isOpen()) {
+        this.closeValueInspector()
+      }
+      this.syncGridViewRailStates()
+      this.saveStudioViewState()
+    })
+    dom.gridRailToggleBtn.addEventListener('click', () => {
+      const nextLayout = this.gridViewLayout === 'rail' ? 'toolbar' : 'rail'
+      this.setGridViewLayout(nextLayout, true)
     })
     dom.columnsBtn.addEventListener('click', (e) => {
       e.stopPropagation()
@@ -2362,7 +2442,7 @@ export class DatanoaStudioEditor {
       }
     })
     dom.batchModeBtn.addEventListener('click', () => {
-      if (!this.dataGrid || !this.batchModeBtn) return
+      if (!this.dataGrid || !this.batchModeBtn || this.batchModeBtn.disabled) return
       const next = !this.dataGrid.isBatchMode()
       this.dataGrid.setBatchMode(next)
       this.batchModeBtn.classList.toggle('active', next)
@@ -2392,9 +2472,11 @@ export class DatanoaStudioEditor {
       this.pageSize = nextSize
       this.currentPage = 1
       syncStudioSelectTooltip(this.pageSizeSelectEl, t('studio.grid.rowsPerPageAria'))
-      this.saveStudioViewState()
       if (!this.isShowingSqlResult && this.activeConnectionId && this.activeTable) {
+        this.saveStudioViewState(false)
         void this.loadTableData(this.activeConnectionId, this.activeTable, 1)
+      } else {
+        this.saveStudioViewState()
       }
     })
 
@@ -2519,8 +2601,17 @@ export class DatanoaStudioEditor {
         })
       }
     })
+    dom.toggleGridPaneBtn.addEventListener('click', () => {
+      this.toggleGridPaneCollapsed()
+    })
+    dom.mcpBtn.addEventListener('click', () => {
+      void this.openMcpSettingsModal()
+    })
     dom.langBtn.addEventListener('click', () => this.openLanguagePicker(dom.langBtn))
     dom.shortcutsBtn.addEventListener('click', () => this.openShortcutsModal())
+    dom.logsBtn.addEventListener('click', () => {
+      void this.openLogsModal()
+    })
     dom.feedbackBtn.addEventListener('click', () => this.openFeedbackModal())
 
     document.body.appendChild(this.rootEl)
@@ -2702,6 +2793,7 @@ export class DatanoaStudioEditor {
       },
       onChange: (doc) => {
         if (!this.suppressDocSync) {
+          this.hasEditedDocumentSql = true
           this.consoleTabs.updateActiveSql(doc)
           this.documentSession?.change?.(this.composeSerializedDocument(doc))
           this.saveStudioViewState(false)
@@ -2715,7 +2807,7 @@ export class DatanoaStudioEditor {
 
     // Mount Virtualized Data Grid
     this.dataGrid = new VirtualDataGrid({
-      container: this.gridAreaEl,
+      container: this.gridPaneMainEl ?? this.gridAreaEl,
       batchMode: true,
       onSort: (col, dir) => {
         void this.handleGridSort(col, dir)
@@ -2823,19 +2915,25 @@ export class DatanoaStudioEditor {
   }
 
   private composeSerializedDocument(visibleSql: string): string {
-    return composeDatanoaDocument(this.preservedMetadataLines, visibleSql)
+    if (!this.boundDocumentKey || !this.getManagedStudioRouteIdentity()) {
+      return composeDatanoaDocument(this.preservedMetadataLines, visibleSql)
+    }
+    const headers = [...this.preservedMetadataLines]
+    const hasStudioId = headers.some((line) => /^--\s*datanoa:\s*studioId=/i.test(line))
+    if (!hasStudioId) headers.push(`-- datanoa: studioId=${this.boundDocumentKey}`)
+    return composeDatanoaDocument(headers, visibleSql)
   }
 
-  private updateMetadataHeader(key: 'connectionId' | 'table' | 'schema', value: string): void {
+  private updateMetadataHeader(key: 'connectionId' | 'table' | 'schema', value: string, notifyDocument = true): void {
     upsertDatanoaMetadataHeader(this.preservedMetadataLines, key, value)
-    if (!this.suppressDocSync && this.sqlConsole) {
+    if (notifyDocument && !this.suppressDocSync && !this.suppressManagedNavDocSync && this.sqlConsole) {
       this.documentSession?.change?.(this.composeSerializedDocument(this.sqlConsole.getText()))
     }
   }
 
-  private removeMetadataHeader(key: 'connectionId' | 'table' | 'schema'): void {
+  private removeMetadataHeader(key: 'connectionId' | 'table' | 'schema', notifyDocument = true): void {
     if (!removeDatanoaMetadataHeader(this.preservedMetadataLines, key)) return
-    if (!this.suppressDocSync && this.sqlConsole) {
+    if (notifyDocument && !this.suppressDocSync && !this.suppressManagedNavDocSync && this.sqlConsole) {
       this.documentSession?.change?.(this.composeSerializedDocument(this.sqlConsole.getText()))
     }
   }
@@ -3022,6 +3120,86 @@ export class DatanoaStudioEditor {
     }
   }
 
+  private isGridPaneCollapsedInActiveMode(): boolean {
+    return (this.activeViewMode === 'split' || this.activeViewMode === 'sql') && this.gridPaneCollapsed
+  }
+
+  private syncGridPaneCollapseToggleUi(): void {
+    const btn = this.toggleGridPaneBtn
+    if (!btn) return
+    const showToggle = this.activeViewMode === 'split' || this.activeViewMode === 'sql'
+    btn.style.display = showToggle ? 'inline-flex' : 'none'
+    const collapsed = showToggle && this.gridPaneCollapsed
+    btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true')
+    btn.classList.toggle('is-collapsed', collapsed)
+    const label = collapsed
+      ? t('studio.grid.expandPaneTitle')
+      : t('studio.grid.collapsePaneTitle')
+    btn.title = label
+    btn.setAttribute('aria-label', label)
+  }
+
+  private getExpandedSqlPaneFlex(mode: StudioViewMode): string {
+    if (this.customSqlPanePx !== null) {
+      return `0 0 ${this.getClampedSqlPanePx(this.customSqlPanePx)}px`
+    }
+    return mode === 'sql' ? '0 0 55%' : '0 0 34%'
+  }
+
+  private expandGridPaneIfCollapsed(): void {
+    if (this.isGridPaneCollapsedInActiveMode()) {
+      this.toggleGridPaneCollapsed()
+    }
+  }
+
+  private syncGridActionBarVisibility(): void {
+    if (!this.gridActionBarEl) return
+    this.gridActionBarEl.hidden =
+      this.gridViewLayout !== 'toolbar' || this.isGridPaneCollapsedInActiveMode()
+  }
+
+  public toggleGridPaneCollapsed(): void {
+    if (this.activeViewMode !== 'split' && this.activeViewMode !== 'sql') return
+    if (!this.sqlAreaEl || !this.gridAreaEl) return
+
+    this.gridPaneCollapsed = !this.gridPaneCollapsed
+    this.syncGridPaneCollapseToggleUi()
+    this.syncGridActionBarVisibility()
+
+    if (this.gridPaneCollapsed) {
+      this.cancelSplitResize()
+      if (this.gridSubbarEl) this.gridSubbarEl.style.display = 'flex'
+      if (this.splitResizerEl) this.splitResizerEl.style.display = 'none'
+      if (this.gridToolbarEl) this.gridToolbarEl.style.display = 'none'
+      this.gridAreaEl.style.display = 'none'
+      if (this.resultSetsBarEl) this.resultSetsBarEl.style.display = 'none'
+      if (this.dmlPreviewEl) this.dmlPreviewEl.style.display = 'none'
+      if (this.queryBannerEl) this.queryBannerEl.style.display = 'none'
+      if (this.aiFixEl) this.aiFixEl.style.display = 'none'
+      if (this.explainAiEl) this.explainAiEl.style.display = 'none'
+      if (this.valueInspectorEl) {
+        this.valueInspectorWasVisibleBeforeCollapse = this.valueInspectorEl.style.display !== 'none'
+        this.valueInspectorEl.style.display = 'none'
+      }
+      this.sqlAreaEl.style.flex = '1 1 auto'
+      return
+    }
+
+    this.sqlAreaEl.style.flex = this.getExpandedSqlPaneFlex(this.activeViewMode)
+    if (this.splitResizerEl) this.splitResizerEl.style.display = 'block'
+    if (this.gridToolbarEl) this.gridToolbarEl.style.display = 'flex'
+    this.gridAreaEl.style.display = 'block'
+    if (this.aiFixEl) this.aiFixEl.style.display = ''
+    if (this.explainAiEl) this.explainAiEl.style.display = ''
+    if (this.valueInspectorEl && this.valueInspectorWasVisibleBeforeCollapse) {
+      this.valueInspectorEl.style.display = 'flex'
+    }
+    this.valueInspectorWasVisibleBeforeCollapse = false
+    this.renderResultSetsBar()
+    this.syncQueryBannerForViewMode()
+    this.dataGrid?.handleViewportResize()
+  }
+
   private switchMode(
     mode: StudioViewMode,
     options?: { persistViewState?: boolean }
@@ -3040,6 +3218,9 @@ export class DatanoaStudioEditor {
 
     this.suppressOneShotPersistViewMode = options?.persistViewState === false && mode === 'er'
     this.activeViewMode = mode
+    if (mode === 'grid') {
+      this.gridPaneCollapsed = false
+    }
     if (
       (mode === 'grid' || mode === 'inspector') &&
       this.isShowingSqlResult &&
@@ -3063,6 +3244,9 @@ export class DatanoaStudioEditor {
 
     const showSqlChrome = mode === 'split' || mode === 'sql'
     const showGridChrome = isGridVisibleMode(mode)
+    const collapsedGridPane = showSqlChrome && this.gridPaneCollapsed
+    this.syncGridPaneCollapseToggleUi()
+
     if (this.sqlToolbarEl) {
       this.sqlToolbarEl.style.display = showSqlChrome ? 'flex' : 'none'
     }
@@ -3076,20 +3260,20 @@ export class DatanoaStudioEditor {
     if (this.gridSubbarEl) {
       this.gridSubbarEl.style.display = showGridChrome ? 'flex' : 'none'
     }
+    this.syncGridActionBarVisibility()
     if (this.gridToolbarEl) {
-      this.gridToolbarEl.style.display = showGridChrome ? 'flex' : 'none'
+      this.gridToolbarEl.style.display = showGridChrome && !collapsedGridPane ? 'flex' : 'none'
     }
     if (this.splitResizerEl) {
-      this.splitResizerEl.style.display = mode === 'split' || mode === 'sql' ? 'block' : 'none'
+      this.splitResizerEl.style.display = showSqlChrome && !collapsedGridPane ? 'block' : 'none'
     }
 
     if (mode === 'split') {
       this.sqlAreaEl.style.display = 'block'
-      this.sqlAreaEl.style.flex =
-        this.customSqlPanePx !== null
-          ? `0 0 ${this.getClampedSqlPanePx(this.customSqlPanePx)}px`
-          : '0 0 34%'
-      this.gridAreaEl.style.display = 'block'
+      this.sqlAreaEl.style.flex = collapsedGridPane
+        ? '1 1 auto'
+        : this.getExpandedSqlPaneFlex('split')
+      this.gridAreaEl.style.display = collapsedGridPane ? 'none' : 'block'
       this.inspectorAreaEl.style.display = 'none'
       if (this.erAreaEl) this.erAreaEl.style.display = 'none'
     } else if (mode === 'grid') {
@@ -3099,8 +3283,10 @@ export class DatanoaStudioEditor {
       if (this.erAreaEl) this.erAreaEl.style.display = 'none'
     } else if (mode === 'sql') {
       this.sqlAreaEl.style.display = 'block'
-      this.sqlAreaEl.style.flex = '0 0 55%'
-      this.gridAreaEl.style.display = 'block'
+      this.sqlAreaEl.style.flex = collapsedGridPane
+        ? '1 1 auto'
+        : this.getExpandedSqlPaneFlex('sql')
+      this.gridAreaEl.style.display = collapsedGridPane ? 'none' : 'block'
       this.inspectorAreaEl.style.display = 'none'
       if (this.erAreaEl) this.erAreaEl.style.display = 'none'
     } else if (mode === 'er') {
@@ -3131,13 +3317,32 @@ export class DatanoaStudioEditor {
       }
     }
 
+    if (collapsedGridPane) {
+      if (this.dmlPreviewEl) this.dmlPreviewEl.style.display = 'none'
+      if (this.aiFixEl) this.aiFixEl.style.display = 'none'
+      if (this.explainAiEl) this.explainAiEl.style.display = 'none'
+      if (this.valueInspectorEl) {
+        if (this.valueInspectorEl.style.display !== 'none') {
+          this.valueInspectorWasVisibleBeforeCollapse = true
+        }
+        this.valueInspectorEl.style.display = 'none'
+      }
+    } else {
+      if (this.aiFixEl) this.aiFixEl.style.display = ''
+      if (this.explainAiEl) this.explainAiEl.style.display = ''
+      if (showGridChrome && this.valueInspectorEl && this.valueInspectorWasVisibleBeforeCollapse) {
+        this.valueInspectorEl.style.display = 'flex'
+        this.valueInspectorWasVisibleBeforeCollapse = false
+      }
+    }
+
     this.syncQueryBannerForViewMode()
 
-    if (showGridChrome) {
+    if (showGridChrome && !collapsedGridPane) {
       this.dataGrid?.handleViewportResize()
       if (typeof requestAnimationFrame === 'function') {
         requestAnimationFrame(() => {
-          if (isGridVisibleMode(this.activeViewMode)) {
+          if (isGridVisibleMode(this.activeViewMode) && !this.isGridPaneCollapsedInActiveMode()) {
             this.dataGrid?.handleViewportResize()
           }
         })
@@ -3145,6 +3350,81 @@ export class DatanoaStudioEditor {
     }
     if (options?.persistViewState !== false) {
       this.saveStudioViewState(true)
+    }
+  }
+
+  public setGridViewLayout(layout: 'rail' | 'toolbar', persist = true): void {
+    this.gridViewLayout = layout === 'toolbar' ? 'toolbar' : 'rail'
+    const isRail = this.gridViewLayout === 'rail'
+    if (this.gridStageEl) {
+      this.gridStageEl.dataset.gridViewLayout = this.gridViewLayout
+    }
+    if (this.gridViewRailEl) {
+      this.gridViewRailEl.hidden = !isRail
+    }
+    const railButtons = [this.transposeBtn, this.inspectCellBtn, this.editTableBtn]
+    if (isRail && this.gridViewRailEl) {
+      for (const btn of railButtons) {
+        btn?.classList.add('datanoa-grid-rail-btn')
+      }
+      const orderedRailNodes = [
+        this.tableViewBtn,
+        this.transposeBtn,
+        this.inspectCellBtn,
+        this.editTableBtn,
+      ]
+      for (const node of orderedRailNodes) {
+        if (!node) continue
+        this.gridViewRailEl.appendChild(node)
+      }
+    } else {
+      for (const btn of railButtons) {
+        btn?.classList.remove('datanoa-grid-rail-btn')
+      }
+    }
+    this.moveGridActionGroups?.(isRail)
+    this.syncGridActionBarVisibility()
+    if (this.gridRailToggleBtn) {
+      this.gridRailToggleBtn.classList.toggle('active', isRail)
+      this.gridRailToggleBtn.setAttribute('aria-pressed', String(isRail))
+      const toggleTitle = isRail
+        ? t('studio.gridRail.switchToToolbarTitle')
+        : t('studio.gridRail.switchToRailTitle')
+      this.gridRailToggleBtn.title = toggleTitle
+      this.gridRailToggleBtn.setAttribute('aria-label', toggleTitle)
+    }
+    this.syncGridViewRailStates()
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        if (!this.isDestroyed) this.dataGrid?.handleViewportResize()
+      })
+    } else {
+      this.dataGrid?.handleViewportResize()
+    }
+    if (persist) {
+      this.saveStudioViewState()
+    }
+  }
+
+  private syncGridViewRailStates(): void {
+    const hasGridContent = Boolean(
+      this.activeTable || this.activeReadOnlyObject || this.isShowingSqlResult
+    )
+    const isTransposed = Boolean(this.dataGrid?.getTransposed())
+    const isInspectorOpen = this.valueInspector.isOpen()
+    const isTableView = hasGridContent && !isTransposed
+    if (this.tableViewBtn) {
+      this.tableViewBtn.disabled = !hasGridContent
+      this.tableViewBtn.classList.toggle('active', isTableView)
+      this.tableViewBtn.setAttribute('aria-pressed', String(isTableView))
+    }
+    if (this.transposeBtn) {
+      this.transposeBtn.classList.toggle('active', isTransposed)
+      this.transposeBtn.setAttribute('aria-pressed', String(isTransposed))
+    }
+    if (this.inspectCellBtn) {
+      this.inspectCellBtn.classList.toggle('active', isInspectorOpen)
+      this.inspectCellBtn.setAttribute('aria-pressed', String(isInspectorOpen))
     }
   }
 
@@ -3304,7 +3584,9 @@ export class DatanoaStudioEditor {
         const tbl = htmlEl.dataset?.tableName
         const sch = htmlEl.dataset?.tableSchema
         const kind = htmlEl.dataset?.objectKind as SchemaObjectKind | undefined
-        el.classList.toggle('active', this.isObjectActive(tbl, sch, kind))
+        const isActive = this.isObjectActive(tbl, sch, kind)
+        el.classList.toggle('active', isActive)
+        el.closest?.('.datanoa-sidebar-row')?.classList.toggle('active', isActive)
       })
     }
     if (this.topbarTrackEl) {
@@ -3363,7 +3645,8 @@ export class DatanoaStudioEditor {
   private applySameConnectionNavigation(
     connectionId: string,
     schema: string | undefined,
-    table: string | undefined
+    table: string | undefined,
+    notifyDocument = true
   ): void {
     this.pendingDocConnectionId = null
     this.pendingDocTable = null
@@ -3391,11 +3674,11 @@ export class DatanoaStudioEditor {
       this.lastErLoadedKey = ''
       this.updateSchemaSwitcherDisplay()
       if (this.shouldSyncMetadataHeaders()) {
-        this.updateMetadataHeader('schema', schema)
+        this.updateMetadataHeader('schema', schema, notifyDocument)
         if (table) {
-          this.updateMetadataHeader('table', table)
+          this.updateMetadataHeader('table', table, notifyDocument)
         } else {
-          this.removeMetadataHeader('table')
+          this.removeMetadataHeader('table', notifyDocument)
         }
       }
       const cachedObjs = this.schemaObjectsByConnSchema.get(
@@ -3450,6 +3733,8 @@ export class DatanoaStudioEditor {
       resetCautionDismissal?: boolean
       skipOneShotNav?: boolean
       preClaimedNavToken?: string
+      preserveSql?: boolean
+      pendingOpenIntent?: Promise<boolean> | null
     }
   ): void {
     const parsed = parseDatanoaDocument(docText)
@@ -3462,19 +3747,22 @@ export class DatanoaStudioEditor {
       this.dismissedCautionKey = null
     }
 
-    this.suppressDocSync = true
-    try {
-      if (this.sqlConsole && this.sqlConsole.getText() !== parsed.cleanSql) {
-        this.sqlConsole.setText(parsed.cleanSql)
+    if (!options?.preserveSql) {
+      this.suppressDocSync = true
+      try {
+        if (this.sqlConsole && this.sqlConsole.getText() !== parsed.cleanSql) {
+          this.sqlConsole.setText(parsed.cleanSql)
+        }
+        this.consoleTabs.updateActiveSql(parsed.cleanSql)
+      } finally {
+        this.suppressDocSync = false
       }
-      this.consoleTabs.updateActiveSql(parsed.cleanSql)
-    } finally {
-      this.suppressDocSync = false
     }
 
+    const documentRevision = this.documentRevision
     const targetConnectionId = parsed.connectionId || this.activeConnectionId
     const applyOneShotNav = () => {
-      if (this.isDestroyed || options?.skipOneShotNav) return
+      if (this.isDestroyed || documentRevision !== this.documentRevision || options?.skipOneShotNav) return
       if (parsed.viewMode) {
         this.lastErLoadedKey = ''
         this.switchMode(parsed.viewMode, { persistViewState: false })
@@ -3494,8 +3782,16 @@ export class DatanoaStudioEditor {
         }
       }
     }
+    const settleOneShotNav = async () => {
+      if (options?.skipOneShotNav || (!parsed.viewMode && parsedAction !== 'import')) return
+      if (options?.pendingOpenIntent && await options.pendingOpenIntent) return
+      if (this.isDestroyed || documentRevision !== this.documentRevision) return
+      if (parsedNavToken && options?.preClaimedNavToken !== parsedNavToken &&
+          !(await this.claimNavToken(parsedNavToken))) return
+      applyOneShotNav()
+    }
 
-    if (!options?.skipOneShotNav && !parsedNavToken && parsedAction === 'import') {
+    if (!options?.skipOneShotNav && !options?.pendingOpenIntent && !parsedNavToken && parsedAction === 'import') {
       this.pendingDocAction = 'import'
       this.pendingImportTarget = {
         connectionId: targetConnectionId,
@@ -3517,21 +3813,9 @@ export class DatanoaStudioEditor {
         parsed.table ||
         (parsed.schema && parsed.schema !== this.selectedSchema)
       ) {
-        this.applySameConnectionNavigation(targetConnectionId, parsed.schema, parsed.table)
+        this.applySameConnectionNavigation(targetConnectionId, parsed.schema, parsed.table, false)
       }
-      if (!options?.skipOneShotNav) {
-        if (
-          parsedNavToken &&
-          options?.preClaimedNavToken !== parsedNavToken &&
-          (parsed.viewMode || parsedAction === 'import')
-        ) {
-          void this.claimNavToken(parsedNavToken).then((claimed) => {
-            if (claimed) applyOneShotNav()
-          })
-        } else {
-          applyOneShotNav()
-        }
-      }
+      void settleOneShotNav()
       return
     }
 
@@ -3591,19 +3875,11 @@ export class DatanoaStudioEditor {
         this.handleConnectionChanged(conn.id, true)
       }
     }
-    if (!options?.skipOneShotNav) {
-      if (
-        parsedNavToken &&
-        options?.preClaimedNavToken !== parsedNavToken &&
-        (parsed.viewMode || parsedAction === 'import')
-      ) {
-        void this.claimNavToken(parsedNavToken).then((claimed) => {
-          if (claimed) applyOneShotNav()
-        })
-      } else {
-        applyOneShotNav()
-      }
-    }
+    void settleOneShotNav()
+  }
+
+  private workspacePathComparisonKey(path: string): string {
+    return /^(?:[a-z]:(?:\/|$)|\/\/)/i.test(this.currentWorkspaceRoot) ? path.toLowerCase() : path
   }
 
   private normalizeStudioDocPath(raw: unknown): string {
@@ -3611,13 +3887,16 @@ export class DatanoaStudioEditor {
     let norm = raw.trim().replace(/\\/g, '/')
     if (!norm) return ''
     const root = this.currentWorkspaceRoot
-    if (root && norm.toLowerCase().startsWith(`${root.toLowerCase()}/`)) {
-      norm = norm.slice(root.length + 1)
+    const rootPrefix = root.endsWith('/') ? root : root + '/'
+    if (root && this.workspacePathComparisonKey(norm).startsWith(this.workspacePathComparisonKey(rootPrefix))) {
+      norm = norm.slice(rootPrefix.length)
     }
     return norm.replace(/^\.\//, '')
   }
 
   private getLocalWorkspaceIdSync(): string {
+    const bound = this.boundWorkspaceScope.trim()
+    if (bound) return bound
     if (typeof window !== 'undefined') {
       const orcaAny = window.orca as
         | { context?: { workspace?: { id?: unknown } } }
@@ -3655,44 +3934,371 @@ export class DatanoaStudioEditor {
     return ''
   }
 
+  private isExactManagedStudioDocPath(docPath: string): boolean {
+    const managedPath = '.datanoa/studio.datanoa'
+    return this.workspacePathComparisonKey(this.normalizeStudioDocPath(docPath)) === managedPath
+  }
+
+  private needsStudioWorkspaceContext(): boolean {
+    if (!this.getLocalWorkspaceIdSync()) return true
+    const docPath = this.getLocalDocumentPathSync()
+    return !this.currentWorkspaceRoot && /^(?:\/|[a-z]:\/)/i.test(docPath)
+  }
+
+  private shouldNotifyAutomaticMetadataChange(): boolean {
+    if (this.boundDocumentKey) return false
+    const docPath = this.getLocalDocumentPathSync()
+    if (!this.currentWorkspaceRoot && docPath.toLowerCase().endsWith('/.datanoa/studio.datanoa')) return false
+    return !this.isExactManagedStudioDocPath(docPath)
+  }
+
+  private getManagedStudioRouteIdentity(): { docPath: string; documentKey: string | null } | null {
+    const localDocPath = this.getLocalDocumentPathSync()
+    const isExactManaged = this.isExactManagedStudioDocPath(localDocPath)
+    if (this.boundDocumentKey && (!localDocPath || isExactManaged)) {
+      return {
+        docPath: isExactManaged ? '.datanoa/studio.datanoa' : '',
+        documentKey: this.boundDocumentKey,
+      }
+    }
+    return null
+  }
+
   private isStudioOpenedForCurrentContext(
     openedWorkspaceId: string,
-    openedDocPath: string
+    openedDocPath: string,
+    openedDocumentKey: string | null = null,
+    isModernIntent = false
   ): boolean {
     const localWorkspaceId = this.getLocalWorkspaceIdSync()
-    if (openedWorkspaceId && localWorkspaceId && openedWorkspaceId !== localWorkspaceId) {
-      return false
+    if (openedWorkspaceId) {
+      const matches = isModernIntent
+        ? workspaceIdsMatch(openedWorkspaceId, localWorkspaceId)
+        : openedWorkspaceId === localWorkspaceId
+      if (!matches) {
+        return false
+      }
     }
     const localDocPath = this.getLocalDocumentPathSync()
-    if (openedDocPath && localDocPath) {
-      const docMatches =
-        openedDocPath === localDocPath ||
-        ((localDocPath.startsWith('/') || /^[a-zA-Z]:\//.test(localDocPath)) &&
-          !openedDocPath.startsWith('/') &&
-          !/^[a-zA-Z]:\//.test(openedDocPath) &&
-          localDocPath.endsWith(`/${openedDocPath}`))
-      if (!docMatches) return false
+    if (isModernIntent) {
+      return Boolean(
+        openedWorkspaceId && openedDocumentKey && openedDocumentKey === this.boundDocumentKey &&
+        openedDocPath === '.datanoa/studio.datanoa' &&
+        (!localDocPath || this.isExactManagedStudioDocPath(localDocPath))
+      )
+    }
+    if (localDocPath.toLowerCase().endsWith('.sql')) {
+      return false
+    }
+    const docPathMatches = (targetPath: string, actualPath: string): boolean =>
+      targetPath === actualPath ||
+      ((actualPath.startsWith('/') || /^[a-zA-Z]:\//.test(actualPath)) &&
+        !targetPath.startsWith('/') &&
+        !/^[a-zA-Z]:\//.test(targetPath) &&
+        actualPath.endsWith(`/${targetPath}`))
+
+    if (openedDocumentKey) {
+      if (this.boundDocumentKey) {
+        return this.boundDocumentKey === openedDocumentKey
+      }
+      if (localDocPath) {
+        return openedDocPath
+          ? docPathMatches(openedDocPath, localDocPath)
+          : this.isExactManagedStudioDocPath(localDocPath)
+      }
+      return false
+    }
+    if (openedDocPath) {
+      if (localDocPath) {
+        return docPathMatches(openedDocPath, localDocPath)
+      }
+      if (this.boundDocumentKey) {
+        return true
+      }
+      // Ambiguous legacy document: neither relPath nor documentKey proves identity.
+      if (openedWorkspaceId) {
+        return false
+      }
     }
     return true
+  }
+
+  private async claimStudioIntentToken(params: {
+    workspaceId: string
+    docPath: string
+    documentKey: string | null
+    navToken: string
+    isModernIntent: boolean
+  }): Promise<{ claimed: boolean; intent: StudioOpenIntent | null }> {
+    const { workspaceId, docPath, documentKey, navToken, isModernIntent } = params
+    if (!navToken) return { claimed: true, intent: null }
+    if (
+      this.consumedNavTokens.has(navToken) ||
+      this.claimingNavTokens.has(navToken) ||
+      hasStoredConsumedNavToken(navToken)
+    ) {
+      this.consumedNavTokens.add(navToken)
+      return { claimed: false, intent: null }
+    }
+    if (isModernIntent) {
+      if (!workspaceId || !documentKey) return { claimed: false, intent: null }
+      this.claimingNavTokens.add(navToken)
+      try {
+        const res = await this.requestPlugin<{
+          intent?: StudioOpenIntent | null
+          consumed?: boolean
+          alreadyConsumed?: boolean
+        }>('studio.claimOpenIntent', {
+          workspaceId,
+          ...(documentKey ? { documentKey } : {}),
+          ...(docPath ? { docPath } : {}),
+          navToken,
+        })
+        if (this.isDestroyed) return { claimed: false, intent: null }
+        if (res && typeof res.consumed === 'boolean') {
+          if (res.consumed || res.alreadyConsumed) {
+            markStoredConsumedNavToken(this.consumedNavTokens, navToken)
+          }
+          return {
+            claimed: Boolean(res.consumed && !res.alreadyConsumed),
+            intent: res.intent ?? null,
+          }
+        }
+      } catch {
+        return { claimed: false, intent: null }
+      } finally {
+        this.claimingNavTokens.delete(navToken)
+      }
+      return { claimed: false, intent: null }
+    }
+    const claimed = await this.claimNavToken(navToken)
+    return { claimed, intent: null }
+  }
+
+  private async applyStudioOpenIntent(
+    payload: Record<string, unknown> | null,
+    source: 'boot' | 'event'
+  ): Promise<boolean> {
+    if (this.isDestroyed || !payload) return false
+    const documentIdentityRevision = this.documentIdentityRevision
+    const openedWorkspaceId =
+      typeof payload.workspaceId === 'string' && payload.workspaceId.trim()
+        ? payload.workspaceId.trim()
+        : ''
+    const openedDocPath = this.normalizeStudioDocPath(payload.docPath)
+    const openedDocumentKey =
+      typeof payload.documentKey === 'string' && payload.documentKey.trim()
+        ? payload.documentKey.trim()
+        : null
+    const isModernIntent = typeof payload.sequence === 'number'
+
+    if (
+      openedWorkspaceId &&
+      this.needsStudioWorkspaceContext() &&
+      this.workspaceContextPromise
+    ) {
+      await this.workspaceContextPromise
+      if (this.isDestroyed || documentIdentityRevision !== this.documentIdentityRevision) return false
+    }
+    if (
+      !this.isStudioOpenedForCurrentContext(
+        openedWorkspaceId,
+        openedDocPath,
+        openedDocumentKey,
+        isModernIntent
+      )
+    ) {
+      return false
+    }
+    const intentRequest = ++this.nextStudioIntentRequest
+
+    const openedNavToken =
+      typeof payload.navToken === 'string' && payload.navToken.trim()
+        ? payload.navToken.trim()
+        : null
+    let effectivePayload: Record<string, unknown> = payload
+    if (openedNavToken) {
+      const claimRes = await this.claimStudioIntentToken({
+        workspaceId: isModernIntent ? this.getLocalWorkspaceIdSync() : openedWorkspaceId,
+        docPath: openedDocPath,
+        documentKey: openedDocumentKey,
+        navToken: openedNavToken,
+        isModernIntent,
+      })
+      if (this.isDestroyed || !claimRes.claimed || documentIdentityRevision !== this.documentIdentityRevision ||
+          intentRequest < this.lastAppliedStudioIntentRequest) return false
+      if (claimRes.intent && typeof claimRes.intent === 'object') {
+        effectivePayload = claimRes.intent as unknown as Record<string, unknown>
+      }
+      this.hasUserInteraction = true
+    } else if (isModernIntent) {
+      return false
+    }
+    this.lastAppliedStudioIntentRequest = intentRequest
+    this.appliedBootIntent = true
+
+    const openedConnId =
+      typeof effectivePayload.connectionId === 'string' && effectivePayload.connectionId
+        ? effectivePayload.connectionId
+        : null
+    const openedTable =
+      typeof effectivePayload.table === 'string' && effectivePayload.table
+        ? effectivePayload.table
+        : undefined
+    const openedSchema =
+      typeof effectivePayload.schema === 'string' && effectivePayload.schema
+        ? effectivePayload.schema
+        : undefined
+    const openedViewMode = effectivePayload.viewMode
+    const openedAction =
+      effectivePayload.action === 'import' || effectivePayload.openImport === true
+        ? 'import'
+        : null
+
+    // Never dirty the managed Studio document merely to apply worker-driven navigation.
+    this.suppressManagedNavDocSync = true
+    try {
+      const isSameActiveConn = !openedConnId || openedConnId === this.activeConnectionId
+      if (isSameActiveConn) {
+        this.dismissedCautionKey = null
+        this.applyActiveConnectionPresentation(this.getActiveConnection())
+      } else if (openedConnId) {
+        this.pendingDocConnectionId = openedConnId
+        this.pendingDocSchema = openedSchema
+        this.pendingDocTable = openedTable || null
+        if (openedSchema) {
+          this.selectedSchema = openedSchema
+          this.activeSchema = openedSchema
+          this.recordSelectedSchema(openedConnId, openedSchema, true)
+        }
+      }
+      if (isSameActiveConn) {
+        if (this.hasLoadedActiveConnection && this.activeConnectionId) {
+          if (openedSchema || openedTable) {
+            this.applySameConnectionNavigation(
+              this.activeConnectionId,
+              openedSchema,
+              openedTable
+            )
+          }
+        } else {
+          if (openedSchema) {
+            this.selectedSchema = openedSchema
+            this.activeSchema = openedSchema
+            this.pendingDocSchema = openedSchema
+            if (openedConnId || this.activeConnectionId) {
+              this.recordSelectedSchema(
+                openedConnId || this.activeConnectionId || '',
+                openedSchema,
+                true
+              )
+            }
+          }
+          if (openedTable) {
+            this.activeTable = openedTable
+            this.pendingDocTable = openedTable
+          }
+        }
+      } else if (openedTable) {
+        this.pendingDocTable = openedTable
+      }
+      const applyOpenedOneShot = () => {
+        if (this.isDestroyed) return
+        if (isValidStudioViewMode(openedViewMode)) {
+          this.lastErLoadedKey = ''
+          this.switchMode(openedViewMode, { persistViewState: false })
+        }
+        if (openedAction === 'import') {
+          this.pendingDocAction = 'import'
+          this.pendingImportTarget = {
+            connectionId: openedConnId,
+            schema: openedSchema,
+            table: openedTable,
+          }
+          if (isSameActiveConn && this.hasLoadedActiveConnection) {
+            this.consumePendingImportAction()
+          } else if (
+            openedConnId &&
+            !isSameActiveConn &&
+            this.connections.some((c) => c.id === openedConnId)
+          ) {
+            this.handleConnectionChanged(openedConnId, true)
+          }
+        }
+      }
+      applyOpenedOneShot()
+    } finally {
+      this.suppressManagedNavDocSync = false
+    }
+    if (source === 'event') {
+      void this.refreshConnections()
+    }
+    return true
+  }
+
+  private async readPendingOpenIntentOnBoot(): Promise<boolean> {
+    const readSeq = ++this.pendingIntentReadSeq
+    if (this.isDestroyed) return false
+    if (this.workspaceContextPromise) {
+      await this.workspaceContextPromise
+      if (this.isDestroyed || readSeq !== this.pendingIntentReadSeq) return false
+    }
+    const workspaceId = this.getLocalWorkspaceIdSync()
+    const identity = this.getManagedStudioRouteIdentity()
+    if (!workspaceId || !identity) return false
+    if (
+      typeof window === 'undefined' ||
+      typeof window.orca?.plugin?.request !== 'function'
+    ) {
+      return false
+    }
+    let intent: StudioOpenIntent | null = null
+    try {
+      intent = await this.requestPlugin<StudioOpenIntent | null>('studio.readOpenIntent', {
+        workspaceId,
+        ...(identity.documentKey ? { documentKey: identity.documentKey } : {}),
+        ...(identity.docPath ? { docPath: identity.docPath } : {}),
+      })
+    } catch {
+      return false
+    }
+    if (this.isDestroyed || readSeq !== this.pendingIntentReadSeq || !intent) {
+      return false
+    }
+    const applied = await this.applyStudioOpenIntent(
+      intent as unknown as Record<string, unknown>,
+      'boot'
+    )
+    if (applied) {
+      this.appliedBootIntent = true
+    }
+    return applied
   }
 
   private resolveInitialDocDecision(
     docText: string,
     parsedNavToken: string | null,
-    claimed: boolean
+    claimed: boolean,
+    documentRevision = this.documentRevision
   ): void {
-    if (this.isDestroyed) return
-    const shouldApplyInitialDoc = parsedNavToken ? claimed : claimed || !this.hasPersistedSessionTarget()
+    if (this.isDestroyed || documentRevision !== this.documentRevision) return
+    const preserveSql = this.hasRestoredSqlState || this.hasEditedDocumentSql
+    const currentDoc = this.documentSession?.value
+    if (typeof currentDoc === 'string') docText = currentDoc
+    const shouldApplyInitialDoc =
+      !this.appliedBootIntent &&
+      (parsedNavToken ? claimed : claimed || !this.hasPersistedSessionTarget())
     if (shouldApplyInitialDoc) {
       if (parsedNavToken) {
         this.hasUserInteraction = true
       }
       this.applyDocumentMetadata(docText, {
+        preserveSql,
         ...(parsedNavToken ? { preClaimedNavToken: parsedNavToken } : {}),
       })
       return
     }
-    if (this.hasPersistedSessionTarget()) {
+    if (this.appliedBootIntent || this.hasPersistedSessionTarget()) {
       const parsed = parseDatanoaDocument(docText)
       const parsedAction = extractDatanoaDocumentAction(docText)
       this.preservedMetadataLines = stripDatanoaNavTokenHeader(
@@ -3712,7 +4318,7 @@ export class DatanoaStudioEditor {
       } else {
         removeDatanoaMetadataHeader(this.preservedMetadataLines, 'table')
       }
-      if (!this.hasRestoredSqlState && this.sqlConsole && !this.sqlConsole.getText() && parsed.cleanSql) {
+      if (!preserveSql && this.sqlConsole && !this.sqlConsole.getText() && parsed.cleanSql) {
         this.suppressDocSync = true
         try {
           this.sqlConsole.setText(parsed.cleanSql)
@@ -3721,7 +4327,7 @@ export class DatanoaStudioEditor {
           this.suppressDocSync = false
         }
       }
-      if (!parsedNavToken && (parsed.viewMode || parsedAction === 'import')) {
+      if (!this.appliedBootIntent && !parsedNavToken && (parsed.viewMode || parsedAction === 'import')) {
         const oneShotKey = `legacy-oneshot:${parsed.connectionId || ''}:${parsed.viewMode || ''}:${parsedAction || ''}`
         const alreadyUsed =
           this.consumedNavTokens.has(oneShotKey) || hasStoredConsumedNavToken(oneShotKey)
@@ -3747,7 +4353,30 @@ export class DatanoaStudioEditor {
       return
     }
     this.applyDocumentMetadata(docText, {
+      preserveSql,
       skipOneShotNav: Boolean(parsedNavToken),
+    })
+  }
+
+  private trackModernOpenIntent(request: Promise<boolean>): Promise<boolean> {
+    const pending = request.catch(() => false)
+    this.pendingModernOpenIntents.add(pending)
+    void pending.then(() => this.pendingModernOpenIntents.delete(pending))
+    return pending
+  }
+
+  private scheduleStudioIntentRead(): void {
+    if (!this.boundDocumentKey) {
+      this.pendingBootIntentPromise = null
+      return
+    }
+    const pending = this.trackModernOpenIntent(this.readPendingOpenIntentOnBoot())
+    this.pendingBootIntentPromise = pending
+    void pending.then((applied) => {
+      if (this.pendingBootIntentPromise === pending) this.pendingBootIntentPromise = null
+      if (applied && !this.isDestroyed && this.hasRestoredBootState) {
+        void this.refreshConnections()
+      }
     })
   }
 
@@ -3755,6 +4384,19 @@ export class DatanoaStudioEditor {
     this.replaceSub?.dispose()
     this.replaceSub = null
     this.documentSession = session
+    const documentRevision = ++this.documentRevision
+    this.documentIdentityRevision++
+    this.pendingIntentReadSeq++
+    this.pendingModernOpenIntents.clear()
+    this.pendingInitialDocDecision = null
+    this.appliedBootIntent = false
+    this.boundDocumentKey =
+      typeof session.value === 'string' ? extractDatanoaDocumentKey(session.value) : null
+    const syncWsId = this.getLocalWorkspaceIdSync()
+    if (syncWsId && !this.boundWorkspaceScope) {
+      this.boundWorkspaceScope = syncWsId
+    }
+    this.scheduleStudioIntentRead()
     if (typeof session.value === 'string' && session.value.length > 0) {
       const docText = session.value
       const parsed = parseDatanoaDocument(docText)
@@ -3765,12 +4407,27 @@ export class DatanoaStudioEditor {
         this.applyDocumentMetadata(docText)
       } else if (!parsedNavToken) {
         if (this.hasRestoredBootState || this.hasRestoredLocalViewState) {
-          this.resolveInitialDocDecision(docText, null, !this.hasPersistedSessionTarget())
+          if (this.pendingBootIntentPromise) {
+            const bootPromise = this.pendingBootIntentPromise
+            void bootPromise.then(() => {
+              if (!this.isDestroyed) {
+                this.resolveInitialDocDecision(
+                  docText,
+                  null,
+                  !this.appliedBootIntent && !this.hasPersistedSessionTarget(),
+                  documentRevision
+                )
+              }
+            })
+          } else {
+            this.resolveInitialDocDecision(docText, null, !this.hasPersistedSessionTarget())
+          }
         } else {
           this.pendingInitialDocDecision = {
             docText,
             navToken: null,
             claimedPromise: Promise.resolve(false),
+            documentRevision,
           }
         }
       } else if (typeof window === 'undefined' || !window.orca?.plugin?.request) {
@@ -3785,26 +4442,51 @@ export class DatanoaStudioEditor {
       } else {
         const syncConsumed =
           this.consumedNavTokens.has(parsedNavToken) || hasStoredConsumedNavToken(parsedNavToken)
-        const claimedPromise = syncConsumed ? Promise.resolve(false) : this.claimNavToken(parsedNavToken)
-        const decision = { docText, navToken: parsedNavToken, claimedPromise }
+        const bootIntent = this.pendingBootIntentPromise ?? Promise.resolve(false)
+        const claimedPromise = bootIntent.then((applied) => {
+          if (applied || syncConsumed || this.appliedBootIntent || this.isDestroyed ||
+              documentRevision !== this.documentRevision) return false
+          return this.claimNavToken(parsedNavToken)
+        })
+        const decision = { docText, navToken: parsedNavToken, claimedPromise, documentRevision }
         this.pendingInitialDocDecision = decision
-        void claimedPromise.then((claimed) => {
+        const settleDecision = async (): Promise<void> => {
+          if (this.pendingBootIntentPromise) {
+            await this.pendingBootIntentPromise
+          }
+          const claimed = await claimedPromise
           if (this.isDestroyed) return
           if (
             this.pendingInitialDocDecision === decision &&
             (this.hasRestoredBootState || this.hasRestoredLocalViewState)
           ) {
             this.pendingInitialDocDecision = null
-            this.resolveInitialDocDecision(decision.docText, decision.navToken, claimed)
+            this.resolveInitialDocDecision(decision.docText, decision.navToken, claimed, decision.documentRevision)
           }
-        })
+        }
+        void settleDecision()
       }
     }
     if (typeof session.onReplace === 'function') {
       const sub = session.onReplace((next) => {
-        if (typeof next === 'string') {
-          this.applyDocumentMetadata(next, { resetCautionDismissal: true })
+        if (typeof next !== 'string' || this.documentSession !== session) return
+        const nextKey = extractDatanoaDocumentKey(next)
+        const identityChanged = nextKey !== this.boundDocumentKey
+        this.documentRevision++
+        this.pendingInitialDocDecision = null
+        if (identityChanged) {
+          this.documentIdentityRevision++
+          this.pendingIntentReadSeq++
+          this.pendingModernOpenIntents.clear()
+          this.boundDocumentKey = nextKey
+          this.appliedBootIntent = false
+          this.scheduleStudioIntentRead()
         }
+        const pending = Array.from(this.pendingModernOpenIntents)
+        this.applyDocumentMetadata(next, {
+          resetCautionDismissal: true,
+          pendingOpenIntent: pending.length > 0 ? Promise.all(pending).then((results) => results.some(Boolean)) : null,
+        })
       })
       if (sub && typeof sub.dispose === 'function') {
         this.replaceSub = sub
@@ -3885,16 +4567,39 @@ export class DatanoaStudioEditor {
     }
 
     if (typeof window !== 'undefined') {
+      let isUnloading = false
+      let unloadResetTimer: ReturnType<typeof setTimeout> | null = null
+      const clearUnloadResetTimer = (): void => {
+        if (unloadResetTimer !== null) {
+          clearTimeout(unloadResetTimer)
+          unloadResetTimer = null
+        }
+      }
       const onBeforeUnload = (): void => {
+        isUnloading = true
         this.erDiagramView?.flushPendingLayoutSave(true)
+        this.snapshotCoalescer.enqueue({ dataCache: null })
         this.flushStudioViewState()
-        this.saveStudioDataCache()
         this.txToolbar.rollbackOnUnload()
+        clearUnloadResetTimer()
+        unloadResetTimer = setTimeout(() => {
+          unloadResetTimer = null
+          if (!this.isDestroyed && (typeof document === 'undefined' || document.visibilityState !== 'hidden')) {
+            isUnloading = false
+          }
+        }, 0)
+      }
+      const onWindowPageShow = (): void => {
+        clearUnloadResetTimer()
+        isUnloading = false
       }
       window.addEventListener('beforeunload', onBeforeUnload)
+      window.addEventListener('pageshow', onWindowPageShow)
       track({
         dispose: () => {
+          clearUnloadResetTimer()
           window.removeEventListener('beforeunload', onBeforeUnload)
+          window.removeEventListener('pageshow', onWindowPageShow)
         },
       })
 
@@ -3936,7 +4641,12 @@ export class DatanoaStudioEditor {
         }
         if (e.defaultPrevented) return
         const hasOpenModal = Boolean(
-          this.activeModalBackdrop || this.schemaInspector?.isConfirmModalOpen()
+          this.activeModalBackdrop ||
+            this.schemaInspector?.isConfirmModalOpen() ||
+            (typeof document !== 'undefined' &&
+              document.querySelector(
+                '.datanoa-modal-backdrop, .datanoa-ssh-trust-overlay, .datanoa-fp-overlay, .datanoa-bind-params-overlay, .datanoa-ai-backdrop, .datanoa-logs-backdrop, .datanoa-mcp-backdrop, .panel-fp-backdrop'
+              ))
         )
         if (matchesKeyboardShortcut(e, this.currentKeymapSettings.shortcutFormatSql)) {
           if (hasOpenModal || isEditableShortcutTarget(e.target)) return
@@ -3985,6 +4695,7 @@ export class DatanoaStudioEditor {
             if (
               this.dataGrid &&
               this.dataGrid.getStagedCount() > 0 &&
+              !this.hasChunkedStagedBlock() &&
               !this.isActiveConnectionReadOnly() &&
               (!this.isShowingSqlResult || this.editableSqlTarget !== null) &&
               this.currentCanEdit
@@ -4021,18 +4732,21 @@ export class DatanoaStudioEditor {
         }
       }
       const onWindowPageHide = () => {
-        this.saveStudioDataCache()
+        clearUnloadResetTimer()
+        isUnloading = true
         this.destroy()
       }
       let lastVisibilityRefreshAt = 0
       const refreshOnFocusOrVisible = () => {
         if (this.isDestroyed) return
         if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+          if (isUnloading) return
           this.erDiagramView?.flushPendingLayoutSave(true)
-          this.flushStudioViewState()
           this.saveStudioDataCache()
+          this.flushStudioViewState()
           return
         }
+        isUnloading = false
         const now = Date.now()
         if (now - lastVisibilityRefreshAt < 150) return
         lastVisibilityRefreshAt = now
@@ -4104,19 +4818,76 @@ export class DatanoaStudioEditor {
     }
 
     try {
+      const orcaWorkspaceEvent = window.orca as unknown as {
+        on?: (
+          event: string,
+          handler: (payload: { context?: { workspaceId?: unknown } | null } | null) => void
+        ) => { dispose(): void } | void
+      }
+      track(
+        orcaWorkspaceEvent.on?.('workspace.changed', (payload) => {
+          if (this.isDestroyed) return
+          const nextScope =
+            typeof payload?.context?.workspaceId === 'string'
+              ? payload.context.workspaceId.trim()
+              : ''
+          // Ignore terminal-only workspace.changed events for the same workspace ID.
+          if (nextScope === this.currentWorkspaceScope || (nextScope && nextScope === this.currentWorkspaceScopeAlias)) return
+          // Never reassign an already-bound editor document to another workspace.
+          const existingBound = this.boundWorkspaceScope.trim() || this.getLocalWorkspaceIdSync()
+          if (existingBound && existingBound !== nextScope) {
+            return
+          }
+          this.currentWorkspaceScope = nextScope
+          this.currentWorkspaceScopeAlias = ''
+          if (nextScope && !this.boundWorkspaceScope) {
+            this.boundWorkspaceScope = nextScope
+          }
+          if (nextScope) void this.refreshWorkspaceScopeAlias(nextScope)
+          if (this.connections.length > 0 && this.hasRestoredBootState) {
+            this.updateConnectionSelector()
+          }
+        })
+      )
+      if (window.orca.host?.has?.('events.subscribe')) {
+        void window.orca.host
+          .call('events.subscribe', { event: 'workspace.changed' })
+          .catch(() => {})
+      }
+    } catch {
+      // Optional workspace.changed subscription
+    }
+
+    try {
       if (window.orca.host?.has?.('workspace.readContext')) {
         const wsPromise = window.orca.host
           .call('workspace.readContext')
-          .then((result) => {
+          .then(async (result) => {
             if (this.isDestroyed) return
             const scope = typeof result?.workspaceId === 'string' ? result.workspaceId.trim() : ''
-            this.currentWorkspaceScope = scope
+            const boundScope = this.getLocalWorkspaceIdSync()
+            const canonicalId = (result as { workspaceListId?: unknown } | null)?.workspaceListId
+            const canonicalScope = scope && typeof canonicalId === 'string' ? canonicalId.trim() : ''
+            if (boundScope && boundScope !== scope && boundScope !== canonicalScope) return
+            const needsAliasCheck = Boolean(boundScope && canonicalScope && boundScope !== canonicalScope)
+            const mapping = needsAliasCheck
+              ? await this.requestPlugin<PluginRequests['workspace.listScopes']['output']>(
+                  'workspace.listScopes'
+                ).catch(() => null)
+              : null
+            if (needsAliasCheck && (this.isDestroyed || this.getLocalWorkspaceIdSync() !== boundScope ||
+                !mapping?.currentScopeVerified || mapping.contextWorkspaceId !== scope ||
+                mapping.currentScopeId !== canonicalScope || mapping.currentScopeAlias !== boundScope)) return
+            this.currentWorkspaceScope = canonicalScope || scope
+            this.boundWorkspaceScope = canonicalScope || boundScope || scope
+            this.currentWorkspaceScopeAlias = mapping?.currentScopeAlias || ''
+            if (scope && !mapping) void this.refreshWorkspaceScopeAlias(scope)
             const rawRoot = (result as { workspaceRoot?: unknown } | null | undefined)?.workspaceRoot
             if (typeof rawRoot === 'string' && rawRoot.trim()) {
-              this.currentWorkspaceRoot = rawRoot.trim().replace(/\\/g, '/').replace(/\/+$/, '')
+              this.currentWorkspaceRoot = rawRoot.trim().replace(/\\/g, '/').replace(/\/+$/, '') || '/'
             }
             if (this.connections.length > 0 && this.hasRestoredBootState) {
-              this.updateConnectionSelector()
+              this.reconcileWorkspacePinnedConnection()
             }
           })
           .catch(() => {})
@@ -4148,6 +4919,14 @@ export class DatanoaStudioEditor {
     try {
       track(
         window.orca.plugin.on('connections.changed', () => {
+          const now = Date.now()
+          while (this.selfConnChangedDeadlines.length > 0 && this.selfConnChangedDeadlines[0] < now) {
+            this.selfConnChangedDeadlines.shift()
+          }
+          if (this.selfConnChangedDeadlines.length > 0) {
+            this.selfConnChangedDeadlines.shift()
+            return
+          }
           if (this.pendingReorderCount > 0 || this.expectedSelfChangedEvents > 0) {
             if (this.expectedSelfChangedEvents > 0) {
               this.expectedSelfChangedEvents--
@@ -4172,6 +4951,9 @@ export class DatanoaStudioEditor {
                 this.refreshConnectionsAfterReorder = true
                 return
               }
+              if (Date.now() <= this.selfConnMutationSuppressUntil) {
+                return
+              }
               void this.refreshConnections()
             }
           })
@@ -4181,111 +4963,8 @@ export class DatanoaStudioEditor {
         window.orca.plugin.on('studio.opened', (payload) => {
           const p =
             payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : null
-          const handleOpenedEvent = async (): Promise<void> => {
-            if (this.isDestroyed) return
-            const openedWorkspaceId =
-              p && typeof p.workspaceId === 'string' && p.workspaceId.trim()
-                ? p.workspaceId.trim()
-                : ''
-            const openedDocPath = this.normalizeStudioDocPath(p?.docPath)
-            if (
-              openedWorkspaceId &&
-              !this.getLocalWorkspaceIdSync() &&
-              this.workspaceContextPromise
-            ) {
-              await this.workspaceContextPromise
-              if (this.isDestroyed) return
-            }
-            if (!this.isStudioOpenedForCurrentContext(openedWorkspaceId, openedDocPath)) {
-              return
-            }
-
-            const openedConnId =
-              p && typeof p.connectionId === 'string' && p.connectionId ? p.connectionId : null
-            const openedTable = p && typeof p.table === 'string' && p.table ? p.table : undefined
-            const openedSchema = p && typeof p.schema === 'string' && p.schema ? p.schema : undefined
-            const openedViewMode = p ? p.viewMode : undefined
-            const openedAction =
-              p && (p.action === 'import' || p.openImport === true) ? 'import' : null
-            const openedNavToken =
-              p && typeof p.navToken === 'string' && p.navToken.trim() ? p.navToken.trim() : null
-            if (openedNavToken) {
-              const claimed = await this.claimNavToken(openedNavToken)
-              if (this.isDestroyed || !claimed) return
-              this.hasUserInteraction = true
-            }
-            const isSameActiveConn = !openedConnId || openedConnId === this.activeConnectionId
-            if (isSameActiveConn) {
-              this.dismissedCautionKey = null
-              this.applyActiveConnectionPresentation(this.getActiveConnection())
-            } else if (openedConnId) {
-              this.pendingDocConnectionId = openedConnId
-              this.pendingDocSchema = openedSchema
-              this.pendingDocTable = openedTable || null
-              if (openedSchema) {
-                this.selectedSchema = openedSchema
-                this.activeSchema = openedSchema
-                this.recordSelectedSchema(openedConnId, openedSchema, true)
-              }
-            }
-            if (isSameActiveConn) {
-              if (this.hasLoadedActiveConnection && this.activeConnectionId) {
-                if (openedSchema || openedTable) {
-                  this.applySameConnectionNavigation(
-                    this.activeConnectionId,
-                    openedSchema,
-                    openedTable
-                  )
-                }
-              } else {
-                if (openedSchema) {
-                  this.selectedSchema = openedSchema
-                  this.activeSchema = openedSchema
-                  this.pendingDocSchema = openedSchema
-                  if (openedConnId || this.activeConnectionId) {
-                    this.recordSelectedSchema(
-                      openedConnId || this.activeConnectionId || '',
-                      openedSchema,
-                      true
-                    )
-                  }
-                }
-                if (openedTable) {
-                  this.activeTable = openedTable
-                  this.pendingDocTable = openedTable
-                }
-              }
-            } else if (openedTable) {
-              this.pendingDocTable = openedTable
-            }
-            const applyOpenedOneShot = () => {
-              if (this.isDestroyed) return
-              if (isValidStudioViewMode(openedViewMode)) {
-                this.lastErLoadedKey = ''
-                this.switchMode(openedViewMode, { persistViewState: false })
-              }
-              if (openedAction === 'import') {
-                this.pendingDocAction = 'import'
-                this.pendingImportTarget = {
-                  connectionId: openedConnId,
-                  schema: openedSchema,
-                  table: openedTable,
-                }
-                if (isSameActiveConn && this.hasLoadedActiveConnection) {
-                  this.consumePendingImportAction()
-                } else if (
-                  openedConnId &&
-                  !isSameActiveConn &&
-                  this.connections.some((c) => c.id === openedConnId)
-                ) {
-                  this.handleConnectionChanged(openedConnId, true)
-                }
-              }
-            }
-            applyOpenedOneShot()
-            void this.refreshConnections()
-          }
-          void handleOpenedEvent()
+          const request = this.applyStudioOpenIntent(p, 'event')
+          if (typeof p?.sequence === 'number') this.trackModernOpenIntent(request)
         })
       )
       track(
@@ -4309,6 +4988,29 @@ export class DatanoaStudioEditor {
       track(
         window.orca.plugin.on('ai.status.changed', (snapshot) => {
           this.applyAiStatus(snapshot)
+        })
+      )
+      track(
+        window.orca.plugin.on('logs.updated', (ev) => {
+          if (this.isDestroyed || !ev || typeof ev !== 'object') return
+          this.logsBadgeController?.onUpdated(ev)
+          for (const listener of Array.from(this.logsUpdateListeners)) {
+            try {
+              listener(ev)
+            } catch {
+              // Ignore listener errors
+            }
+          }
+        })
+      )
+      track(
+        window.orca.plugin.on('mcp.approval.requested', (ev) => {
+          void this.handleMcpApprovalRequested(ev)
+        })
+      )
+      track(
+        window.orca.plugin.on('mcp.approval.closed', (ev) => {
+          this.handleMcpApprovalClosed(ev)
         })
       )
       track(
@@ -4548,6 +5250,8 @@ export class DatanoaStudioEditor {
 
     void this.hydrateUiLanguageSetting()
     void this.hydrateAiStatus()
+    void this.hydrateMcpStatus()
+    void this.hydrateLogsBadge()
     void this.hydrateEditorKeymapSettings()
     void this.refreshConnections()
   }
@@ -4673,6 +5377,7 @@ export class DatanoaStudioEditor {
   public applyLocale(): void {
     this.appliedLocale = getLocale()
     this.refreshDomStaticLabels?.()
+    this.updateStagedActionButtons(this.dataGrid?.getStagedCount?.() ?? 0)
     this.syncLanguageButtonState()
     this.sqlConsole?.setPhrases()
     this.queryHistoryDrawer.render()
@@ -4691,16 +5396,7 @@ export class DatanoaStudioEditor {
     this.applyActiveConnectionPresentation(this.getActiveConnection())
     this.renderSidebarObjects()
     this.setSidebarCollapsed(this.sidebarCollapsed, false)
-    if (this.delRowBtn) {
-      const rc = this.lastSelectionSummary?.rowCount ?? 0
-      this.delRowBtn.textContent =
-        rc > 1 ? t('studio.grid.delRowMulti', { count: rc }) : t('studio.grid.delRowSingle')
-    }
-    if (this.cloneRowBtn) {
-      const rc = this.lastSelectionSummary?.rowCount ?? 0
-      this.cloneRowBtn.textContent =
-        rc > 1 ? t('studio.toolbar.cloneCount', { count: rc }) : t('studio.toolbar.clone')
-    }
+    this.syncRowSelectionActionLabels(this.lastSelectionSummary?.rowCount ?? 0)
     this.updateSelectionStatusDisplay(this.lastSelectionSummary)
     if (this.batchModeBtn && this.dataGrid) {
       this.batchModeBtn.textContent = this.dataGrid.isBatchMode()
@@ -4720,17 +5416,20 @@ export class DatanoaStudioEditor {
             : this.activeTable
         }
         if (this.gridPageInfoEl) {
-          this.gridPageInfoEl.textContent = this.currentMetricsTruncated
-            ? t('studio.grid.pageCounterTruncated', {
-                page: this.currentPage,
-                totalPages,
-                totalRows: this.totalRows,
-              })
-            : t('studio.grid.pageCounter', {
-                page: this.currentPage,
-                totalPages,
-                totalRows: this.totalRows,
-              })
+          const expectedPageRows = Math.min(
+            this.pageSize,
+            Math.max(0, this.totalRows - (this.currentPage - 1) * this.pageSize)
+          )
+          this.gridPageInfoEl.textContent = this.formatBrowsePageCounterText(
+            this.currentPageRowCount,
+            this.totalRows,
+            totalPages,
+            {
+              truncated: this.currentMetricsTruncated,
+              streaming: Boolean(this.activeChunkTransferId),
+              expectedPageRows,
+            }
+          )
         }
         this.dataGrid?.setEmptyMessage(
           this.activeWhereClause
@@ -4819,14 +5518,16 @@ export class DatanoaStudioEditor {
       this.dataGrid?.setEmptyMessage(rsState.emptyMessage)
     }
     if (this.statusMetricsEl && !this.editableSqlTarget && rs) {
-      this.statusMetricsEl.textContent = formatGridStatusMetrics(
-        rs.isError ? 0 : rs.isSelect ? this.totalRows : (rs.affectedRows ?? 0),
-        this.currentColCount,
-        {
-          stagedCount: this.editableSqlTarget ? (this.dataGrid?.getStagedCount?.() ?? 0) : 0,
-          truncated: this.currentMetricsTruncated,
-          unit: !rs.isError && !rs.isSelect ? 'affected' : 'row',
-        }
+      this.setStatusMetrics(
+        formatGridStatusMetrics(
+          rs.isError ? 0 : rs.isSelect ? this.totalRows : (rs.affectedRows ?? 0),
+          this.currentColCount,
+          {
+            stagedCount: this.editableSqlTarget ? (this.dataGrid?.getStagedCount?.() ?? 0) : 0,
+            truncated: this.currentMetricsTruncated,
+            unit: !rs.isError && !rs.isSelect ? 'affected' : 'row',
+          }
+        )
       )
     }
     this.renderResultSetsBar()
@@ -4839,6 +5540,35 @@ export class DatanoaStudioEditor {
 
   private isActiveConnectionReadOnly(): boolean {
     return Boolean(this.getActiveConnection()?.readOnly)
+  }
+
+  private updateConsoleCapabilityButtons(): void {
+    const conn = this.getActiveConnection()
+    const caps = conn
+      ? getDriverCapabilities(conn.driver, { readOnly: Boolean(conn.readOnly) })
+      : null
+    const isRunning =
+      this.activeQueryId !== null && !this.cancelledQueryIds.has(this.activeQueryId)
+    if (this.explainBtn) {
+      this.explainBtn.disabled = !conn || !caps?.canExplain || isRunning
+      if (!conn) {
+        this.explainBtn.title = t('studio.tx.noActiveConnReason')
+      } else if (!caps?.canExplain) {
+        this.explainBtn.title = t('studio.cap.explainUnsupported')
+      } else {
+        this.explainBtn.title = t('studio.cap.explainTitle')
+      }
+    }
+    if (this.formatSqlBtn) {
+      this.formatSqlBtn.disabled = !conn || !caps?.canFormatSql
+      if (!conn) {
+        this.formatSqlBtn.title = t('studio.tx.noActiveConnReason')
+      } else if (!caps?.canFormatSql) {
+        this.formatSqlBtn.title = t('studio.cap.formatUnsupported')
+      } else {
+        this.formatSqlBtn.title = t('studio.toolbar.formatSqlTitle')
+      }
+    }
   }
 
   private applyActiveConnectionPresentation(conn?: ConnectionProfile): void {
@@ -4904,14 +5634,27 @@ export class DatanoaStudioEditor {
     this.sqlConsole?.setDialect(driver as SqlDialectType)
     this.schemaInspector?.setDialect(driver)
     this.schemaInspector?.setReadOnly(Boolean(conn?.readOnly))
-    const canCreateTable = Boolean(conn && !conn.readOnly && driver !== 'redis')
+    const caps = conn
+      ? getDriverCapabilities(driver, { readOnly: Boolean(conn.readOnly) })
+      : null
+    const canCreateTable = Boolean(conn && caps?.canCreateObject)
+    const newTableTitle = !conn
+      ? t('studio.tx.noActiveConnReason')
+      : conn.readOnly
+        ? t('studio.cap.readOnlyConnection')
+        : !caps?.supportsCreateObject
+          ? t('studio.cap.createObjectUnsupported')
+          : t('studio.sidebar.newTableTitle')
     if (this.newTableBtn) {
       this.newTableBtn.disabled = !canCreateTable
+      this.newTableBtn.title = newTableTitle
     }
     if (this.topbarNewTableBtn) {
       this.topbarNewTableBtn.disabled = !canCreateTable
+      this.topbarNewTableBtn.title = newTableTitle
     }
     this.updateSchemaSwitcherDisplay()
+    this.updateConsoleCapabilityButtons()
     this.updateExportDdlBtnState()
     if (this.dataGrid) {
       this.dataGrid.setContextMeta(
@@ -4921,6 +5664,7 @@ export class DatanoaStudioEditor {
         this.activeSchema || ''
       )
     }
+    this.updateExportDropdownOptions()
     this.updateStagedActionButtons(this.dataGrid?.getStagedCount?.() ?? 0)
   }
 
@@ -4940,8 +5684,17 @@ export class DatanoaStudioEditor {
   private updateStagedActionButtons(stagedCount: number): void {
     const conn = this.getActiveConnection()
     const isReadOnly = this.isActiveConnectionReadOnly()
+    const activeKind =
+      this.findActiveSchemaObject()?.kind || (this.isActiveObjectTable() ? 'table' : 'view')
+    const connCaps = conn ? getDriverCapabilities(conn.driver, { readOnly: isReadOnly }) : null
+    const objCaps = conn
+      ? getDriverCapabilities(conn.driver, { readOnly: isReadOnly, objectKind: activeKind })
+      : null
+    const readOnlyTitle = t('studio.cap.readOnlyConnection')
+    const gridEditUnsupportedTitle = t('studio.cap.gridEditUnsupported')
     const canEdit =
       this.currentCanEdit &&
+      Boolean(connCaps?.canEditGrid) &&
       !isReadOnly &&
       !this.isSubmittingChanges &&
       (!this.isShowingSqlResult || this.editableSqlTarget !== null)
@@ -4950,14 +5703,46 @@ export class DatanoaStudioEditor {
         this.activeConnectionId &&
         this.isActiveObjectTable() &&
         conn &&
-        !isReadOnly &&
-        conn.driver !== 'redis' &&
+        objCaps?.canImport &&
         !this.isSubmittingChanges
     )
-    if (this.addRowBtn) this.addRowBtn.disabled = !canEdit
-    if (this.cloneRowBtn) this.cloneRowBtn.disabled = !canEdit
-    if (this.delRowBtn) this.delRowBtn.disabled = !canEdit
-    if (this.importDataBtn) this.importDataBtn.disabled = !canImport
+    const gridMutationDisabledTitle = !conn
+      ? t('studio.tx.noActiveConnReason')
+      : isReadOnly
+        ? readOnlyTitle
+        : !connCaps?.supportsGridEdit
+          ? gridEditUnsupportedTitle
+          : null
+    if (this.addRowBtn) {
+      this.addRowBtn.disabled = !canEdit
+      this.addRowBtn.title = gridMutationDisabledTitle || t('studio.toolbar.addRow')
+    }
+    if (this.cloneRowBtn) {
+      this.cloneRowBtn.disabled = !canEdit
+      this.cloneRowBtn.title = gridMutationDisabledTitle || t('studio.toolbar.clone')
+    }
+    if (this.delRowBtn) {
+      this.delRowBtn.disabled = !canEdit
+      if (gridMutationDisabledTitle) {
+        this.delRowBtn.title = gridMutationDisabledTitle
+      } else {
+        const rowCount = this.lastSelectionSummary?.rowCount ?? 0
+        this.delRowBtn.title =
+          rowCount > 1
+            ? t('studio.grid.delRowMulti', { count: rowCount })
+            : t('studio.grid.delRowSingle')
+      }
+    }
+    if (this.importDataBtn) {
+      this.importDataBtn.disabled = !canImport
+      this.importDataBtn.title = !conn
+        ? t('studio.tx.noActiveConnReason')
+        : isReadOnly
+          ? readOnlyTitle
+          : !objCaps?.supportsImport
+            ? t('studio.cap.importUnsupported')
+            : t('studio.toolbar.importTitle')
+    }
     if (this.editTableBtn) {
       const canEditTableStruct = Boolean(
         !this.isShowingSqlResult &&
@@ -4965,38 +5750,54 @@ export class DatanoaStudioEditor {
           this.activeTable &&
           this.isActiveObjectTable() &&
           conn &&
-          conn.driver !== 'redis'
+          objCaps?.canEditStructure
       )
       this.editTableBtn.disabled = !canEditTableStruct
       this.editTableBtn.title =
         !this.isActiveObjectTable() && this.activeTable
           ? t('studio.toolbar.editTableViewTitle')
-          : t('studio.toolbar.editTableTitle')
+          : conn && isReadOnly
+            ? readOnlyTitle
+            : conn && !objCaps?.supportsStructureEdit
+              ? t('studio.cap.structureEditUnsupported')
+              : t('studio.toolbar.editTableTitle')
     }
+    if (this.batchModeBtn) {
+      const canUseBatchMode = Boolean(conn && connCaps?.canEditGrid)
+      this.batchModeBtn.disabled = !canUseBatchMode
+      this.batchModeBtn.title = gridMutationDisabledTitle || t('studio.tx.modeToggleTitle')
+    }
+    const chunkedStagedBlocked = this.hasChunkedStagedBlock()
     if (this.submitBtn && !this.isSubmittingChanges) {
-      this.submitBtn.textContent = t('studio.toolbar.submitBtn', { count: stagedCount })
-      this.submitBtn.disabled = stagedCount === 0 || !canEdit
-      this.submitBtn.classList.toggle('has-staged', stagedCount > 0 && canEdit)
+      const submitLabel = t('studio.toolbar.submitBtn', { count: stagedCount })
+      setGridRailButtonLabel(this.submitBtn, submitLabel)
+      this.submitBtn.title = submitLabel
+      this.submitBtn.setAttribute('aria-label', submitLabel)
+      this.submitBtn.disabled = stagedCount === 0 || !canEdit || chunkedStagedBlocked
+      this.submitBtn.classList.toggle('has-staged', stagedCount > 0 && canEdit && !chunkedStagedBlocked)
     }
     if (this.dmlApplyBtn && !this.isSubmittingChanges) {
-      this.dmlApplyBtn.disabled = stagedCount === 0 || !canEdit
+      this.dmlApplyBtn.disabled = stagedCount === 0 || !canEdit || chunkedStagedBlocked
     }
     if (this.revertBtn) this.revertBtn.disabled = stagedCount === 0 || this.isSubmittingChanges
     if (this.dmlPreviewBtn && !this.isPreviewingDml) {
-      this.dmlPreviewBtn.disabled = stagedCount === 0 || !canEdit
-      this.dmlPreviewBtn.classList.toggle('active', stagedCount > 0 && canEdit)
+      this.dmlPreviewBtn.disabled = stagedCount === 0 || !canEdit || chunkedStagedBlocked
+      this.dmlPreviewBtn.classList.toggle('active', stagedCount > 0 && canEdit && !chunkedStagedBlocked)
     }
     if (
       this.statusMetricsEl &&
       ((this.isShowingSqlResult && this.editableSqlTarget) ||
         (!this.isShowingSqlResult && this.activeTable))
     ) {
-      this.statusMetricsEl.textContent = formatGridStatusMetrics(
-        this.totalRows,
-        this.currentColCount,
-        { stagedCount, truncated: this.currentMetricsTruncated }
+      this.setStatusMetrics(
+        formatGridStatusMetrics(
+          this.totalRows,
+          this.currentColCount,
+          { stagedCount, truncated: this.currentMetricsTruncated }
+        )
       )
     }
+    this.syncGridViewRailStates()
   }
 
   private updatePaginationButtons(): void {
@@ -5015,10 +5816,10 @@ export class DatanoaStudioEditor {
     this.isRefreshingSchema = true
     setButtonLoading(this.refreshBtn, true, t('studio.conn.refreshing'))
     try {
-      await this.refreshConnections()
+      await this.refreshConnections({ skipAutoIntrospect: true })
       if (this.activeConnectionId) {
         this.restoredPageOnBoot = this.currentPage
-        await this.introspectSchema(this.activeConnectionId, true)
+        await this.introspectSchema(this.activeConnectionId, true, true)
       }
     } finally {
       this.isRefreshingSchema = false
@@ -5026,7 +5827,10 @@ export class DatanoaStudioEditor {
     }
   }
 
-  public async refreshConnections(options?: { bypassReorderGuard?: boolean }): Promise<void> {
+  public async refreshConnections(options?: {
+    bypassReorderGuard?: boolean
+    skipAutoIntrospect?: boolean
+  }): Promise<void> {
     if (this.isDestroyed || typeof window === 'undefined' || !window.orca?.plugin?.request) return
     const seq = ++this.connectionsSeq
     const needsBootSnap = !this.hasRestoredBootState
@@ -5047,9 +5851,23 @@ export class DatanoaStudioEditor {
         this.refreshConnectionsAfterReorder = true
         return
       }
+      const hasPinnedConn = (conns || []).some((c) => Boolean((c.workspaceScope || '').trim()))
+      if (needsBootSnap && hasPinnedConn && !this.currentWorkspaceScope && this.workspaceContextPromise) {
+        try {
+          await Promise.race([
+            this.workspaceContextPromise,
+            new Promise<void>((resolve) => setTimeout(resolve, 80)),
+          ])
+        } catch {
+          // Ignore workspace context read errors during boot
+        }
+        if (seq !== this.connectionsSeq || this.isDestroyed) return
+      }
       const prevConnectionsSig = JSON.stringify(this.connections)
       this.connections = conns || []
       const connsChanged = prevConnectionsSig !== JSON.stringify(this.connections)
+      const liveConnIds = new Set(this.connections.map((c) => c.id))
+      let prunedStale = this.pruneStaleConnectionCaches(liveConnIds)
       const prevFolderOrderSig = JSON.stringify(this.folderOrder)
       if (folderOrderRes && Array.isArray(folderOrderRes.folderOrder)) {
         this.folderOrder = normalizeFolderOrder(folderOrderRes.folderOrder)
@@ -5059,7 +5877,7 @@ export class DatanoaStudioEditor {
         this.hasRestoredBootState = true
         const hasLocalState = Boolean(this.readLocalStudioViewState())
         let restoredFromWorker = false
-        if (workerSnap?.dataCache && typeof workerSnap.dataCache === 'object') {
+        if (!this.appliedBootIntent && workerSnap?.dataCache && typeof workerSnap.dataCache === 'object') {
           const workerUpdatedAt =
             (typeof workerSnap.dataCache.updatedAt === 'number' && workerSnap.dataCache.updatedAt) ||
             (typeof workerSnap.updatedAt === 'number' && workerSnap.updatedAt) ||
@@ -5082,10 +5900,10 @@ export class DatanoaStudioEditor {
               : typeof workerSnap.updatedAt === 'number' && Number.isFinite(workerSnap.updatedAt)
                 ? workerSnap.updatedAt
                 : 0
-          if (
+          if (!this.appliedBootIntent && (
             !hasLocalState ||
             (workerViewUpdatedAt > this.restoredViewStateUpdatedAt && !this.hasUserInteraction)
-          ) {
+          )) {
             this.applyRestoredStudioViewState(workerSnap.viewState, {
               forceOverwritePending: true,
             })
@@ -5094,13 +5912,13 @@ export class DatanoaStudioEditor {
             this.reconcileSelectedSchemasFromSnapshot(workerSnap.viewState, false)
           }
         }
-        if (!hasLocalState && !restoredFromWorker && typeof window.orca?.storage?.get === 'function') {
+        if (!this.appliedBootIntent && !hasLocalState && !restoredFromWorker && typeof window.orca?.storage?.get === 'function') {
           try {
             const hostSaved = (await window.orca.storage.get(
               STUDIO_VIEW_STATE_STORAGE_KEY
             )) as StudioPersistedViewState | null
             if (seq !== this.connectionsSeq || this.isDestroyed) return
-            if (hostSaved && typeof hostSaved === 'object') {
+            if (!this.appliedBootIntent && hostSaved && typeof hostSaved === 'object') {
               this.applyRestoredStudioViewState(hostSaved, {
                 forceOverwritePending: true,
               })
@@ -5110,12 +5928,22 @@ export class DatanoaStudioEditor {
           }
         }
       }
+      if (this.pendingBootIntentPromise) {
+        const bootPromise = this.pendingBootIntentPromise
+        try {
+          await bootPromise
+        } catch {
+          // Ignore pending boot intent read errors
+        }
+        if (this.pendingBootIntentPromise === bootPromise) this.pendingBootIntentPromise = null
+        if (seq !== this.connectionsSeq || this.isDestroyed) return
+      }
       if (this.pendingInitialDocDecision) {
         const decision = this.pendingInitialDocDecision
         this.pendingInitialDocDecision = null
         const claimed = await decision.claimedPromise
         if (seq !== this.connectionsSeq || this.isDestroyed) return
-        this.resolveInitialDocDecision(decision.docText, decision.navToken, claimed)
+        this.resolveInitialDocDecision(decision.docText, decision.navToken, claimed, decision.documentRevision)
       }
       if (typeof window.orca?.storage?.get === 'function') {
         if (
@@ -5135,7 +5963,10 @@ export class DatanoaStudioEditor {
         }
       }
       if (seq !== this.connectionsSeq || this.isDestroyed) return
-      this.updateConnectionSelector()
+      if (this.pruneStaleConnectionCaches(liveConnIds)) {
+        prunedStale = true
+      }
+      this.updateConnectionSelector(options?.skipAutoIntrospect)
       if (this.activeConnectionId && this.hasLoadedActiveConnection) {
         if (
           this.activeViewMode === 'inspector' &&
@@ -5152,9 +5983,17 @@ export class DatanoaStudioEditor {
           this.schemaMap = seededMap
           this.sqlConsole?.updateSchema(this.schemaMap, this.activeTable || undefined)
         }
+        if (!options?.skipAutoIntrospect || connsChanged || folderOrderChanged || prunedStale) {
+          this.saveStudioDataCache()
+        }
+        if (prunedStale) {
+          this.saveStudioViewState(true)
+        }
+      } else if (connsChanged || folderOrderChanged || prunedStale) {
         this.saveStudioDataCache()
-      } else if (connsChanged || folderOrderChanged) {
-        this.saveStudioDataCache()
+        if (prunedStale) {
+          this.saveStudioViewState(true)
+        }
       }
     } catch {
       if (needsBootSnap && !this.isDestroyed) {
@@ -5165,7 +6004,7 @@ export class DatanoaStudioEditor {
           try {
             const claimed = await decision.claimedPromise
             if (!this.isDestroyed) {
-              this.resolveInitialDocDecision(decision.docText, decision.navToken, claimed)
+              this.resolveInitialDocDecision(decision.docText, decision.navToken, claimed, decision.documentRevision)
             }
           } catch {
             // Ignore doc decision errors
@@ -5197,7 +6036,7 @@ export class DatanoaStudioEditor {
       const sshSuffix = conn.sshEnabled ? ' [SSH]' : '' // i18n-ignore: compact selector badge
       const folderTrimmed = (conn.folder || '').trim()
       const connScope = (conn.workspaceScope || '').trim()
-      const isCurrentScope = Boolean(connScope && scope && connScope === scope)
+      const isCurrentScope = Boolean(connScope && (connScope === scope || connScope === this.currentWorkspaceScopeAlias))
       const tlsLabel =
         conn.sslCertPath || conn.sslKeyPath
           ? 'mTLS' // i18n-ignore: protocol acronym
@@ -5253,7 +6092,8 @@ export class DatanoaStudioEditor {
     const { grouped, groups } = groupConnectionsForSelector(
       this.connections,
       this.currentWorkspaceScope,
-      this.folderOrder
+      this.folderOrder,
+      this.currentWorkspaceScopeAlias
     )
     if (!grouped) {
       this.connections.forEach((conn) => connSel.appendChild(buildOption(conn)))
@@ -5485,10 +6325,55 @@ export class DatanoaStudioEditor {
     return task
   }
 
-  private updateConnectionSelector(): void {
+  private findPinnedConnectionForCurrentWorkspace(): ConnectionProfile | undefined {
+    const scope = this.currentWorkspaceScope.trim()
+    const alias = this.currentWorkspaceScopeAlias.trim()
+    if (!scope && !alias) return undefined
+    return this.connections.find((conn) => {
+      const connScope = (conn.workspaceScope || '').trim()
+      if (!connScope) return false
+      return (Boolean(scope) && connScope === scope) || (Boolean(alias) && connScope === alias)
+    })
+  }
+
+  private reconcileWorkspacePinnedConnection(): void {
+    const pinned =
+      !this.hasUserInteraction && !this.pendingDocConnectionId && !this.appliedBootIntent
+        ? this.findPinnedConnectionForCurrentWorkspace()
+        : undefined
+    if (pinned && pinned.id !== this.activeConnectionId) {
+      this.populateConnectionSelectDom(pinned.id)
+      syncStudioSelectTooltip(this.schemaSelectEl, t('studio.sidebar.activeSchema'))
+      syncStudioSelectTooltip(this.topbarSchemaSelectEl, t('studio.sidebar.activeSchema'))
+      syncStudioSelectTooltip(this.pageSizeSelectEl, t('studio.grid.rowsPerPageAria'))
+      syncStudioSelectTooltip(this.exportSelectEl, t('studio.export.tooltipLabel'))
+      this.handleConnectionChanged(pinned.id, false)
+      return
+    }
+    this.updateConnectionSelector()
+  }
+
+  private async refreshWorkspaceScopeAlias(contextId: string): Promise<void> {
+    const seq = ++this.workspaceScopeRefreshSeq
+    const requestedScope = this.currentWorkspaceScope
+    const result = await this.requestPlugin<PluginRequests['workspace.listScopes']['output']>(
+      'workspace.listScopes'
+    ).catch(() => null)
+    if (this.isDestroyed || seq !== this.workspaceScopeRefreshSeq || requestedScope !== this.currentWorkspaceScope ||
+        result?.contextWorkspaceId !== contextId || !result.currentScopeVerified || !result.currentScopeId) return
+    const alias = result.currentScopeAlias || ''
+    if (result.currentScopeId !== requestedScope && alias !== requestedScope) return
+    if (result.currentScopeId === requestedScope && alias === this.currentWorkspaceScopeAlias) return
+    this.currentWorkspaceScope = result.currentScopeId
+    this.currentWorkspaceScopeAlias = alias
+    if (this.connections.length && this.hasRestoredBootState) this.reconcileWorkspacePinnedConnection()
+  }
+
+  private updateConnectionSelector(skipAutoIntrospect = false): void {
     if (!this.connSelectEl) return
 
     let targetId: string | null = null
+    const workspacePinned = this.findPinnedConnectionForCurrentWorkspace()
     if (
       this.pendingDocConnectionId &&
       this.connections.some((c) => c.id === this.pendingDocConnectionId)
@@ -5499,6 +6384,8 @@ export class DatanoaStudioEditor {
       this.connections.some((c) => c.id === this.activeConnectionId)
     ) {
       targetId = this.activeConnectionId
+    } else if (workspacePinned) {
+      targetId = workspacePinned.id
     } else if (
       this.storedActiveConnectionId &&
       this.connections.some((c) => c.id === this.storedActiveConnectionId)
@@ -5516,12 +6403,13 @@ export class DatanoaStudioEditor {
     const preservePending = Boolean(
       this.pendingDocConnectionId && targetId === this.pendingDocConnectionId
     )
-    this.handleConnectionChanged(targetId, preservePending)
+    this.handleConnectionChanged(targetId, preservePending, skipAutoIntrospect)
   }
 
   private handleConnectionChanged(
     connectionId: string | null,
-    preservePendingTable = false
+    preservePendingTable = false,
+    skipAutoIntrospect = false
   ): void {
     const prevConnId = this.activeConnectionId
     const changed = connectionId !== this.activeConnectionId
@@ -5541,21 +6429,27 @@ export class DatanoaStudioEditor {
       syncStudioSelectTooltip(this.connSelectEl, t('studio.conn.activeTitle'))
     }
 
-    if (changed && connectionId) {
-      this.storedActiveConnectionId = connectionId
-      if (typeof window !== 'undefined' && typeof window.orca?.storage?.set === 'function') {
-        try {
-          void Promise.resolve(
-            window.orca.storage.set(ACTIVE_CONNECTION_STORAGE_KEY, connectionId)
-          ).catch(() => {})
-        } catch {
-          // Ignore storage write errors
+    if (changed) {
+      if (connectionId) {
+        this.storedActiveConnectionId = connectionId
+        if (typeof window !== 'undefined' && typeof window.orca?.storage?.set === 'function') {
+          try {
+            void Promise.resolve(
+              window.orca.storage.set(ACTIVE_CONNECTION_STORAGE_KEY, connectionId)
+            ).catch(() => {})
+          } catch {
+            // Ignore storage write errors
+          }
         }
+      } else {
+        this.storedActiveConnectionId = null
+        clearStoredActiveConnectionId()
       }
     }
 
     const shouldResetState = changed || !connectionId
     if (shouldResetState) {
+      this.releaseActiveChunkTransfer()
       this.introspectToken++
       this.gridViewSeq++
       this.tableLoadToken++
@@ -5585,13 +6479,6 @@ export class DatanoaStudioEditor {
       this.editableSqlTarget = null
       this.hideResultSetsBar()
       this.renderExplainAiForActiveTab()
-      if (
-        changed &&
-        (!this.pendingBootDataCache ||
-          this.pendingBootDataCache.activeConnectionId !== connectionId)
-      ) {
-        this.saveStudioDataCache()
-      }
       this.currentCanEdit = false
       if (!preservePendingTable) {
         this.activeWhereClause = undefined
@@ -5647,15 +6534,21 @@ export class DatanoaStudioEditor {
           ? matchingBootCache.schemaObjects
           : []
       this.schemaMap = {}
-      if (matchingBootCache?.activeObjectKind) {
-        this.activeObjectKind = matchingBootCache.activeObjectKind
-      }
-      if (matchingBootCache?.activeReadOnlyObject) {
-        this.activeReadOnlyObject = matchingBootCache.activeReadOnlyObject
+      this.activeObjectKind = matchingBootCache?.activeObjectKind ?? null
+      this.activeReadOnlyObject = matchingBootCache?.activeReadOnlyObject ?? null
+      if (
+        changed &&
+        (!this.pendingBootDataCache ||
+          this.pendingBootDataCache.activeConnectionId !== connectionId)
+      ) {
+        this.saveStudioDataCache()
       }
       this.updateSchemaSwitcherDisplay()
       this.tableDetailsCache.clear()
       this.inFlightTableDetails.clear()
+      this.inFlightIntrospect.clear()
+      this.expandedSidebarObjects.clear()
+      this.sidebarDetailsErrors.clear()
       this.lastInspectorLoadedKey = ''
       this.lastErLoadedKey = ''
       this.erDiagramView?.clear()
@@ -5750,7 +6643,9 @@ export class DatanoaStudioEditor {
       this.pendingDocConnectionId = null
       this.pendingDocTable = null
       this.pendingDocSchema = undefined
-      void this.introspectSchema(conn.id)
+      if (!skipAutoIntrospect) {
+        void this.introspectSchema(conn.id)
+      }
     }
 
     this.syncErDiagramIfActive()
@@ -5770,11 +6665,25 @@ export class DatanoaStudioEditor {
     const conn = this.getActiveConnection()
     const isSqlEngine = Boolean(conn && conn.driver !== 'redis')
     if (!isSqlEngine || this.availableSchemas.length === 0) {
+      if (typeof document !== 'undefined') {
+        const activeTrigger = document.activeElement
+        if (
+          activeTrigger instanceof HTMLElement &&
+          selects.some((sel) => sel.nextElementSibling === activeTrigger)
+        ) {
+          closeActiveStudioCollapsibleDropdown()
+        }
+      }
       for (const sel of selects) {
-        sel.innerHTML = ''
+        sel.textContent = ''
+        syncStudioSelectTooltip(sel, t('studio.sidebar.activeSchema'))
       }
       if (this.schemaSelectEl) {
         this.schemaSelectEl.style.display = 'none'
+        const trigger = this.schemaSelectEl.nextElementSibling as HTMLElement | null
+        if (trigger?.classList.contains('datanoa-custom-select-trigger')) {
+          trigger.style.display = 'none'
+        }
       }
       if (this.topbarSchemaWrapEl) {
         this.topbarSchemaWrapEl.style.display = 'none'
@@ -5787,7 +6696,7 @@ export class DatanoaStudioEditor {
       ? current
       : this.availableSchemas[0] || ''
     for (const sel of selects) {
-      sel.innerHTML = ''
+      sel.textContent = ''
       for (const schema of this.availableSchemas) {
         const opt = document.createElement('option')
         opt.value = schema
@@ -5795,10 +6704,18 @@ export class DatanoaStudioEditor {
         sel.appendChild(opt)
       }
       sel.value = resolved
+      enhanceStudioCollapsibleSelect(sel, {
+        popoverMinWidth: 220,
+        popoverMaxHeight: 320,
+      })
       syncStudioSelectTooltip(sel, t('studio.sidebar.activeSchema'))
     }
     if (this.schemaSelectEl) {
       this.schemaSelectEl.style.display = 'block'
+      const trigger = this.schemaSelectEl.nextElementSibling as HTMLElement | null
+      if (trigger?.classList.contains('datanoa-custom-select-trigger')) {
+        trigger.style.display = ''
+      }
     }
     if (this.topbarSchemaWrapEl) {
       this.topbarSchemaWrapEl.style.display = 'inline-flex'
@@ -5874,23 +6791,36 @@ export class DatanoaStudioEditor {
   private updateExportDdlBtnState(): void {
     if (!this.exportDdlBtn) return
     const conn = this.getActiveConnection()
+    const caps = conn
+      ? getDriverCapabilities(conn.driver, { readOnly: Boolean(conn.readOnly) })
+      : null
     const disabled =
       !this.activeConnectionId ||
       !conn ||
-      conn.driver === 'redis' ||
+      !caps?.canExportSchemaDdl ||
       this.isExportingSchemaDdl
     this.exportDdlBtn.disabled = disabled
-    this.exportDdlBtn.title =
-      conn && conn.driver === 'redis'
+    this.exportDdlBtn.title = !conn
+      ? t('studio.tx.noActiveConnReason')
+      : conn.driver === 'redis'
         ? t('studio.ddl.exportRedisUnavailable')
-        : t('studio.ddl.exportBtnTitle')
+        : !caps?.canExportSchemaDdl
+          ? t('studio.cap.exportDdlUnsupported')
+          : t('studio.ddl.exportBtnTitle')
   }
 
   private async exportFullSchemaDdl(): Promise<void> {
     if (this.isExportingSchemaDdl) return
     const conn = this.getActiveConnection()
-    if (!this.activeConnectionId || !conn || conn.driver === 'redis') {
-      this.updateStatus(t('studio.ddl.exportRequiresSql'))
+    const caps = conn
+      ? getDriverCapabilities(conn.driver, { readOnly: Boolean(conn.readOnly) })
+      : null
+    if (!this.activeConnectionId || !conn || !caps?.canExportSchemaDdl) {
+      this.updateStatus(
+        conn && conn.driver !== 'redis'
+          ? t('studio.cap.exportDdlUnsupported')
+          : t('studio.ddl.exportRequiresSql')
+      )
       return
     }
     const targetConnId = this.activeConnectionId
@@ -6106,6 +7036,7 @@ export class DatanoaStudioEditor {
     this.closeColumnsPopover()
     this.dataGrid?.clearClientColumnFilters()
     this.dataGrid?.clearSortIndicator()
+    this.expandGridPaneIfCollapsed()
     this.updateSelectedTableHighlight()
     this.sqlConsole?.updateSchema(this.schemaMap, item.name)
     this.updateMetadataHeader('table', item.name)
@@ -6142,7 +7073,8 @@ export class DatanoaStudioEditor {
     connectionId: string,
     table: string,
     schema?: string,
-    force = false
+    force = false,
+    priority: 'foreground' | 'background' = 'foreground'
   ): Promise<TableDetails> {
     const cacheKey = buildStudioTableKey(connectionId, schema, table)
     if (!force) {
@@ -6158,7 +7090,7 @@ export class DatanoaStudioEditor {
         table,
         ...(schema ? { schema } : {}),
       },
-      { timeoutMs: DEFAULT_RPC_TIMEOUT_MS }
+      { timeoutMs: DEFAULT_RPC_TIMEOUT_MS, priority }
     )
       .then((details) => {
         this.tableDetailsCache.set(cacheKey, details)
@@ -6171,10 +7103,6 @@ export class DatanoaStudioEditor {
       })
     this.inFlightTableDetails.set(cacheKey, promise)
     return promise
-  }
-
-  private formatQualifiedSqlTable(item: SchemaObject, driver: DatabaseDriverType): string {
-    return formatQualifiedSqlTable(item, driver)
   }
 
   private async getObjectColumnMeta(
@@ -6347,6 +7275,7 @@ export class DatanoaStudioEditor {
 
   private renderSidebarObjects(): void {
     if (!this.sidebarListEl) return
+    this.sidebarCountLabels.clear()
     if (this.isIntrospectingSchema) {
       this.renderSidebarSkeleton()
       return
@@ -6355,6 +7284,9 @@ export class DatanoaStudioEditor {
       (o) => !this.filterQuery || o.name.toLowerCase().includes(this.filterQuery)
     )
     this.renderTopbarObjects(filtered)
+    const connId = this.activeConnectionId
+    const makeExpandKey = (item: SchemaObject) =>
+      connId ? buildStudioTableKey(connId, item.schema, item.name) : `${item.schema || ''}:${item.name}`
     renderStudioSidebarList(
       {
         sidebarListEl: this.sidebarListEl,
@@ -6367,6 +7299,15 @@ export class DatanoaStudioEditor {
         activeConnectionId: this.activeConnectionId,
         activeConnection: this.getActiveConnection(),
         collapsedGroups: this.collapsedSidebarGroups,
+        expandedObjects: this.expandedSidebarObjects,
+        getObjectExpandKey: makeExpandKey,
+        getObjectDetails: (item) => this.tableDetailsCache.get(makeExpandKey(item)),
+        isObjectDetailsLoading: (item) => this.inFlightTableDetails.has(makeExpandKey(item)),
+        getObjectDetailsError: (item) => this.sidebarDetailsErrors.get(makeExpandKey(item)),
+        renderRowCount: (item, label) => {
+          this.sidebarCountLabels.set(item, label)
+          renderStudioSidebarRowCount(item, label, this.exactSidebarCounts.get(item))
+        },
         isObjectActive: (name, schema, kind) => this.isObjectActive(name, schema, kind),
         onOpenConnectionModal: () => this.openConnectionModal(),
         onEditConnection: (conn) => this.openConnectionModal(conn),
@@ -6384,11 +7325,197 @@ export class DatanoaStudioEditor {
           }
           this.renderSidebarObjects()
         },
+        onToggleObjectExpand: (item) => this.toggleSidebarObjectExpand(item),
         onActivateObject: (item) => this.activateSidebarObject(item),
+        onInsertColumn: (_item, columnName) => this.insertSidebarColumn(columnName),
         onOpenContextMenu: (x, y, item) => this.openSidebarContextMenu(x, y, item),
       },
       filtered
     )
+    if (connId && !this.schemaError && !this.schemaStale && this.schemaObjects.length) {
+      this.startSidebarRowCounts(connId, this.schemaObjects)
+    }
+  }
+
+  private toggleSidebarObjectExpand(item: SchemaObject): void {
+    const connId = this.activeConnectionId
+    if (!connId) return
+    const expandKey = buildStudioTableKey(connId, item.schema, item.name)
+    if (this.expandedSidebarObjects.has(expandKey)) {
+      this.expandedSidebarObjects.delete(expandKey)
+      this.renderSidebarObjects()
+      return
+    }
+    this.expandedSidebarObjects.add(expandKey)
+    this.sidebarDetailsErrors.delete(expandKey)
+    this.renderSidebarObjects()
+    if (
+      this.tableDetailsCache.has(expandKey) ||
+      typeof window === 'undefined' ||
+      typeof window.orca?.plugin?.request !== 'function'
+    ) {
+      return
+    }
+    void this.fetchTableDetailsDeduped(connId, item.name, item.schema, false)
+      .then((details) => {
+        if (this.isDestroyed || this.activeConnectionId !== connId) return
+        if (Array.isArray(details.columns) && details.columns.length > 0) {
+          this.schemaMap[item.name] = details.columns.map((c) => c.name)
+          this.sqlConsole?.updateSchema(this.schemaMap, this.activeTable ?? undefined)
+        }
+        if (this.expandedSidebarObjects.has(expandKey)) {
+          this.renderSidebarObjects()
+        }
+      })
+      .catch((err: unknown) => {
+        if (this.isDestroyed || this.activeConnectionId !== connId) return
+        const msg = err instanceof Error ? err.message : String(err)
+        this.sidebarDetailsErrors.set(expandKey, msg)
+        if (this.expandedSidebarObjects.has(expandKey)) {
+          this.renderSidebarObjects()
+        }
+      })
+  }
+
+  private insertSidebarColumn(columnName: string): void {
+    const driver = this.getActiveConnection()?.driver || 'sqlite'
+    const ident =
+      driver === 'mongodb' || driver === 'redis'
+        ? columnName
+        : quoteIdentForDialect(columnName, driver)
+    const showSqlEditor = this.activeViewMode === 'split' || this.activeViewMode === 'sql'
+    if (showSqlEditor && this.sqlConsole?.insertSnippetAtCursor(ident)) {
+      this.updateStatus(t('studio.sidebar.insertedColStatus', { column: columnName }))
+      return
+    }
+    void copyTextToClipboardAsync(ident).then((ok) => {
+      if (ok && !this.isDestroyed) {
+        this.updateStatus(t('studio.sidebar.copiedColStatus', { column: columnName }))
+      }
+    })
+  }
+
+  private async refreshExpandedSidebarDetails(targetConnId: string): Promise<void> {
+    if (
+      this.isDestroyed ||
+      this.activeConnectionId !== targetConnId ||
+      this.expandedSidebarObjects.size === 0 ||
+      typeof window === 'undefined' ||
+      typeof window.orca?.plugin?.request !== 'function'
+    ) {
+      return
+    }
+    const existingKeys = new Set(
+      this.schemaObjects.map((obj) => buildStudioTableKey(targetConnId, obj.schema, obj.name))
+    )
+    const targets: SchemaObject[] = []
+    for (const expandKey of Array.from(this.expandedSidebarObjects)) {
+      if (!existingKeys.has(expandKey)) {
+        this.expandedSidebarObjects.delete(expandKey)
+        continue
+      }
+      const match = this.schemaObjects.find(
+        (obj) => buildStudioTableKey(targetConnId, obj.schema, obj.name) === expandKey
+      )
+      if (match) targets.push(match)
+    }
+    this.renderSidebarObjects()
+    if (targets.length === 0) return
+    const concurrency = 2
+    for (let i = 0; i < targets.length; i += concurrency) {
+      if (this.isDestroyed || this.activeConnectionId !== targetConnId) return
+      const chunk = targets.slice(i, i + concurrency)
+      let hitRateLimit = false
+      await Promise.all(
+        chunk.map(async (item) => {
+          const expandKey = buildStudioTableKey(targetConnId, item.schema, item.name)
+          try {
+            const details = await this.fetchTableDetailsDeduped(
+              targetConnId,
+              item.name,
+              item.schema,
+              false
+            )
+            if (this.isDestroyed || this.activeConnectionId !== targetConnId) return
+            if (Array.isArray(details.columns) && details.columns.length > 0) {
+              this.schemaMap[item.name] = details.columns.map((c) => c.name)
+              this.sqlConsole?.updateSchema(this.schemaMap, this.activeTable ?? undefined)
+            }
+          } catch (err: unknown) {
+            if (isPanelRateLimitError(err)) {
+              hitRateLimit = true
+            }
+            if (this.isDestroyed || this.activeConnectionId !== targetConnId) return
+            this.sidebarDetailsErrors.set(expandKey, err instanceof Error ? err.message : String(err))
+          }
+        })
+      )
+      if (hitRateLimit) break
+    }
+    if (!this.isDestroyed && this.activeConnectionId === targetConnId) {
+      this.renderSidebarObjects()
+    }
+  }
+
+  private recordObjectRowEstimate(
+    connectionId: string,
+    tableName: string,
+    schema: string | undefined,
+    totalRows: number
+  ): void {
+    if (!Number.isSafeInteger(totalRows) || totalRows < 0 || this.activeConnectionId !== connectionId) return
+    const targetSchema = schema || ''
+    const matchObj = this.schemaObjects.find(
+      (o) =>
+        o.name === tableName &&
+        (o.schema || '') === targetSchema &&
+        (o.kind === 'table' || o.kind === 'materialized_view')
+    )
+    if (matchObj) this.updateSidebarRowCount(matchObj, totalRows)
+  }
+
+  private updateSidebarRowCount(item: SchemaObject, count: number): void {
+    this.exactSidebarCounts.set(item, count)
+    const label = this.sidebarCountLabels.get(item)
+    if (label) renderStudioSidebarRowCount(item, label, count)
+  }
+
+  private startSidebarRowCounts(connectionId: string, objects: SchemaObject[]): void {
+    if (objects === this.sidebarCountSnapshot || !window.orca?.plugin?.request) return
+    this.sidebarCountAbort?.abort()
+    this.sidebarCountSnapshot = objects
+    const driver = this.getActiveConnection()?.driver
+    if (!driver || !BACKGROUND_COUNT_DRIVERS.has(driver)) return
+
+    const controller = new AbortController()
+    this.sidebarCountAbort = controller
+    const schema = this.selectedSchema
+    const isCurrent = () => !this.isDestroyed && !controller.signal.aborted &&
+      this.schemaObjects === objects && this.activeConnectionId === connectionId &&
+      this.selectedSchema === schema
+    const countTables = async () => {
+      for (const item of objects) {
+        if (!isCurrent()) return
+        if ((item.kind !== 'table' && item.kind !== 'materialized_view') || this.exactSidebarCounts.has(item)) continue
+        let count: number | null = null
+        try {
+          count = await this.requestPlugin<number | null>(
+            'schema.countRows',
+            { connectionId, table: item.name, ...(item.schema ? { schema: item.schema } : {}) },
+            { timeoutMs: 3500, signal: controller.signal, priority: 'background' }
+          )
+        } catch (err: unknown) {
+          if (isPanelRateLimitError(err)) return
+          count = null
+        }
+        if (!isCurrent()) return
+        if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0 && !this.exactSidebarCounts.has(item)) {
+          this.updateSidebarRowCount(item, count)
+        }
+      }
+    }
+    // Let the visible grid issue its request before counting the rest of the catalog.
+    setTimeout(() => void countTables(), 0)
   }
 
   private async prefetchAutocompleteSchema(
@@ -6398,48 +7525,40 @@ export class DatanoaStudioEditor {
   ): Promise<void> {
     const targets = tableNames.slice(0, 100)
     const schemaMap: Record<string, string[]> = { ...this.schemaMap }
-    const batchSize = 4
 
-    for (let i = 0; i < targets.length; i += batchSize) {
-      if (reqToken !== this.introspectToken || this.activeConnectionId !== connectionId) {
+    for (const t of targets) {
+      if (this.isDestroyed || reqToken !== this.introspectToken || this.activeConnectionId !== connectionId) {
         return
       }
-      const chunk = targets.slice(i, i + batchSize)
-      const results = await Promise.allSettled(
-        chunk.map(async (t) => {
-          const obj =
-            this.schemaObjects.find((o) => this.isTabularKind(o.kind) && o.name === t) ||
-            this.schemaObjects.find((o) => o.name === t)
-          const details = await this.fetchTableDetailsDeduped(
-            connectionId,
-            t,
-            obj?.schema,
-            false
-          )
-          if (
-            this.activeConnectionId === connectionId &&
-            this.activeTable === t &&
-            !this.isShowingSqlResult
-          ) {
-            this.dataGrid?.setForeignKeys(details.foreignKeys || [])
-          }
-          return details.columns.map((c) => c.name)
-        })
-      )
-      if (reqToken !== this.introspectToken || this.activeConnectionId !== connectionId) {
-        return
-      }
-      for (let j = 0; j < chunk.length; j++) {
-        const res = results[j]
-        if (res.status === 'fulfilled') {
-          schemaMap[chunk[j]] = res.value
-        } else if (!schemaMap[chunk[j]]) {
-          schemaMap[chunk[j]] = []
+      const obj =
+        this.schemaObjects.find((o) => this.isTabularKind(o.kind) && o.name === t) ||
+        this.schemaObjects.find((o) => o.name === t)
+      try {
+        const details = await this.fetchTableDetailsDeduped(
+          connectionId,
+          t,
+          obj?.schema,
+          false,
+          'background'
+        )
+        if (this.isDestroyed || reqToken !== this.introspectToken || this.activeConnectionId !== connectionId) {
+          return
+        }
+        if (this.activeTable === t && !this.isShowingSqlResult) {
+          this.dataGrid?.setForeignKeys(details.foreignKeys || [])
+        }
+        schemaMap[t] = details.columns.map((c) => c.name)
+      } catch (err: unknown) {
+        if (isPanelRateLimitError(err)) {
+          break
+        }
+        if (!schemaMap[t]) {
+          schemaMap[t] = []
         }
       }
     }
 
-    if (reqToken !== this.introspectToken || this.activeConnectionId !== connectionId) {
+    if (this.isDestroyed || reqToken !== this.introspectToken || this.activeConnectionId !== connectionId) {
       return
     }
     this.schemaMap = schemaMap
@@ -6485,8 +7604,11 @@ export class DatanoaStudioEditor {
       if (Array.isArray(cat)) {
         return { objects: cat, stale: false }
       }
-    } catch {
-      // Fall back to schema.listObjects when catalog RPC is unsupported or errors
+    } catch (err: unknown) {
+      if (!isUnsupportedRpcMethodError(err)) {
+        throw err
+      }
+      // Fall back to schema.listObjects when catalog RPC is unsupported
     }
     const raw = await this.requestPlugin<SchemaObject[]>(
       'schema.listObjects',
@@ -6499,13 +7621,40 @@ export class DatanoaStudioEditor {
     return { objects: Array.isArray(raw) ? raw : [], stale: false }
   }
 
-  private async introspectSchema(
+  private introspectSchema(
+    connectionId: string,
+    preservePage = false,
+    forceRefresh = false
+  ): Promise<void> {
+    if (this.isDestroyed || typeof window === 'undefined' || !window.orca?.plugin?.request) {
+      return Promise.resolve()
+    }
+    const dedupKey = `${connectionId}::${this.selectedSchema ?? ''}`
+    if (!forceRefresh) {
+      const existing = this.inFlightIntrospect.get(dedupKey)
+      if (existing) {
+        return existing
+      }
+    }
+    const task = this.runIntrospectSchema(connectionId, preservePage, forceRefresh).finally(() => {
+      if (this.inFlightIntrospect.get(dedupKey) === task) {
+        this.inFlightIntrospect.delete(dedupKey)
+      }
+    })
+    this.inFlightIntrospect.set(dedupKey, task)
+    return task
+  }
+
+  private async runIntrospectSchema(
     connectionId: string,
     preservePage = false,
     forceRefresh = false
   ): Promise<void> {
     if (this.isDestroyed || typeof window === 'undefined' || !window.orca?.plugin?.request) return
+    this.sidebarCountAbort?.abort()
+    this.sidebarCountSnapshot = null
     const reqToken = ++this.introspectToken
+    const startQuerySeq = this.querySeq
     this.schemaError = null
     const hasWarmCache = Boolean(
       this.pendingBootDataCache && this.pendingBootDataCache.activeConnectionId === connectionId
@@ -6515,7 +7664,7 @@ export class DatanoaStudioEditor {
       this.isIntrospectingSchema = true
       this.renderSidebarSkeleton()
       this.updateStatus(t('studio.grid.loadingSchema'))
-      if (!hasWarmCache) {
+      if (!hasWarmCache && !this.isShowingSqlResult) {
         this.dataGrid?.setEmptyMessage(t('studio.grid.loadingSchema'), { loading: 'preserve' })
       }
     }
@@ -6637,10 +7786,31 @@ export class DatanoaStudioEditor {
         delete this.selectedSchemaByConn[connectionId]
         delete this.selectedSchemaUpdatedAtByConn[connectionId]
       }
-      this.schemaObjectsByConnSchema.set(
-        this.makeConnSchemaKey(connectionId, this.selectedSchema || this.defaultSchema),
-        objects.slice()
+      const connSchemaKey = this.makeConnSchemaKey(
+        connectionId,
+        this.selectedSchema || this.defaultSchema
       )
+      if (!forceRefresh) {
+        const prevCached = this.schemaObjectsByConnSchema.get(connSchemaKey)
+        if (prevCached && prevCached.length > 0) {
+          const carriedCounts = new Map<string, number>()
+          for (const prevObj of prevCached) {
+            const count = this.exactSidebarCounts.get(prevObj)
+            if (typeof count === 'number') {
+              carriedCounts.set(`${prevObj.kind}:${prevObj.schema || ''}:${prevObj.name}`, count)
+            }
+          }
+          if (carriedCounts.size > 0) {
+            for (const obj of objects) {
+              const carried = carriedCounts.get(`${obj.kind}:${obj.schema || ''}:${obj.name}`)
+              if (typeof carried === 'number') {
+                this.exactSidebarCounts.set(obj, carried)
+              }
+            }
+          }
+        }
+      }
+      this.schemaObjectsByConnSchema.set(connSchemaKey, objects.slice())
       if (
         this.activeSchema &&
         this.availableSchemas.length > 0 &&
@@ -6767,40 +7937,48 @@ export class DatanoaStudioEditor {
         return
       }
 
+      const hasActiveSqlResult =
+        this.isShowingSqlResult ||
+        this.querySeq !== startQuerySeq ||
+        this.activeWorkerQueryId !== null
+
       if (this.schemaObjects.length === 0 || !this.activeTable) {
         this.pendingBootDataCache = null
         this.activeSchema = this.selectedSchema || this.defaultSchema || undefined
-        this.currentPageRowCount = 0
-        this.currentColCount = 0
-        this.currentMetricsTruncated = false
-        const emptyMsg = this.selectedSchema
-          ? t('studio.grid.noObjectsSchema', { schema: this.selectedSchema })
-          : t('studio.grid.noObjectsConn')
-        this.dataGrid?.setEmptyMessage(emptyMsg)
-        this.dataGrid?.setData({
-          columns: [],
-          rows: [],
-          totalRows: 0,
-          page: 1,
-          pageSize: this.pageSize,
-          primaryKey: [],
-          canEdit: false,
-        })
-        if (this.gridSubbarTitleEl) {
-          this.gridSubbarTitleEl.textContent = t('studio.grid.selectTable')
-        }
-        if (this.gridPageInfoEl) {
-          this.gridPageInfoEl.textContent = t('studio.grid.pageOne')
+        if (!hasActiveSqlResult) {
+          this.currentPageRowCount = 0
+          this.currentColCount = 0
+          this.currentMetricsTruncated = false
+          const emptyMsg = this.selectedSchema
+            ? t('studio.grid.noObjectsSchema', { schema: this.selectedSchema })
+            : t('studio.grid.noObjectsConn')
+          this.dataGrid?.setEmptyMessage(emptyMsg)
+          this.dataGrid?.setData({
+            columns: [],
+            rows: [],
+            totalRows: 0,
+            page: 1,
+            pageSize: this.pageSize,
+            primaryKey: [],
+            canEdit: false,
+          })
+          if (this.gridSubbarTitleEl) {
+            this.gridSubbarTitleEl.textContent = t('studio.grid.selectTable')
+          }
+          if (this.gridPageInfoEl) {
+            this.gridPageInfoEl.textContent = t('studio.grid.pageOne')
+          }
+          this.updateStatus(t('studio.status.connectedNoTables'), t('studio.result.zeroRows'))
         }
         this.schemaInspector?.clear()
         this.updatePaginationButtons()
         this.updateExportDropdownOptions()
-        this.updateStatus(t('studio.status.connectedNoTables'), t('studio.result.zeroRows'))
         if (this.shouldSyncMetadataHeaders()) {
+          const notifyDocument = this.shouldNotifyAutomaticMetadataChange()
           if (this.selectedSchema) {
-            this.updateMetadataHeader('schema', this.selectedSchema)
+            this.updateMetadataHeader('schema', this.selectedSchema, notifyDocument)
           }
-          this.removeMetadataHeader('table')
+          this.removeMetadataHeader('table', notifyDocument)
         }
         this.saveStudioViewState(true)
         this.saveStudioDataCache()
@@ -6814,6 +7992,7 @@ export class DatanoaStudioEditor {
       this.restoredPageOnBoot = null
 
       if (
+        !hasActiveSqlResult &&
         bootCache &&
         bootCache.activeConnectionId === connectionId &&
         bootCache.pageData &&
@@ -6830,7 +8009,8 @@ export class DatanoaStudioEditor {
         this.currentColCount = cachedPage.columns.length
         this.currentMetricsTruncated = false
         this.currentPageRowCount = Array.isArray(cachedPage.rows) ? cachedPage.rows.length : 0
-        this.currentCanEdit = Boolean(cachedPage.canEdit) && !readOnly
+        const warmCaps = getDriverCapabilities(conn?.driver || 'sqlite', { readOnly })
+        this.currentCanEdit = Boolean(cachedPage.canEdit) && warmCaps.canEditGrid
         this.dataGrid?.setContextMeta(
           this.activeTable,
           conn?.driver || 'sqlite',
@@ -6875,20 +8055,23 @@ export class DatanoaStudioEditor {
       }
 
       if (this.shouldSyncMetadataHeaders()) {
+        const notifyDocument = this.shouldNotifyAutomaticMetadataChange()
         const resolvedHeaderSchema = this.selectedSchema || this.activeSchema
         if (resolvedHeaderSchema) {
-          this.updateMetadataHeader('schema', resolvedHeaderSchema)
+          this.updateMetadataHeader('schema', resolvedHeaderSchema, notifyDocument)
         }
         if (this.activeTable) {
-          this.updateMetadataHeader('table', this.activeTable)
+          this.updateMetadataHeader('table', this.activeTable, notifyDocument)
         }
       }
       this.saveStudioViewState(true)
       this.saveStudioDataCache()
 
-      await this.loadTableData(connectionId, this.activeTable, initialPage)
-      if (this.isDestroyed || reqToken !== this.introspectToken || this.activeConnectionId !== connectionId) {
-        return
+      if (!hasActiveSqlResult) {
+        await this.loadTableData(connectionId, this.activeTable, initialPage)
+        if (this.isDestroyed || reqToken !== this.introspectToken || this.activeConnectionId !== connectionId) {
+          return
+        }
       }
 
       if (this.activeViewMode === 'inspector') {
@@ -6902,7 +8085,8 @@ export class DatanoaStudioEditor {
         return
       }
       this.isIntrospectingSchema = false
-      const msg = err instanceof Error ? err.message : String(err)
+      const rawMessage = err instanceof Error ? err.message : String(err)
+      const msg = localizeConnectionCredentialError(rawMessage) ?? rawMessage
       this.schemaError = msg
       this.renderSidebarObjects()
       const connLabel = this.formatConnectionLabel(connectionId)
@@ -6986,6 +8170,7 @@ export class DatanoaStudioEditor {
   }
 
   private shouldShowActiveBannerInViewMode(): boolean {
+    if (this.isGridPaneCollapsedInActiveMode()) return false
     return shouldShowQueryBannerForMode(
       this.activeViewMode,
       this.isShowingSqlResult,
@@ -8280,6 +9465,224 @@ export class DatanoaStudioEditor {
     )
   }
 
+  private hasChunkedStagedBlock(): boolean {
+    return (
+      this.activeChunkTransferId !== null ||
+      Boolean(this.dataGrid?.hasPendingPreservedDeltas?.())
+    )
+  }
+
+  private releaseActiveChunkTransfer(options?: { finalizePreservedDeltas?: boolean }): void {
+    const transferId = this.activeChunkTransferId
+    const finalizePreservedDeltas = options?.finalizePreservedDeltas !== false
+    if (!transferId) {
+      if (finalizePreservedDeltas && this.dataGrid?.hasPendingPreservedDeltas?.()) {
+        this.dataGrid.finalizeStreamedPreserveDeltas()
+        this.updateStagedActionButtons(this.dataGrid.getStagedCount())
+      }
+      return
+    }
+    this.activeChunkTransferId = null
+    if (finalizePreservedDeltas) {
+      this.dataGrid?.finalizeStreamedPreserveDeltas()
+      this.updateStagedActionButtons(this.dataGrid?.getStagedCount?.() ?? 0)
+    }
+    if (typeof window !== 'undefined' && typeof window.orca?.plugin?.request === 'function') {
+      void this.requestPlugin('data.releasePageChunks', { transferId }, { priority: 'background' }).catch(
+        () => {}
+      )
+    }
+  }
+
+  private formatBrowsePageCounterText(
+    loadedRows: number,
+    totalRows: number,
+    totalPages: number,
+    opts: { truncated: boolean; streaming?: boolean; expectedPageRows?: number }
+  ): string {
+    const pageTarget =
+      typeof opts.expectedPageRows === 'number' && opts.expectedPageRows > 0
+        ? opts.expectedPageRows
+        : totalRows
+    if (opts.streaming) {
+      return t('studio.grid.pageCounterStreaming', {
+        page: this.currentPage,
+        totalPages,
+        loadedRows,
+        totalRows: pageTarget,
+      })
+    }
+    if (
+      opts.truncated &&
+      typeof opts.expectedPageRows === 'number' &&
+      loadedRows < opts.expectedPageRows
+    ) {
+      return t('studio.grid.pageCounterTruncatedPartial', {
+        page: this.currentPage,
+        totalPages,
+        loadedRows,
+        totalRows: totalPages > 1 ? pageTarget : totalRows,
+      })
+    }
+    return opts.truncated
+      ? t('studio.grid.pageCounterTruncated', {
+          page: this.currentPage,
+          totalPages,
+          totalRows,
+        })
+      : t('studio.grid.pageCounter', {
+          page: this.currentPage,
+          totalPages,
+          totalRows,
+        })
+  }
+
+  private async streamRemainingPageChunks(params: {
+    chunkMeta: TableBrowseChunkMeta
+    activePageData: TableBrowseResult
+    connectionId: string
+    table: string
+    viewSeq: number
+    loadToken: number
+    totalPages: number
+    expectedPageRows: number
+  }): Promise<void> {
+    const {
+      chunkMeta,
+      activePageData,
+      connectionId,
+      table,
+      viewSeq,
+      loadToken,
+      totalPages,
+      expectedPageRows,
+    } = params
+    const isStale = () =>
+      this.isDestroyed ||
+      viewSeq !== this.gridViewSeq ||
+      loadToken !== this.tableLoadToken ||
+      this.activeConnectionId !== connectionId ||
+      this.activeTable !== table
+
+    let anyCellTruncated = Boolean(chunkMeta.cellTruncated)
+    let truncatedAfterLast = false
+
+    try {
+      for (let chunkIndex = 1; chunkIndex < chunkMeta.chunkCount; chunkIndex++) {
+        if (isStale()) {
+          if (this.activeChunkTransferId === chunkMeta.transferId) {
+            this.releaseActiveChunkTransfer()
+          } else if (typeof window !== 'undefined' && typeof window.orca?.plugin?.request === 'function') {
+            void this.requestPlugin(
+              'data.releasePageChunks',
+              { transferId: chunkMeta.transferId },
+              { priority: 'background' }
+            ).catch(() => {})
+          }
+          return
+        }
+        const chunk = await this.requestPlugin<TableBrowseChunkResult>(
+          'data.fetchPageChunk',
+          { transferId: chunkMeta.transferId, chunkIndex },
+          { timeoutMs: DEFAULT_RPC_TIMEOUT_MS }
+        )
+        if (isStale()) {
+          if (this.activeChunkTransferId === chunkMeta.transferId) {
+            this.activeChunkTransferId = null
+            this.dataGrid?.finalizeStreamedPreserveDeltas()
+            this.updateStagedActionButtons(this.dataGrid?.getStagedCount?.() ?? 0)
+          }
+          if (!chunk.done && typeof window !== 'undefined' && typeof window.orca?.plugin?.request === 'function') {
+            void this.requestPlugin(
+              'data.releasePageChunks',
+              { transferId: chunkMeta.transferId },
+              { priority: 'background' }
+            ).catch(() => {})
+          }
+          return
+        }
+        if (Array.isArray(chunk.rows) && chunk.rows.length > 0) {
+          activePageData.rows.push(...chunk.rows)
+          this.currentPageRowCount = activePageData.rows.length
+          this.dataGrid?.appendRows(chunk.rows, { totalRows: this.totalRows })
+        }
+        if (chunk.cellTruncated) anyCellTruncated = true
+        if (chunk.truncated) truncatedAfterLast = true
+        const isLast = chunk.done || chunkIndex === chunkMeta.chunkCount - 1
+        if (isLast) {
+          if (this.activeChunkTransferId === chunkMeta.transferId) {
+            this.activeChunkTransferId = null
+          }
+          this.dataGrid?.finalizeStreamedPreserveDeltas()
+          this.updateStagedActionButtons(this.dataGrid?.getStagedCount?.() ?? 0)
+          const finalTruncated = Boolean(
+            anyCellTruncated || truncatedAfterLast || activePageData.rows.length < expectedPageRows
+          )
+          activePageData.truncated = finalTruncated
+          delete activePageData.chunkTransfer
+          this.currentMetricsTruncated = finalTruncated
+          if (this.gridPageInfoEl) {
+            this.gridPageInfoEl.textContent = this.formatBrowsePageCounterText(
+              activePageData.rows.length,
+              this.totalRows,
+              totalPages,
+              { truncated: finalTruncated, expectedPageRows }
+            )
+          }
+          this.updateExportDropdownOptions()
+          this.saveStudioDataCache()
+          if (this.activeViewMode !== 'er') {
+            this.updateStatus(
+              finalTruncated
+                ? t('studio.grid.loadedTableTruncated', { table })
+                : t('studio.grid.loadedTable', { table }),
+              formatGridStatusMetrics(this.totalRows, this.currentColCount, {
+                stagedCount: this.dataGrid?.getStagedCount?.() ?? 0,
+                truncated: finalTruncated,
+              })
+            )
+          }
+          return
+        }
+        if (this.gridPageInfoEl) {
+          this.gridPageInfoEl.textContent = this.formatBrowsePageCounterText(
+            activePageData.rows.length,
+            this.totalRows,
+            totalPages,
+            { truncated: true, streaming: true, expectedPageRows }
+          )
+        }
+      }
+    } catch {
+      if (this.activeChunkTransferId === chunkMeta.transferId) {
+        this.releaseActiveChunkTransfer()
+      }
+      if (isStale()) return
+      this.dataGrid?.finalizeStreamedPreserveDeltas()
+      activePageData.truncated = true
+      delete activePageData.chunkTransfer
+      this.currentMetricsTruncated = true
+      if (this.gridPageInfoEl) {
+        this.gridPageInfoEl.textContent = this.formatBrowsePageCounterText(
+          activePageData.rows.length,
+          this.totalRows,
+          totalPages,
+          { truncated: true, expectedPageRows }
+        )
+      }
+      this.updateExportDropdownOptions()
+      if (this.activeViewMode !== 'er') {
+        this.updateStatus(
+          t('studio.grid.loadedTableTruncated', { table }),
+          formatGridStatusMetrics(this.totalRows, this.currentColCount, {
+            stagedCount: this.dataGrid?.getStagedCount?.() ?? 0,
+            truncated: true,
+          })
+        )
+      }
+    }
+  }
+
   private async loadTableData(
     connectionId: string,
     table: string,
@@ -8291,6 +9694,7 @@ export class DatanoaStudioEditor {
     const targetSchema = this.activeSchema
     const targetTableKey = buildStudioTableKey(connectionId, targetSchema, table)
     const isSameTable = this.lastLoadedTableKey === targetTableKey
+    this.releaseActiveChunkTransfer({ finalizePreservedDeltas: !(isSameTable && silent) })
     const preservedScrollLeft = isSameTable ? (this.dataGrid?.getScrollLeft() ?? 0) : 0
     const viewSeq = ++this.gridViewSeq
     const loadToken = ++this.tableLoadToken
@@ -8351,6 +9755,17 @@ export class DatanoaStudioEditor {
         this.activeConnectionId !== connectionId ||
         this.activeTable !== table
       ) {
+        if (
+          pageData?.chunkTransfer?.transferId &&
+          typeof window !== 'undefined' &&
+          typeof window.orca?.plugin?.request === 'function'
+        ) {
+          void this.requestPlugin(
+            'data.releasePageChunks',
+            { transferId: pageData.chunkTransfer.transferId },
+            { priority: 'background' }
+          ).catch(() => {})
+        }
         return
       }
 
@@ -8367,12 +9782,30 @@ export class DatanoaStudioEditor {
       const conn = this.getActiveConnection()
       const readOnly = Boolean(conn?.readOnly)
       const activeKind = this.findActiveSchemaObject()?.kind
+      const loadCaps = getDriverCapabilities(conn?.driver || 'sqlite', {
+        readOnly,
+        objectKind: activeKind || 'table',
+      })
       this.currentCanEdit =
-        Boolean(pageData.canEdit) && !readOnly && activeKind !== 'materialized_view'
+        Boolean(pageData.canEdit) &&
+        loadCaps.canEditGrid &&
+        activeKind !== 'materialized_view'
 
-      this.currentPage = pageData.page || page
-      this.totalRows = pageData.totalRows || 0
-      this.currentPageRowCount = Array.isArray(pageData.rows) ? pageData.rows.length : 0
+      const activePageData: TableBrowseResult = {
+        ...pageData,
+        rows: Array.isArray(pageData.rows) ? [...pageData.rows] : [],
+      }
+      const chunkMeta =
+        activePageData.chunkTransfer && activePageData.chunkTransfer.chunkCount > 1
+          ? activePageData.chunkTransfer
+          : null
+
+      this.currentPage = activePageData.page || page
+      this.totalRows = activePageData.totalRows || 0
+      if (!this.activeWhereClause && typeof activePageData.totalRows === 'number') {
+        this.recordObjectRowEstimate(connectionId, table, targetSchema, activePageData.totalRows)
+      }
+      this.currentPageRowCount = activePageData.rows.length
       if (this.pageSizeSelectEl) {
         this.pageSizeSelectEl.value = String(this.pageSize)
       }
@@ -8399,13 +9832,16 @@ export class DatanoaStudioEditor {
       const isUnchangedSilentPayload = Boolean(
         silent &&
           isSameTable &&
+          !chunkMeta &&
           this.lastPageData &&
-          this.lastPageData.totalRows === pageData.totalRows &&
-          this.lastPageData.page === pageData.page &&
-          this.lastPageData.pageSize === pageData.pageSize &&
-          this.lastPageData.rows.length === pageData.rows.length &&
-          JSON.stringify(this.lastPageData.columns) === JSON.stringify(pageData.columns) &&
-          JSON.stringify(this.lastPageData.rows) === JSON.stringify(pageData.rows)
+          !this.lastPageData.chunkTransfer &&
+          !this.dataGrid?.hasPendingPreservedDeltas?.() &&
+          this.lastPageData.totalRows === activePageData.totalRows &&
+          this.lastPageData.page === activePageData.page &&
+          this.lastPageData.pageSize === activePageData.pageSize &&
+          this.lastPageData.rows.length === activePageData.rows.length &&
+          JSON.stringify(this.lastPageData.columns) === JSON.stringify(activePageData.columns) &&
+          JSON.stringify(this.lastPageData.rows) === JSON.stringify(activePageData.rows)
       )
       if (!isUnchangedSilentPayload) {
         const preserveStagedDeltas =
@@ -8415,16 +9851,18 @@ export class DatanoaStudioEditor {
             (silent && initialStagedCount > 0))
         this.dataGrid?.setData(
           {
-            ...pageData,
+            ...activePageData,
             canEdit: this.currentCanEdit,
           },
-          preserveStagedDeltas ? { preserveStagedDeltas: true } : undefined
+          preserveStagedDeltas
+            ? { preserveStagedDeltas: true, hasPendingChunks: Boolean(chunkMeta) }
+            : undefined
         )
       }
       if (!silent || this.currentTableDisplayKey !== cachedKey) {
         void this.hydrateTableDisplayState(cachedKey)
       }
-      this.lastPageData = pageData
+      this.lastPageData = activePageData
       this.lastLoadedTableKey = targetTableKey
       this.loadedDataTableKey = targetTableKey
       if (this.pendingScrollState) {
@@ -8435,25 +9873,31 @@ export class DatanoaStudioEditor {
       if (this.dmlPreviewEl) this.dmlPreviewEl.style.display = 'none'
 
       const totalPages = Math.max(1, Math.ceil(this.totalRows / this.pageSize))
-      this.currentColCount = pageData.columns.length
-      this.currentMetricsTruncated = Boolean(pageData.truncated)
+      const expectedPageRows = Math.min(
+        this.pageSize,
+        Math.max(0, this.totalRows - (this.currentPage - 1) * this.pageSize)
+      )
+      this.currentColCount = activePageData.columns.length
+      this.currentMetricsTruncated = Boolean(activePageData.truncated)
       if (this.gridSubbarTitleEl) {
         this.gridSubbarTitleEl.textContent = readOnly
           ? t('studio.grid.tableReadOnlyBadge', { table })
           : table
       }
       if (this.gridPageInfoEl) {
-        this.gridPageInfoEl.textContent = this.currentMetricsTruncated
-          ? t('studio.grid.pageCounterTruncated', {
-              page: this.currentPage,
-              totalPages,
-              totalRows: this.totalRows,
-            })
-          : t('studio.grid.pageCounter', {
-              page: this.currentPage,
-              totalPages,
-              totalRows: this.totalRows,
-            })
+        this.gridPageInfoEl.textContent = this.formatBrowsePageCounterText(
+          activePageData.rows.length,
+          this.totalRows,
+          totalPages,
+          {
+            truncated: this.currentMetricsTruncated,
+            streaming: Boolean(chunkMeta),
+            expectedPageRows,
+          }
+        )
+      }
+      if (chunkMeta) {
+        this.activeChunkTransferId = chunkMeta.transferId
       }
       this.updateStagedActionButtons(this.dataGrid?.getStagedCount?.() ?? 0)
       this.updatePaginationButtons()
@@ -8462,13 +9906,26 @@ export class DatanoaStudioEditor {
       this.saveStudioDataCache()
       if (this.activeViewMode !== 'er') {
         this.updateStatus(
-          this.currentMetricsTruncated
+          this.currentMetricsTruncated && !chunkMeta
             ? t('studio.grid.loadedTableTruncated', { table })
             : t('studio.grid.loadedTable', { table }),
           formatGridStatusMetrics(this.totalRows, this.currentColCount, {
-            truncated: this.currentMetricsTruncated,
+            truncated: this.currentMetricsTruncated && !chunkMeta,
           })
         )
+      }
+
+      if (chunkMeta) {
+        void this.streamRemainingPageChunks({
+          chunkMeta,
+          activePageData,
+          connectionId,
+          table,
+          viewSeq,
+          loadToken,
+          totalPages,
+          expectedPageRows,
+        })
       }
 
       if (!cachedDetails) {
@@ -8644,6 +10101,7 @@ export class DatanoaStudioEditor {
         this.cancelQueryBtn.style.display = 'none'
       }
     }
+    this.updateConsoleCapabilityButtons()
     this.updateTransactionToolbar()
   }
 
@@ -8885,6 +10343,7 @@ export class DatanoaStudioEditor {
       this.searchModeBtn.textContent =
         mode === 'find' ? t('studio.filter.modeFind') : t('studio.filter.modeFilter')
       this.searchModeBtn.classList.toggle('active', mode === 'find')
+      this.searchModeBtn.setAttribute('aria-pressed', String(mode === 'find'))
     }
     if (this.clientSearchEl) {
       this.clientSearchEl.placeholder =
@@ -8996,8 +10455,13 @@ export class DatanoaStudioEditor {
         snap.connectionId ||
         tab.executedConnectionId ||
         ''
+      const activeConn = this.getActiveConnection()
+      const snapCaps = activeConn
+        ? getDriverCapabilities(activeConn.driver, { readOnly: isActiveReadOnly })
+        : null
       const allowSnapshotEdit = Boolean(
         isSameConnection &&
+          snapCaps?.canEditGrid &&
           !isActiveReadOnly &&
           snapOriginConnId &&
           snapOriginConnId === this.activeConnectionId &&
@@ -9232,7 +10696,10 @@ export class DatanoaStudioEditor {
     this.currentCanEdit = false
     this.activeEditableStmtSql = ''
 
-    if (isSelect && columns.length > 0) {
+    const sqlEditCaps = getDriverCapabilities(driver, {
+      readOnly: this.isActiveConnectionReadOnly(),
+    })
+    if (isSelect && columns.length > 0 && sqlEditCaps.canEditGrid) {
       const rsState = this.consoleTabs.getResultTabState(resultSetIndex, originTabId)
       const stmts = splitSqlStatements(this.activeExecutedSql, driver)
       const stmtSql =
@@ -9374,7 +10841,13 @@ export class DatanoaStudioEditor {
     if (!bar) return
     const res = this.activeQueryResult
     const sets = res?.resultSets
-    if (!res || !sets || sets.length <= 1 || !isGridVisibleMode(this.activeViewMode)) {
+    if (
+      !res ||
+      !sets ||
+      sets.length <= 1 ||
+      !isGridVisibleMode(this.activeViewMode) ||
+      this.isGridPaneCollapsedInActiveMode()
+    ) {
       bar.innerHTML = ''
       bar.style.display = 'none'
       return
@@ -9494,7 +10967,8 @@ export class DatanoaStudioEditor {
       memoryStore: this.bindParamsMemoryStore,
       scopeKey,
       rememberedValues: this.bindParamsMemoryStore.get(scopeKey),
-      mountModal: (modalEl, canClose) => this.mountStudioModal(modalEl, canClose),
+      mountModal: (modalEl, canClose, onDismiss) =>
+        this.mountStudioModal(modalEl, canClose, onDismiss),
       closeModal: () => this.closeActiveModal(),
       onRememberPreference: (remember) => {
         rememberInRam = remember
@@ -9516,12 +10990,17 @@ export class DatanoaStudioEditor {
 
   public formatSqlInConsole(): void {
     if (!this.sqlConsole) return
+    const conn = this.getActiveConnection()
+    const driver = conn?.driver || 'sqlite'
+    if (conn && !getDriverCapabilities(driver, { readOnly: Boolean(conn.readOnly) }).canFormatSql) {
+      this.updateStatus(t('studio.cap.formatUnsupported'))
+      return
+    }
     const raw = this.sqlConsole.getText()
     if (!raw.trim()) {
       this.updateStatus(t('studio.query.noTextToFormat'))
       return
     }
-    const driver = this.getActiveConnection()?.driver || 'sqlite'
     const formatted = formatSql(raw, driver)
     if (formatted !== raw) {
       this.sqlConsole.setText(formatted)
@@ -9592,9 +11071,9 @@ export class DatanoaStudioEditor {
       return
     }
 
-    if (!skipDangerGuard && !this.isActiveConnectionReadOnly()) {
+    if (!skipDangerGuard) {
       const conn = this.getActiveConnection()
-      const activeFindings = analyzeDangerousSql(sqlText, driver)
+      const activeFindings = this.resolveSqlExecutionSafetyFindings(sqlText, driver)
       if (activeFindings.length > 0) {
         const expectedConnId = this.activeConnectionId
         const expectedTabId = this.consoleTabs.getActiveTabId()
@@ -9631,6 +11110,7 @@ export class DatanoaStudioEditor {
     const viewSeq = ++this.gridViewSeq
     this.tableLoadToken++
     this.isTableLoading = false
+    this.releaseActiveChunkTransfer?.()
     const targetConnId = this.activeConnectionId
     const originTabId = this.consoleTabs.getActiveTabId()
     this.sqlConsole?.clearDbSyntaxError?.()
@@ -9666,6 +11146,7 @@ export class DatanoaStudioEditor {
       if (originTabId !== this.consoleTabs.getActiveTabId()) {
         return
       }
+      this.expandGridPaneIfCollapsed()
       this.loadedDataTableKey = null
       this.isShowingSqlResult = true
       this.currentCanEdit = false
@@ -9813,6 +11294,7 @@ export class DatanoaStudioEditor {
       this.currentCanEdit = false
       this.activeEditableStmtSql = ''
       this.closeValueInspector()
+      this.expandGridPaneIfCollapsed()
       const contextTable = queriedTable || this.activeTable || 'query_result'
       this.dataGrid?.setContextMeta(
         contextTable,
@@ -9905,7 +11387,12 @@ export class DatanoaStudioEditor {
     ) {
       return
     }
-    const driver = this.getActiveConnection()?.driver || 'sqlite'
+    const conn = this.getActiveConnection()
+    const driver = conn?.driver || 'sqlite'
+    if (conn && !getDriverCapabilities(driver, { readOnly: Boolean(conn.readOnly) }).canExplain) {
+      this.updateStatus(t('studio.cap.explainUnsupported'))
+      return
+    }
     const execRange =
       execRangeOverride !== undefined
         ? execRangeOverride
@@ -9949,9 +11436,11 @@ export class DatanoaStudioEditor {
       this.updateStatus(t('studio.query.explainNoStatement'))
       return
     }
-    if (!skipDangerGuard && !this.isActiveConnectionReadOnly()) {
+    if (!skipDangerGuard) {
       const conn = this.getActiveConnection()
-      const findings = analyzeDangerousSql(sqlText, driver)
+      const findings = this.resolveSqlExecutionSafetyFindings(sqlText, driver, {
+        isExplainAction: true,
+      })
       if (findings.length > 0) {
         const expectedConnId = this.activeConnectionId
         const expectedTabId = this.consoleTabs.getActiveTabId()
@@ -9982,6 +11471,7 @@ export class DatanoaStudioEditor {
     const viewSeq = ++this.gridViewSeq
     this.tableLoadToken++
     this.isTableLoading = false
+    this.releaseActiveChunkTransfer?.()
     const targetConnId = this.activeConnectionId
     const executionSchema = this.selectedSchema || this.activeSchema || undefined
     const templateStmts = templateSqlOverride
@@ -10163,6 +11653,7 @@ export class DatanoaStudioEditor {
       this.editableSqlTarget = null
       this.activeEditableStmtSql = ''
       this.closeValueInspector()
+      this.expandGridPaneIfCollapsed()
       this.applyResultTabState(0, this.consoleTabs.getActiveTab())
 
       const firstErrIdx = collectedSets.findIndex((s) => Boolean(s.isError))
@@ -10207,6 +11698,7 @@ export class DatanoaStudioEditor {
         return
       }
       const msg = err instanceof Error ? err.message : String(err)
+      this.expandGridPaneIfCollapsed()
       this.loadedDataTableKey = null
       this.isShowingSqlResult = true
       this.currentCanEdit = false
@@ -10276,6 +11768,24 @@ export class DatanoaStudioEditor {
     }
   }
 
+  private resolveSqlExecutionSafetyFindings(
+    sqlText: string,
+    driver: DatabaseDriverType,
+    options?: { isExplainAction?: boolean; isReadOnly?: boolean }
+  ): DangerousSqlFinding[] {
+    const readOnly = options?.isReadOnly ?? this.isActiveConnectionReadOnly()
+    if (!readOnly) {
+      return analyzeDangerousSql(sqlText, driver)
+    }
+    const mutatingDriver: DatabaseDriverType = BYOD_DRIVERS.has(driver) ? 'postgres' : driver
+    if (isSqlReadOnlyHardBlocked(sqlText, driver) || isMutatingStatement(sqlText, mutatingDriver)) {
+      return []
+    }
+    return analyzeReadOnlyAdvisorySql(sqlText, driver, {
+      skipExplainNonSelect: Boolean(options?.isExplainAction),
+    })
+  }
+
   private async refreshSingleResultSet(
     originTabId: string,
     resultIdx: number,
@@ -10293,7 +11803,9 @@ export class DatanoaStudioEditor {
     const conn = this.connections.find((c) => c.id === targetConnId) ?? this.getActiveConnection()
     const driver = conn?.driver || 'sqlite'
     if (!opts?.dangerConfirmed) {
-      const dangerFindings = analyzeDangerousSql(sqlText, driver)
+      const dangerFindings = this.resolveSqlExecutionSafetyFindings(sqlText, driver, {
+        isReadOnly: Boolean(conn?.readOnly),
+      })
       if (dangerFindings.length > 0) {
         const expectedConnId = this.activeConnectionId
         const expectedTabId = this.consoleTabs.getActiveTabId()
@@ -10496,6 +12008,7 @@ export class DatanoaStudioEditor {
     const editTarget = this.resolveEditableTargetTable()
     if (
       this.isPreviewingDml ||
+      this.hasChunkedStagedBlock() ||
       !this.dataGrid ||
       !this.activeConnectionId ||
       !editTarget ||
@@ -10542,6 +12055,7 @@ export class DatanoaStudioEditor {
           ? `${statements.slice(0, 300).join('\n')}\n${t('studio.dml.moreStatementsNotice', { count: statements.length - 300 })}`
           : this.lastPreviewDmlText
       this.dmlPreviewPreEl.textContent = previewText || t('studio.dml.emptyStatements')
+      this.expandGridPaneIfCollapsed()
       this.dmlPreviewEl.style.display = 'block'
     } catch (err: unknown) {
       if (
@@ -10563,7 +12077,15 @@ export class DatanoaStudioEditor {
 
   private async submitStagedChanges(): Promise<void> {
     const editTarget = this.resolveEditableTargetTable()
-    if (this.isSubmittingChanges || !this.dataGrid || !this.activeConnectionId || !editTarget) return
+    if (
+      this.isSubmittingChanges ||
+      this.hasChunkedStagedBlock() ||
+      !this.dataGrid ||
+      !this.activeConnectionId ||
+      !editTarget
+    ) {
+      return
+    }
     if (this.isActiveConnectionReadOnly()) {
       this.updateStatus(t('studio.toolbar.submitReadOnly'))
       return
@@ -10692,6 +12214,8 @@ export class DatanoaStudioEditor {
       currentPageRowCount: this.currentPageRowCount,
       totalRows: this.totalRows,
       lastSelectionSummary: this.lastSelectionSummary,
+      driver: this.getActiveConnection()?.driver || 'sqlite',
+      readOnly: this.isActiveConnectionReadOnly(),
     })
     syncStudioSelectTooltip(this.exportSelectEl, t('studio.export.tooltipLabel'))
   }
@@ -10722,26 +12246,35 @@ export class DatanoaStudioEditor {
     ) {
       this.updateExportDropdownOptions()
     }
+    this.syncRowSelectionActionLabels(summary.rowCount)
+    this.updateSelectionStatusDisplay(summary)
+  }
+
+  private syncRowSelectionActionLabels(rowCount: number): void {
     if (this.delRowBtn) {
-      this.delRowBtn.textContent =
-        summary.rowCount > 1
-          ? t('studio.grid.delRowMulti', { count: summary.rowCount })
-          : t('studio.grid.delRowSingle')
+      const delLabel =
+        rowCount > 1 ? t('studio.grid.delRowMulti', { count: rowCount }) : t('studio.grid.delRowSingle')
+      setGridRailButtonLabel(this.delRowBtn, delLabel)
+      this.delRowBtn.title = delLabel
+      this.delRowBtn.setAttribute('aria-label', delLabel)
     }
     if (this.cloneRowBtn) {
-      this.cloneRowBtn.textContent =
-        summary.rowCount > 1
-          ? t('studio.toolbar.cloneCount', { count: summary.rowCount })
-          : t('studio.toolbar.clone')
+      const cloneLabel =
+        rowCount > 1 ? t('studio.toolbar.cloneCount', { count: rowCount }) : t('studio.toolbar.clone')
+      setGridRailButtonLabel(this.cloneRowBtn, cloneLabel)
+      this.cloneRowBtn.title = cloneLabel
+      this.cloneRowBtn.setAttribute('aria-label', cloneLabel)
     }
-    this.updateSelectionStatusDisplay(summary)
   }
 
   private updateSelectionStatusDisplay(summary: SelectionSummary | null): void {
     if (!this.statusSelectionEl) return
+    const copyHint = t('studio.status.selectionCopyTitle')
     if (!summary || summary.cellCount === 0) {
       this.statusSelectionEl.style.display = 'none'
       this.statusSelectionEl.textContent = ''
+      this.statusSelectionEl.title = copyHint
+      this.statusSelectionEl.removeAttribute('aria-label')
       return
     }
     const rowWord = tp('studio.status.rowsWord', summary.rowCount)
@@ -10789,8 +12322,11 @@ export class DatanoaStudioEditor {
     if (summary.isTruncatedScan) {
       parts.push(t('studio.status.selectionFirst50k'))
     }
-    this.statusSelectionEl.textContent = parts.join(' · ')
-    this.statusSelectionEl.style.display = 'inline-flex'
+    const fullText = parts.join(' · ')
+    this.statusSelectionEl.textContent = fullText
+    this.statusSelectionEl.title = `${parts.join('\n')}\n\n${copyHint}`
+    this.statusSelectionEl.setAttribute('aria-label', `${fullText}. ${copyHint}`)
+    this.statusSelectionEl.style.display = 'inline-block'
   }
 
   private setGridSearchMode(mode: 'filter' | 'find'): void {
@@ -11338,14 +12874,21 @@ export class DatanoaStudioEditor {
   }
 
   private openValueInspector(info?: SelectedCellInfo): void {
+    this.expandGridPaneIfCollapsed()
     this.valueInspector.open(info)
   }
 
   private closeValueInspector(): void {
+    this.valueInspectorWasVisibleBeforeCollapse = false
     this.valueInspector.close()
   }
 
   private toggleValueInspector(): void {
+    if (this.isGridPaneCollapsedInActiveMode()) {
+      this.expandGridPaneIfCollapsed()
+      this.valueInspector.open()
+      return
+    }
     this.valueInspector.toggle()
   }
 
@@ -11370,11 +12913,13 @@ export class DatanoaStudioEditor {
     if (driver === 'redis') return
     const seq = ++this.countRowsSeq
     const targetConnId = this.activeConnectionId
-    const tableRef = driver === 'mongodb' ? '' : this.formatQualifiedSqlTable(item, driver)
-    const sql =
-      driver === 'mongodb'
-        ? `db.getCollection(${JSON.stringify(item.name)}).countDocuments({});`
-        : `SELECT COUNT(*) AS row_count FROM ${tableRef};`
+    const normalizedSchema =
+      driver === 'sqlite' || driver === 'libsql' || driver === 'd1'
+        ? ''
+        : item.schema === 'main'
+          ? ''
+          : item.schema
+    const sql = buildDialectCountQuery(driver, normalizedSchema, item.name)
     this.updateStatus(t('studio.count.counting', { name: item.name }))
     try {
       const res = await this.requestPlugin<QueryResult>(
@@ -11388,14 +12933,21 @@ export class DatanoaStudioEditor {
       )
       if (seq !== this.countRowsSeq || this.activeConnectionId !== targetConnId) return
       const firstRow = res.rows?.[0]
-      let countVal: unknown = 0
+      let countVal: unknown
       if (Array.isArray(firstRow)) {
         countVal = firstRow[0]
       } else if (firstRow && typeof firstRow === 'object') {
         const vals = Object.values(firstRow)
         countVal = vals[0]
       }
-      const numStr = String(countVal ?? 0)
+      const numStr = String(countVal ?? '—')
+      const parsedCount = typeof countVal === 'number' || typeof countVal === 'bigint' ||
+        (typeof countVal === 'string' && /^\d+$/.test(countVal.trim()))
+        ? Number(countVal)
+        : NaN
+      if (Number.isSafeInteger(parsedCount) && parsedCount >= 0) {
+        this.recordObjectRowEstimate(targetConnId, item.name, item.schema, parsedCount)
+      }
       this.showQueryBanner(
         'success',
         t('studio.count.bannerResult', {
@@ -11510,8 +13062,17 @@ export class DatanoaStudioEditor {
         }
       }
     }
+    let pointerDownTarget: EventTarget | null = null
+    backdrop.addEventListener('pointerdown', (e) => {
+      pointerDownTarget = e.target
+    })
+    backdrop.addEventListener('mousedown', (e) => {
+      pointerDownTarget = e.target
+    })
     backdrop.addEventListener('click', (e) => {
-      if (e.target === backdrop && canClose()) {
+      const startedOnBackdrop = !pointerDownTarget || pointerDownTarget === backdrop
+      pointerDownTarget = null
+      if (e.target === backdrop && startedOnBackdrop && canClose()) {
         this.closeActiveModal()
       }
     })
@@ -11584,6 +13145,167 @@ export class DatanoaStudioEditor {
     return backdrop
   }
 
+  private pruneStaleConnectionCaches(liveConnIds: ReadonlySet<string>): boolean {
+    let pruned = false
+    const liveList = Array.from(liveConnIds)
+    const decodeConnPrefix = (key: string): string => {
+      const sepIdx = key.indexOf(':')
+      if (sepIdx < 0) return ''
+      try {
+        return decodeURIComponent(key.slice(0, sepIdx))
+      } catch {
+        return ''
+      }
+    }
+    const pruneRecord = (rec: Record<string, unknown> | undefined): void => {
+      if (!rec || typeof rec !== 'object') return
+      for (const cid of Object.keys(rec)) {
+        if (!liveConnIds.has(cid)) {
+          delete rec[cid]
+          pruned = true
+        }
+      }
+    }
+    pruneRecord(this.selectedSchemaByConn)
+    pruneRecord(this.selectedSchemaUpdatedAtByConn)
+    pruneRecord(this.availableSchemasByConn)
+    pruneRecord(this.defaultSchemaByConn)
+    if (this.schemaObjectsByConnSchema instanceof Map) {
+      for (const key of Array.from(this.schemaObjectsByConnSchema.keys())) {
+        const rawCid = decodeConnPrefix(key)
+        if (!rawCid || !liveConnIds.has(rawCid)) {
+          this.schemaObjectsByConnSchema.delete(key)
+          pruned = true
+        }
+      }
+    }
+    if (this.tableDetailsCache instanceof Map) {
+      for (const key of Array.from(this.tableDetailsCache.keys())) {
+        const normKey = normalizeStudioTableKey(key)
+        const matchesLive = liveList.some((cid) => studioTableKeyMatchesConnection(normKey, cid))
+        if (!matchesLive) {
+          this.tableDetailsCache.delete(key)
+          pruned = true
+        }
+      }
+    }
+    if (this.columnConfigByTable && typeof this.columnConfigByTable === 'object') {
+      for (const key of Object.keys(this.columnConfigByTable)) {
+        const normKey = normalizeStudioTableKey(key)
+        const matchesLive = liveList.some((cid) => studioTableKeyMatchesConnection(normKey, cid))
+        if (!matchesLive) {
+          delete this.columnConfigByTable[key]
+          pruned = true
+        }
+      }
+    }
+    if (this.pendingDocConnectionId && !liveConnIds.has(this.pendingDocConnectionId)) {
+      this.pendingDocConnectionId = null
+      this.pendingDocTable = null
+      this.pendingDocSchema = undefined
+      pruned = true
+    }
+    if (this.storedActiveConnectionId && !liveConnIds.has(this.storedActiveConnectionId)) {
+      this.storedActiveConnectionId = null
+      clearStoredActiveConnectionId()
+      pruned = true
+    }
+    if (this.activeConnectionId && !liveConnIds.has(this.activeConnectionId)) {
+      pruned = true
+    }
+    if (this.pendingBootDataCache && typeof this.pendingBootDataCache === 'object') {
+      const bootCache = this.pendingBootDataCache
+      if (bootCache.activeConnectionId && !liveConnIds.has(bootCache.activeConnectionId)) {
+        this.pendingBootDataCache = null
+        pruned = true
+      } else {
+        pruneRecord(bootCache.selectedSchemaByConn as Record<string, unknown> | undefined)
+        pruneRecord(bootCache.availableSchemasByConn as Record<string, unknown> | undefined)
+        pruneRecord(bootCache.defaultSchemaByConn as Record<string, unknown> | undefined)
+        if (bootCache.schemaObjectsByKey && typeof bootCache.schemaObjectsByKey === 'object') {
+          for (const key of Object.keys(bootCache.schemaObjectsByKey)) {
+            const rawCid = decodeConnPrefix(key)
+            if (!rawCid || !liveConnIds.has(rawCid)) {
+              delete bootCache.schemaObjectsByKey[key]
+              pruned = true
+            }
+          }
+        }
+      }
+    }
+    const localWarm = readLocalStudioWarmCache()
+    if (localWarm && typeof localWarm === 'object') {
+      const noActiveLiveWarm = liveConnIds.size === 0 || !localWarm.activeConnectionId
+      if (
+        (localWarm.activeConnectionId && !liveConnIds.has(localWarm.activeConnectionId)) ||
+        (Array.isArray(localWarm.connections) &&
+          localWarm.connections.some((c) => Boolean(c && c.id && !liveConnIds.has(c.id)))) ||
+        (noActiveLiveWarm &&
+          (Boolean(localWarm.activeTable) ||
+            Boolean(localWarm.activeReadOnlyObject) ||
+            Boolean(localWarm.activeObjectKind) ||
+            Boolean(localWarm.selectedSchema) ||
+            Boolean(localWarm.whereClause) ||
+            Boolean(localWarm.orderByClause) ||
+            (Array.isArray(localWarm.schemaObjects) && localWarm.schemaObjects.length > 0) ||
+            (Array.isArray(localWarm.availableSchemas) && localWarm.availableSchemas.length > 0) ||
+            (localWarm.schemaMap &&
+              typeof localWarm.schemaMap === 'object' &&
+              Object.keys(localWarm.schemaMap).length > 0)))
+      ) {
+        pruned = true
+      } else {
+        for (const rec of [
+          localWarm.selectedSchemaByConn,
+          localWarm.availableSchemasByConn,
+          localWarm.defaultSchemaByConn,
+        ]) {
+          if (rec && typeof rec === 'object' && Object.keys(rec).some((cid) => !liveConnIds.has(cid))) {
+            pruned = true
+            break
+          }
+        }
+        if (!pruned && localWarm.schemaObjectsByKey && typeof localWarm.schemaObjectsByKey === 'object') {
+          for (const key of Object.keys(localWarm.schemaObjectsByKey)) {
+            const rawCid = decodeConnPrefix(key)
+            if (!rawCid || !liveConnIds.has(rawCid)) {
+              pruned = true
+              break
+            }
+          }
+        }
+      }
+    }
+    const localView = typeof this.readLocalStudioViewState === 'function' ? this.readLocalStudioViewState() : null
+    if (localView && typeof localView === 'object') {
+      const noActiveLiveView = liveConnIds.size === 0 || !localView.activeConnectionId
+      if (
+        (localView.activeConnectionId && !liveConnIds.has(localView.activeConnectionId)) ||
+        (localView.selectedSchemaByConn &&
+          typeof localView.selectedSchemaByConn === 'object' &&
+          Object.keys(localView.selectedSchemaByConn).some((cid) => !liveConnIds.has(cid))) ||
+        (localView.selectedSchemaUpdatedAtByConn &&
+          typeof localView.selectedSchemaUpdatedAtByConn === 'object' &&
+          Object.keys(localView.selectedSchemaUpdatedAtByConn).some((cid) => !liveConnIds.has(cid))) ||
+        (localView.columnConfigByTable &&
+          typeof localView.columnConfigByTable === 'object' &&
+          Object.keys(localView.columnConfigByTable).some((key) => {
+            const normKey = normalizeStudioTableKey(key)
+            return !liveList.some((cid) => studioTableKeyMatchesConnection(normKey, cid))
+          })) ||
+        (noActiveLiveView &&
+          (Boolean(localView.activeTable) ||
+            Boolean(localView.activeSchema) ||
+            Boolean(localView.activeWhereClause) ||
+            Boolean(localView.activeOrderByClause) ||
+            Boolean(localView.clientFilter)))
+      ) {
+        pruned = true
+      }
+    }
+    return pruned
+  }
+
   private clearConnectionSchemaState(connId: string): void {
     delete this.selectedSchemaByConn[connId]
     delete this.selectedSchemaUpdatedAtByConn[connId]
@@ -11593,6 +13315,16 @@ export class DatanoaStudioEditor {
     for (const k of Array.from(this.schemaObjectsByConnSchema.keys())) {
       if (k.startsWith(prefix)) {
         this.schemaObjectsByConnSchema.delete(k)
+      }
+    }
+    for (const k of Array.from(this.tableDetailsCache.keys())) {
+      if (studioTableKeyMatchesConnection(normalizeStudioTableKey(k), connId)) {
+        this.tableDetailsCache.delete(k)
+      }
+    }
+    for (const k of Object.keys(this.columnConfigByTable)) {
+      if (studioTableKeyMatchesConnection(normalizeStudioTableKey(k), connId)) {
+        delete this.columnConfigByTable[k]
       }
     }
     if (this.pendingBootDataCache?.activeConnectionId === connId) {
@@ -11625,11 +13357,13 @@ export class DatanoaStudioEditor {
     editProfile?: ConnectionProfile,
     options?: { focusSection?: 'tls' | 'ai' }
   ): void {
+    if (this.isDestroyed) return
     openStudioConnectionModal(
       {
         isBackdropActive: (backdrop) =>
           backdrop !== null && this.activeModalBackdrop === backdrop,
-        mountModal: (modalEl, canClose) => this.mountStudioModal(modalEl, canClose),
+        mountModal: (modalEl, canClose, onDismiss) =>
+          this.mountStudioModal(modalEl, canClose, onDismiss),
         closeModal: () => this.closeActiveModal(),
         requestPlugin: <T = unknown>(
           method: string,
@@ -11639,13 +13373,27 @@ export class DatanoaStudioEditor {
         createElapsedTimer: (onTick) => this.createElapsedTimer(onTick),
         updateStatus: (stateText, metricsText) => this.updateStatus(stateText, metricsText),
         activateSavedConnection: (savedId) => this.activateSavedConnection(savedId),
+        onWorkspacePinned: (savedId, workspaceScope) => {
+          const scope = this.currentWorkspaceScope.trim()
+          const alias = this.currentWorkspaceScopeAlias.trim()
+          if (workspaceScope !== scope && workspaceScope !== alias) {
+            void this.requestPlugin('studio.open', {
+              connectionId: savedId,
+              workspaceId: workspaceScope,
+            }).catch(() => {})
+          }
+        },
         currentWorkspaceScope: this.currentWorkspaceScope,
         onConnectionDeleted: async (deletedId) => {
           this.hasUserInteraction = true
+          this.connections = this.connections.filter((c) => c.id !== deletedId)
           this.clearConnectionSchemaState(deletedId)
           if (this.storedActiveConnectionId === deletedId) this.storedActiveConnectionId = null
           if (this.pendingDocConnectionId === deletedId) this.pendingDocConnectionId = null
-          if (this.activeConnectionId === deletedId) this.handleConnectionChanged(null)
+          if (this.activeConnectionId === deletedId) {
+            this.handleConnectionChanged(null)
+          }
+          this.snapshotCoalescer.enqueue({ dataCache: null })
           this.saveStudioViewState(true)
           this.updateStatus(t('studio.conn.deleteSuccess'))
           await this.refreshConnections()
@@ -11657,8 +13405,25 @@ export class DatanoaStudioEditor {
   }
 
   private openCreateTableModal(): void {
+    const conn = this.getActiveConnection()
+    const caps = conn
+      ? getDriverCapabilities(conn.driver, { readOnly: Boolean(conn.readOnly) })
+      : null
+    if (!conn || !this.activeConnectionId) {
+      this.updateStatus(t('studio.tx.noActiveConnReason'))
+      return
+    }
+    if (!caps?.canCreateObject) {
+      this.updateStatus(
+        conn.readOnly
+          ? t('studio.cap.readOnlyConnection')
+          : t('studio.cap.createObjectUnsupported')
+      )
+      return
+    }
     openStudioCreateTableModal({
-      mountModal: (modalEl, canClose) => this.mountStudioModal(modalEl, canClose),
+      mountModal: (modalEl, canClose, onDismiss) =>
+        this.mountStudioModal(modalEl, canClose, onDismiss),
       closeModal: () => this.closeActiveModal(),
       activeConnection: this.getActiveConnection(),
       activeConnectionId: this.activeConnectionId,
@@ -11679,7 +13444,7 @@ export class DatanoaStudioEditor {
           t('studio.createTable.createdToast', { name: targetName }),
           currentSql
         )
-        await this.introspectSchema(connId, false)
+        await this.introspectSchema(connId, false, true)
       },
     })
   }
@@ -11720,6 +13485,14 @@ export class DatanoaStudioEditor {
     const connId = this.activeConnectionId
     if (!conn || !connId || conn.readOnly || conn.driver === 'redis') {
       this.updateStatus(t('studio.import.readOnlyOrRedis'))
+      return
+    }
+    const importCaps = getDriverCapabilities(conn.driver, {
+      readOnly: Boolean(conn.readOnly),
+      objectKind: targetItem?.kind || (this.isActiveObjectTable() ? 'table' : 'view'),
+    })
+    if (!importCaps.canImport) {
+      this.updateStatus(t('studio.cap.importUnsupported'))
       return
     }
 
@@ -11848,6 +13621,28 @@ export class DatanoaStudioEditor {
   }
 
   private openDangerTableModal(action: 'truncate' | 'drop', item: SchemaObject): void {
+    const conn = this.getActiveConnection()
+    const caps = conn
+      ? getDriverCapabilities(conn.driver, {
+          readOnly: Boolean(conn.readOnly),
+          objectKind: item.kind,
+        })
+      : null
+    if (!conn || !this.activeConnectionId) {
+      this.updateStatus(t('studio.tx.noActiveConnReason'))
+      return
+    }
+    const allowed = action === 'truncate' ? Boolean(caps?.canTruncate) : Boolean(caps?.canDrop)
+    if (!allowed) {
+      this.updateStatus(
+        conn.readOnly
+          ? t('studio.cap.readOnlyConnection')
+          : action === 'truncate'
+            ? t('studio.cap.truncateUnsupported')
+            : t('studio.cap.dropUnsupported')
+      )
+      return
+    }
     openStudioDangerTableModal(
       {
         mountModal: (modalEl, canClose) => this.mountStudioModal(modalEl, canClose),
@@ -11878,7 +13673,7 @@ export class DatanoaStudioEditor {
       this.lastErLoadedKey = ''
       this.erDiagramView?.clear()
             }
-            await this.introspectSchema(connId, false)
+            await this.introspectSchema(connId, false, true)
           } else if (this.isObjectActive(obj.name, obj.schema)) {
             await this.loadTableData(connId, obj.name, 1)
           }
@@ -11966,6 +13761,12 @@ export class DatanoaStudioEditor {
       openSavedQueriesModal: () => this.openSavedQueriesModal(),
       handleRefreshAction: () => this.handleRefreshAction(),
       openShortcutsModal: () => this.openShortcutsModal(),
+      openMcpSettingsModal: () => {
+        void this.openMcpSettingsModal()
+      },
+      openLogsModal: () => {
+        void this.openLogsModal()
+      },
       openFeedbackModal: (initialKind) => this.openFeedbackModal(initialKind),
       openLanguagePicker: () => this.openLanguagePicker(this.langBtn),
       onThemeToggled: (isLight) => {
@@ -11981,8 +13782,11 @@ export class DatanoaStudioEditor {
         }
       : undefined
     openStudioDriverManagerModal({
-      mountModal: (modalEl, canClose) =>
-        this.mountStudioModal(modalEl, canClose, returnIfAlive),
+      mountModal: (modalEl, canClose, onDismiss) =>
+        this.mountStudioModal(modalEl, canClose, () => {
+          onDismiss?.()
+          returnIfAlive?.()
+        }),
       closeModal: () => {
         this.closeActiveModal()
       },
@@ -11991,6 +13795,167 @@ export class DatanoaStudioEditor {
         payload?: Record<string, unknown>,
         options?: { timeoutMs?: number }
       ) => this.requestPlugin<T>(method, payload, options),
+    })
+  }
+
+  private applyMcpStatus(rawStatus: unknown): void {
+    const value = String(rawStatus || '').trim().toLowerCase()
+    const next: 'off' | 'listening' | 'error' =
+      value === 'listening' || value === 'running' || value === 'active'
+        ? 'listening'
+        : value === 'error' || value === 'failed'
+          ? 'error'
+          : 'off'
+    if (this.mcpBtn) {
+      this.mcpBtn.dataset.mcpStatus = next
+    }
+    if (this.mcpDotEl) {
+      this.mcpDotEl.classList.toggle('tone-ok', next === 'listening')
+      this.mcpDotEl.classList.toggle('tone-danger', next === 'error')
+      this.mcpDotEl.classList.toggle('tone-neutral', next === 'off')
+    }
+  }
+
+  private async hydrateMcpStatus(): Promise<void> {
+    if (this.isDestroyed || typeof window === 'undefined' || !window.orca?.plugin?.request) return
+    try {
+      const snap = await this.requestPlugin<McpSettingsSnapshot>('mcp.settings.get', {})
+      if (!this.isDestroyed && snap && typeof snap === 'object') {
+        this.applyMcpStatus(snap.status)
+      }
+    } catch {
+      // Non-blocking: ignore if worker not ready or mocked minimally
+    }
+  }
+
+  public async openMcpSettingsModal(): Promise<void> {
+    if (this.isDestroyed) return
+    await openSharedMcpSettingsModal({
+      rpc: (name, input, opts) => this.requestPlugin(name, input, opts),
+      copyText: (text) => copyTextFallback(text),
+      mountModal: (modalEl, canClose, onDismiss) =>
+        this.mountStudioModal(modalEl, canClose, onDismiss),
+      closeModal: () => this.closeActiveModal(),
+      onStatusUpdated: (snap) => {
+        if (!this.isDestroyed) {
+          this.applyMcpStatus(snap?.status)
+        }
+      },
+    })
+  }
+
+  private isMcpDocumentVisible(): boolean {
+    if (typeof document === 'undefined') return true
+    if (typeof document.visibilityState !== 'string') return true
+    return document.visibilityState === 'visible'
+  }
+
+  private async handleMcpApprovalRequested(ev: unknown): Promise<void> {
+    const id =
+      ev && typeof ev === 'object' && typeof (ev as { id?: unknown }).id === 'string'
+        ? ((ev as { id: string }).id).trim()
+        : ''
+    if (!id) return
+    if (this.isDestroyed || !this.isMcpDocumentVisible()) return
+    if (this.activeMcpApproval || this.claimingMcpApprovalId) return
+
+    this.claimingMcpApprovalId = id
+    this.inFlightMcpClaimIds.add(id)
+    try {
+      const claim = await this.requestPlugin<McpApprovalClaim | null>('mcp.approval.claim', { id })
+      const claimed = Boolean(claim && typeof claim === 'object' && claim.id === id)
+      const wasClaiming = this.claimingMcpApprovalId === id
+      if (wasClaiming) {
+        this.claimingMcpApprovalId = null
+      }
+      const wasClosed = this.closedMcpApprovalIds.delete(id)
+      if (!claimed || wasClosed || !claim) return
+      if (!wasClaiming || this.isDestroyed || !this.isMcpDocumentVisible()) {
+        void this.requestPlugin('mcp.approval.resolve', { id, approved: false }).catch(() => {})
+        return
+      }
+      const handle = openSharedMcpApprovalModal({
+        rpc: (name, input, opts) => this.requestPlugin(name, input, opts),
+        approval: claim,
+        mountModal: (modalEl, canClose, onDismiss) =>
+          this.mountStudioModal(modalEl, canClose, () => {
+            if (this.activeMcpApproval?.approvalId === id) {
+              this.activeMcpApproval = null
+            }
+            onDismiss?.()
+          }),
+        closeModal: () => this.closeActiveModal(),
+      })
+      if (handle) {
+        this.activeMcpApproval = handle
+      }
+    } catch {
+      if (this.claimingMcpApprovalId === id) {
+        this.claimingMcpApprovalId = null
+      }
+      this.closedMcpApprovalIds.delete(id)
+    } finally {
+      this.inFlightMcpClaimIds.delete(id)
+    }
+  }
+
+  private handleMcpApprovalClosed(ev: unknown): void {
+    const id =
+      ev && typeof ev === 'object' && typeof (ev as { id?: unknown }).id === 'string'
+        ? ((ev as { id: string }).id).trim()
+        : ''
+    if (!id) return
+    if (this.inFlightMcpClaimIds.has(id)) {
+      this.closedMcpApprovalIds.add(id)
+    }
+    if (this.claimingMcpApprovalId === id) {
+      this.claimingMcpApprovalId = null
+    }
+    if (this.activeMcpApproval && this.activeMcpApproval.approvalId === id) {
+      const active = this.activeMcpApproval
+      this.activeMcpApproval = null
+      active.close({ resolveDeny: false })
+    }
+  }
+
+  private async hydrateLogsBadge(): Promise<void> {
+    if (this.isDestroyed || typeof window === 'undefined' || !window.orca?.plugin?.request) return
+    try {
+      const snap = await this.requestPlugin<PluginLogsSnapshot>('logs.list', { limit: 1 })
+      if (!this.isDestroyed && snap && typeof snap === 'object') {
+        this.logsBadgeController?.onUpdated({
+          latestSeq: snap.latestSeq,
+          totalCount: snap.totalCount,
+          errorCount: snap.errorCount,
+          warnCount: snap.warnCount,
+        })
+      }
+    } catch {
+      // Ignore if worker not ready or mocked minimally
+    }
+  }
+
+  public async openLogsModal(): Promise<void> {
+    if (this.isDestroyed) return
+    this.logsBadgeController?.setOpen(true)
+    await openSharedPluginLogsModal({
+      rpc: (name, input, opts) => this.requestPlugin(name, input, opts),
+      onSubscribeUpdated: (handler) => {
+        this.logsUpdateListeners.add(handler)
+        return () => {
+          this.logsUpdateListeners.delete(handler)
+        }
+      },
+      onViewed: (summary) => {
+        this.logsBadgeController?.markViewed(summary)
+      },
+      copyText: (text) => copyTextFallback(text),
+      mountModal: (modalEl, canClose, onDismiss) =>
+        this.mountStudioModal(modalEl, canClose, () => {
+          this.logsBadgeController?.setOpen(false)
+          onDismiss?.()
+        }),
+      closeModal: () => this.closeActiveModal(),
     })
   }
 
@@ -12092,13 +14057,15 @@ export class DatanoaStudioEditor {
       }
       this.tableDetailsCache.clear()
       this.inFlightTableDetails.clear()
+      this.sidebarDetailsErrors.clear()
       this.lastInspectorLoadedKey = ''
       this.lastErLoadedKey = ''
       this.erDiagramView?.clear()
       this.showQueryBanner('success', t('studio.alter.updatedTitle'), sql)
       this.updateStatus(t('studio.alter.executedStatus', { sql }))
       this.saveStudioViewState(true)
-      await this.introspectSchema(targetConnId, true)
+      await this.introspectSchema(targetConnId, true, true)
+      await this.refreshExpandedSidebarDetails(targetConnId)
       if (this.activeConnectionId === targetConnId && this.activeViewMode === 'inspector') {
         await this.loadActiveTableSchema(true)
       }
@@ -12164,19 +14131,22 @@ export class DatanoaStudioEditor {
       }
       this.tableDetailsCache.clear()
       this.inFlightTableDetails.clear()
+      this.sidebarDetailsErrors.clear()
       this.lastInspectorLoadedKey = ''
       this.lastErLoadedKey = ''
       this.erDiagramView?.clear()
       this.showQueryBanner('success', t('studio.alter.migrationAppliedTitle'), sqlBatch)
       this.updateStatus(tp('studio.alter.appliedMigrations', statements.length))
       this.saveStudioViewState(true)
-      await this.introspectSchema(targetConnId, true)
+      await this.introspectSchema(targetConnId, true, true)
+      await this.refreshExpandedSidebarDetails(targetConnId)
       if (this.activeConnectionId === targetConnId && this.activeViewMode === 'inspector') {
         await this.loadActiveTableSchema(true)
       }
     } catch (err: unknown) {
       this.tableDetailsCache.clear()
       this.inFlightTableDetails.clear()
+      this.sidebarDetailsErrors.clear()
       this.lastInspectorLoadedKey = ''
       this.lastErLoadedKey = ''
       if (this.activeConnectionId !== targetConnId) {
@@ -12185,7 +14155,7 @@ export class DatanoaStudioEditor {
       const msg = err instanceof Error ? err.message : String(err)
       this.showQueryBanner('error', t('studio.alter.migrationFailedTitle'), msg)
       this.updateStatus(t('studio.alter.migrationErrorStatus', { message: msg }))
-      void this.introspectSchema(targetConnId, true)
+      void this.introspectSchema(targetConnId, true, true)
       if (
         this.activeTable &&
         typeof window !== 'undefined' &&
@@ -12303,12 +14273,19 @@ export class DatanoaStudioEditor {
     }
   }
 
+  private setStatusMetrics(metricsText: string): void {
+    if (!this.statusMetricsEl) return
+    this.statusMetricsEl.textContent = metricsText
+    this.statusMetricsEl.title = metricsText
+  }
+
   public updateStatus(stateText: string, metricsText?: string): void {
     if (this.statusStateEl) {
       this.statusStateEl.textContent = stateText
+      this.statusStateEl.title = stateText
     }
     if (metricsText && this.statusMetricsEl) {
-      this.statusMetricsEl.textContent = metricsText
+      this.setStatusMetrics(metricsText)
     }
   }
 
@@ -12325,8 +14302,14 @@ export class DatanoaStudioEditor {
   }
 
   public destroy(): void {
+    this.releaseActiveChunkTransfer()
+    if (!this.isDestroyed) {
+      this.snapshotCoalescer.enqueue({ dataCache: null })
+    }
     this.flushStudioViewState()
     this.isDestroyed = true
+    this.sidebarCountAbort?.abort()
+    this.sidebarCountLabels.clear()
     this.aiFixSeq += 1
     this.aiFixAbort?.abort()
     this.aiFixAbort = null
@@ -12389,7 +14372,21 @@ export class DatanoaStudioEditor {
     this.txToolbar.destroy()
     this.activeConnectionId = null
     this.cancelledQueryIds.clear()
+    this.logsUpdateListeners.clear()
+    this.claimingMcpApprovalId = null
+    this.inFlightMcpClaimIds.clear()
+    this.closedMcpApprovalIds.clear()
+    if (this.activeMcpApproval) {
+      const pendingApproval = this.activeMcpApproval
+      this.activeMcpApproval = null
+      pendingApproval.close({ resolveDeny: true })
+    }
     this.inFlightTableDetails.clear()
+    this.inFlightIntrospect.clear()
+    this.selfConnChangedDeadlines = []
+    this.selfConnMutationSuppressUntil = 0
+    this.expandedSidebarObjects.clear()
+    this.sidebarDetailsErrors.clear()
     this.tableDisplayPatchQueues.clear()
     this.tableDisplayRevisionByKey.clear()
     this.stopAllTimers()
@@ -12422,6 +14419,8 @@ export class DatanoaStudioEditor {
         // Ignore disposal errors
       }
     }
+    this.snapshotCoalescer.reset()
+    this.rpcScheduler.reset()
     this.disposables.length = 0
 
     this.sqlConsole?.destroy()

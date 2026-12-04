@@ -369,22 +369,6 @@ function scanTripleQuotedSegment(sql, start, quoteChar, allowBackslash) {
   return { end: len, closed: false }
 }
 
-function scanBracketIdent(sql, start) {
-  let i = start + 1
-  const len = sql.length
-  while (i < len) {
-    if (sql[i] === ']') {
-      if (i + 1 < len && sql[i + 1] === ']') {
-        i += 2
-        continue
-      }
-      return { end: i + 1, closed: true }
-    }
-    i++
-  }
-  return { end: len, closed: false }
-}
-
 function scanBlockComment(sql, start, allowNested) {
   let i = start + 2
   let depth = 1

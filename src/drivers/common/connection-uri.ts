@@ -116,7 +116,7 @@ const MYSQL_ONLY_CLOUD_SUFFIXES = [
 ] as const
 
 const D1_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/
-const D1_REST_API_PATH_RE = /^\/client\/v4\/accounts\/([^/]+)\/d1\/database\/([^/]+)(?:\/query)?\/?$/i
+const D1_REST_API_PATH_RE = /^\/client\/v4\/accounts\/([^/]+)\/d1\/database\/([^/]+)(?:\/(?:query|raw))?\/?$/i
 const BIGQUERY_REST_PATH_RE = /^\/bigquery\/v\d+\/projects\/([^/]+)(?:\/datasets\/([^/]+))?/i
 const LIBSQL_PIPELINE_PATH_RE = /\/v2\/pipeline\/?$/i
 
@@ -538,7 +538,12 @@ function recoverCommaSeedAuthorityUrl(rawUri: string): StandardUrlResult | null 
 
 function shouldAttemptAuthorityRecovery(direct: URL, rawUri: string): boolean {
   if (
-    (direct.protocol === 'mongodb:' || direct.protocol === 'mongodb+srv:') &&
+    (direct.protocol === 'mongodb:' ||
+      direct.protocol === 'mongodb+srv:' ||
+      direct.protocol === 'cassandra:' ||
+      direct.protocol === 'cassandras:' ||
+      direct.protocol === 'scylla:' ||
+      direct.protocol === 'cql:') &&
     direct.hostname.includes(',')
   ) {
     return true
@@ -546,16 +551,13 @@ function shouldAttemptAuthorityRecovery(direct: URL, rawUri: string): boolean {
   if (direct.hostname.startsWith('[')) {
     return false
   }
-  const hashLooksLikePasswordTail =
-    direct.hash.includes('@') && !/^#[^#@=]*=/.test(direct.hash)
+  const hasAtInSuffix = (direct.pathname + direct.search + direct.hash).includes('@')
+  if (!hasAtInSuffix) return false
   if (direct.password.length > 0) {
-    return hashLooksLikePasswordTail
-  }
-  if (direct.username.length > 0) {
-    return false
+    return true
   }
   const hasColonBeforeDelim = /^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^:/?#\s@[\]]*:/.test(rawUri)
-  return hasColonBeforeDelim && (direct.pathname + direct.search + direct.hash).includes('@')
+  return hasColonBeforeDelim
 }
 
 function parseStandardUrl(rawUri: string): StandardUrlResult | null {
@@ -581,6 +583,14 @@ function parseStandardUrl(rawUri: string): StandardUrlResult | null {
   // Recover URIs whose unencoded '/', '#' or '?' in password truncated the authority or confused new URL()
   const recovered = recoverAuthorityUrl(rawUri)
   if (recovered) {
+    if (
+      direct &&
+      direct.password.length > 0 &&
+      recovered.url.host === direct.host &&
+      recovered.url.pathname === direct.pathname
+    ) {
+      return { url: direct, placeholderPassword: false }
+    }
     return recovered
   }
 

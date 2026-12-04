@@ -3,6 +3,7 @@ import * as net from 'node:net'
 import * as tls from 'node:tls'
 import type { Pool, PoolConfig, PoolClient } from '../../../vendor/pg.js'
 import { parseExplainPlan } from '../../shared-explain-plan.js'
+import { hasPostgresControlChars, validateReadOnlyProfileOptions } from '../../shared-sql-safety.js'
 import {
   isCloudDatabaseHost,
   isSupabaseDirectHost,
@@ -40,7 +41,6 @@ import {
 import {
   PostgresCopyInStream,
   buildPostgresCopyFromStdinSql,
-  openPostgresCopyInStream,
   type PgCopyQueryableClient,
 } from './copy-in-stream'
 import {
@@ -534,6 +534,42 @@ export class PostgresSession implements IDatabaseSession {
     return prev.then(fn).finally(() => {
       if (release) release()
     })
+  }
+
+  async withMcpClient<T>(signal: AbortSignal, run: (client: PoolClient) => Promise<T>): Promise<T> {
+    signal.throwIfAborted()
+    const lease = await this.connectLease(this.pool)
+    const guard = attachClientErrorGuard(lease.client)
+    const abort = () => destroyPgClientStream(lease.client)
+    signal.addEventListener('abort', abort, { once: true })
+    try {
+      signal.throwIfAborted()
+      return await run(lease.client)
+    } finally {
+      signal.removeEventListener('abort', abort)
+      guard.cleanup()
+      // MCP's scoped client must not be reused after a potentially ambiguous transaction.
+      lease.release(true)
+    }
+  }
+
+  async executeMcpStatement(client: PoolClient, sql: string, maxRows?: number) {
+    if (maxRows === undefined) {
+      const query = { text: sql, rowMode: 'array', queryMode: 'extended' } as const
+      const result = await client.query<unknown[]>(query)
+      return { columns: result.fields.map((field) => field.name), rows: result.rows, affectedRows: result.rowCount ?? 0 }
+    }
+    const { Cursor } = await loadPgVendor()
+    const cursor = client.query(new Cursor<unknown[]>(sql, [], { rowMode: 'array' }))
+    const result = await new Promise<{ columns: string[]; rows: unknown[][] }>((resolve, reject) => {
+      cursor.read(maxRows, (error, rows, result) => {
+        if (error) reject(error)
+        else resolve({ columns: result?.fields?.map((field) => field.name) ?? [], rows: rows ?? [] })
+      })
+    })
+    // A failed cursor has already synchronized with the server or lost its socket.
+    await cursor.close().catch(() => {})
+    return result
   }
 
   private acquireLease(): Promise<PgLease> {
@@ -1727,8 +1763,9 @@ export class PostgresSession implements IDatabaseSession {
       values: [],
       queryMode: 'extended',
     }
-    const countRes = await this.withPoolFallback((pool) => pool.query(countQuery))
-    const dataRes = await this.withPoolFallback((pool) => pool.query(sql, queryParams))
+    const [countRes, dataRes] = await this.withPoolFallback((pool) =>
+      Promise.all([pool.query(countQuery), pool.query(sql, queryParams)])
+    )
 
     return assembleTableBrowseResult({
       tableDetails: details,
@@ -2739,22 +2776,29 @@ export class PostgresDriver implements IDatabaseDriver {
       sslConfig = useSsl ? buildDefaultTlsOptions(extraSecrets?.tlsServername) : undefined
     }
 
+    const roValidation = validateReadOnlyProfileOptions({ ...profile, driver: effectiveDriver })
+    if (!roValidation.ok) {
+      throw new DatabaseDriverError(roValidation.message, 'READ_ONLY_CONFLICT', effectiveDriver)
+    }
+
+    if (
+      hasPostgresControlChars(profile.options) ||
+      hasPostgresControlChars(profile.user) ||
+      hasPostgresControlChars(profile.database)
+    ) {
+      throw new DatabaseDriverError(
+        'PostgreSQL connection options, user, and database must not contain NUL or control characters.',
+        'INVALID_CONNECTION_PARAMS',
+        effectiveDriver
+      )
+    }
+
     const rawOptions =
       typeof profile.options === 'string' && profile.options.trim().length > 0
         ? profile.options.trim()
         : undefined
-    const strippedReadOnlyOptions =
-      profile.readOnly && rawOptions
-        ? rawOptions
-            .replace(
-              /(?:^|\s)(?:-c\s+|--?)?['"]?default_transaction_read_only\s*=\s*(?:[^\s'"]+|'[^']*'|"[^"]*")['"]?/gi,
-              ' '
-            )
-            .replace(/\s+/g, ' ')
-            .trim()
-        : rawOptions
     const effectiveOptions = profile.readOnly
-      ? `${strippedReadOnlyOptions ? `${strippedReadOnlyOptions} ` : ''}-c default_transaction_read_only=on`
+      ? `${rawOptions ? `${rawOptions} ` : ''}-c default_transaction_read_only=on`
       : rawOptions
 
     const baseConfig: PoolConfig = {

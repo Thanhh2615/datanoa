@@ -445,6 +445,86 @@ export class MssqlSession implements IDatabaseSession {
     })
   }
 
+  private mcpCatalogRequest: (() => MssqlRequestLike) | undefined
+
+  async withMcpTransaction<T>(
+    signal: AbortSignal,
+    assertCurrent: () => void,
+    run: (execute: (sql: string, parameters?: unknown[], onDispatch?: () => void) => Promise<import('../common/driver').McpDriverSqlResult>) => Promise<T>,
+    options: { readOnly: boolean; database?: string; maxRows?: number; catalog?: boolean; explain?: boolean; timeoutMs?: number }
+  ): Promise<T> {
+    if (!options.readOnly) this.assertWritable()
+    return this.runExclusiveTxOp(async () => {
+      signal.throwIfAborted()
+      assertCurrent()
+      if (this.isClosed || this.tx !== null) {
+        throw new DatabaseDriverError('SQL Server MCP requires a fresh session', 'INVALID_STATE', 'mssql')
+      }
+      const tx = this.pool.transaction()
+      const execute = async (sql: string, parameters?: unknown[], onDispatch?: () => void) => {
+        signal.throwIfAborted()
+        const req = tx.request()
+        req.arrayRowMode = true
+        await bindMssqlParams(req, parameters)
+        signal.throwIfAborted()
+        assertCurrent()
+        onDispatch?.()
+        const cancel = () => {
+          try { req.cancel() } catch { /* request may already have settled */ }
+        }
+        signal.addEventListener('abort', cancel, { once: true })
+        try {
+          const result = options.explain && req.batch ? await req.batch(sql) : await req.query(sql)
+          signal.throwIfAborted()
+          const recordset = result.recordset ?? []
+          const fields = 'columns' in recordset ? recordset.columns : undefined
+          const columns = Array.isArray(fields) ? fields.map(({ name }) => name) :
+            Object.keys(fields ?? {})
+          const rows = recordset.map((row: unknown) => {
+            if (Array.isArray(row)) return row
+            if (typeof row === 'object' && row !== null) return columns.map((name) => Reflect.get(row, name))
+            return [row]
+          })
+          return { columns, rows, affectedRows: (result.rowsAffected ?? []).reduce((sum, value) => sum + value, 0) }
+        } finally {
+          signal.removeEventListener('abort', cancel)
+        }
+      }
+      await tx.begin()
+      try {
+        const control = async (sql: string) => {
+          signal.throwIfAborted()
+          assertCurrent()
+          const req = tx.request()
+          if (!req.batch) throw new DatabaseDriverError('This operation requires SQL Server batch support', 'INVALID_STATE', 'mssql')
+          return req.batch(sql)
+        }
+        const boundedTimeoutMs =
+          typeof options.timeoutMs === 'number' && Number.isSafeInteger(options.timeoutMs) &&
+          options.timeoutMs >= 1 && options.timeoutMs <= 60_000 ? options.timeoutMs : 5000
+        await control(`SET LOCK_TIMEOUT ${boundedTimeoutMs}`)
+        if (options.database && options.database !== this.profile.database) {
+          await control('USE [' + options.database.replaceAll(']', ']]') + ']')
+        }
+        if (options.readOnly && options.maxRows !== undefined) await control('SET ROWCOUNT ' + options.maxRows)
+        if (options.explain) await control('SET SHOWPLAN_XML ON')
+        if (options.catalog) this.mcpCatalogRequest = () => tx.request()
+        const result = await run(execute).finally(async () => {
+          if (options.explain) await tx.request().batch?.('SET SHOWPLAN_XML OFF').catch(() => {})
+        })
+        if (!options.readOnly) {
+          signal.throwIfAborted()
+          assertCurrent()
+          await tx.commit()
+        }
+        return result
+      } finally {
+        this.mcpCatalogRequest = undefined
+        await tx.rollback().catch(() => {})
+      }
+    })
+  }
+
   private createRequest(pinnedTx?: MssqlTransactionLike | null): MssqlRequestLike {
     return pinnedTx ? pinnedTx.request() : this.pool.request()
   }
@@ -457,7 +537,7 @@ export class MssqlSession implements IDatabaseSession {
       if (this.isClosed) {
         throw new DatabaseDriverError('Session is closed', 'SESSION_CLOSED', 'mssql')
       }
-      const req = this.createRequest(this.tx)
+      const req = this.mcpCatalogRequest?.() ?? this.createRequest(this.tx)
       await bindMssqlParams(req, params)
       const res = await req.query(sql)
       return Array.isArray(res.recordset) ? (res.recordset as Record<string, unknown>[]) : []
@@ -1948,7 +2028,7 @@ export class MssqlSession implements IDatabaseSession {
   }
 }
 
-function parseMssqlUrlEncryptParam(rawVal: string | null): boolean | 'strict' | undefined {
+export function parseMssqlUrlEncryptParam(rawVal: string | null): boolean | 'strict' | undefined {
   if (rawVal === null) return undefined
   const lower = rawVal.trim().toLowerCase()
   if (lower === 'strict') return 'strict'
@@ -1957,7 +2037,7 @@ function parseMssqlUrlEncryptParam(rawVal: string | null): boolean | 'strict' | 
   return undefined
 }
 
-function parseMssqlUrlBoolParam(rawVal: string | null): boolean | undefined {
+export function parseMssqlUrlBoolParam(rawVal: string | null): boolean | undefined {
   if (rawVal === null) return undefined
   const lower = rawVal.trim().toLowerCase()
   if (lower === 'true' || lower === '1' || lower === 'yes') return true
@@ -2022,7 +2102,7 @@ export async function buildMssqlPoolConfig(
       } catch {
         // Fall back to ConnectionPool.parseConnectionString when URL is non-standard
       }
-    } else if (/Server\s*=|Data Source\s*=/i.test(rawUrl)) {
+    } else if (/(?:^|;)\s*(?:Server|Data Source|Addr|Address|Network Address)\s*=/i.test(rawUrl)) {
       const { ConnectionPool } = await loadMssqlVendor()
       const parsed = ConnectionPool.parseConnectionString(rawUrl)
       if (!host && parsed.server) host = parsed.server
@@ -2089,7 +2169,9 @@ export async function buildMssqlPoolConfig(
   } else {
     encrypt =
       profile.ssl !== undefined
-        ? Boolean(profile.ssl)
+        ? profile.ssl === true && urlEncrypt === 'strict'
+          ? 'strict'
+          : Boolean(profile.ssl)
         : urlEncrypt !== undefined
           ? urlEncrypt
           : isCloudDatabaseHost(serverHost)

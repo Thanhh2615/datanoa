@@ -347,7 +347,7 @@ export class RespSocketClient {
   private readonly pending: PendingReply[] = []
   private closed = false
 
-  private constructor(socket: net.Socket) {
+  private constructor(socket: net.Socket, private readonly maxResponseBytes = MAX_RESP_BUFFER_BYTES) {
     this.socket = socket
     socket.on('data', (chunk: Buffer) => this.handleData(chunk))
     socket.on('error', (err) => this.failAll(err))
@@ -363,6 +363,7 @@ export class RespSocketClient {
     ssl: boolean
     timeoutMs?: number
     tlsOptions?: tls.ConnectionOptions
+    maxResponseBytes?: number
   }): Promise<RespSocketClient> {
     const timeoutMs = options.timeoutMs ?? 10000
     let tcpSock: net.Socket
@@ -383,7 +384,7 @@ export class RespSocketClient {
 
     if (!options.ssl) {
       tcpSock.setNoDelay(true)
-      return new RespSocketClient(tcpSock)
+      return new RespSocketClient(tcpSock, options.maxResponseBytes)
     }
 
     const tlsSocket = await new Promise<net.Socket>((resolve, reject) => {
@@ -473,7 +474,7 @@ export class RespSocketClient {
       })
     })
 
-    return new RespSocketClient(tlsSocket)
+    return new RespSocketClient(tlsSocket, options.maxResponseBytes)
   }
 
   isAlive(): boolean {
@@ -498,7 +499,7 @@ export class RespSocketClient {
         this.rxReadOffset = 0
       } else {
         const nextCap = Math.min(
-          MAX_RESP_BUFFER_BYTES,
+          this.maxResponseBytes,
           Math.max(4096, this.rxBuf.length * 2, needed)
         )
         const nextBuf = Buffer.allocUnsafe(nextCap)
@@ -517,13 +518,13 @@ export class RespSocketClient {
   private handleData(chunk: Buffer): void {
     if (chunk.length === 0) return
     const unreadBefore = this.rxWriteOffset - this.rxReadOffset
-    if (unreadBefore + chunk.length > MAX_RESP_BUFFER_BYTES) {
+    if (unreadBefore + chunk.length > this.maxResponseBytes) {
       this.rxBuf = Buffer.alloc(0)
       this.rxReadOffset = 0
       this.rxWriteOffset = 0
       this.failAll(
         new DatabaseDriverError(
-          `Redis response exceeded maximum buffer limit (${MAX_RESP_BUFFER_BYTES} bytes)`,
+          `Redis response exceeded maximum buffer limit (${this.maxResponseBytes} bytes)`,
           'REDIS_RESPONSE_TOO_LARGE',
           'redis'
         )
@@ -1053,7 +1054,22 @@ export class RedisSession implements IDatabaseSession {
     return `db${this.resolveConnectionTarget().dbIndex}`
   }
 
-  private async openAuthenticatedClient(): Promise<RespSocketClient> {
+  async withMcpClient<T>(signal: AbortSignal, run: (client: RespSocketClient) => Promise<T>): Promise<T> {
+    signal.throwIfAborted()
+    if (this.isClosed) throw new DatabaseDriverError('MCP Redis session closed', 'SESSION_CLOSED', 'redis')
+    const client = await this.openAuthenticatedClient(signal)
+    const abort = () => client.destroy()
+    signal.addEventListener('abort', abort, { once: true })
+    try {
+      signal.throwIfAborted()
+      return await run(client)
+    } finally {
+      signal.removeEventListener('abort', abort)
+      client.destroy()
+    }
+  }
+
+  private async openAuthenticatedClient(mcpSignal?: AbortSignal): Promise<RespSocketClient> {
     const { host, port, ssl, dbIndex } = this.resolveConnectionTarget()
     if (!this.tlsOptionsPromise) {
       this.tlsOptionsPromise = resolveEffectiveTlsOptions(
@@ -1072,9 +1088,31 @@ export class RedisSession implements IDatabaseSession {
           : useTls
             ? buildDefaultTlsOptions(this.extraSecrets?.tlsServername)
             : undefined
-    const client = await RespSocketClient.connect({ host, port, ssl: useTls, tlsOptions })
+    const client = await RespSocketClient.connect({
+      host, port, ssl: useTls, tlsOptions,
+      ...(mcpSignal ? { timeoutMs: 5_000, maxResponseBytes: 192 * 1024 } : {}),
+    })
+    const abort = () => client.destroy()
+    mcpSignal?.addEventListener('abort', abort, { once: true })
+    if (mcpSignal) client.socket.setTimeout(5_000, abort)
     try {
-      if (this.secret && this.secret.length > 0) {
+      if (mcpSignal) {
+        mcpSignal.throwIfAborted()
+        const username = this.profile.user?.trim()
+        const loopback = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(host.toLowerCase())
+        if (this.secret) {
+          const secret = this.secret
+          try {
+            await client.sendCommand(username ? ['AUTH', username, secret] : ['AUTH', secret])
+          } catch (error) {
+            mcpSignal.throwIfAborted()
+            if (username !== 'default' || !(error instanceof Error) || !/wrong number of arguments/i.test(error.message)) throw error
+            await client.sendCommand(['AUTH', secret])
+          }
+        } else if (!loopback || (username && username !== 'default')) {
+          throw new DatabaseDriverError('Redis MCP requires credentials for this connection', 'INVALID_STATE', 'redis')
+        }
+      } else if (this.secret && this.secret.length > 0) {
         const username = this.profile.user?.trim()
         if (username && username.length > 0) {
           try {
@@ -1101,6 +1139,8 @@ export class RedisSession implements IDatabaseSession {
     } catch (err) {
       client.destroy()
       throw scrubRedisError(err)
+    } finally {
+      mcpSignal?.removeEventListener('abort', abort)
     }
   }
 

@@ -6,7 +6,6 @@ import {
 } from '../protocol'
 import {
   LatestWinsWriter,
-  belongsToConnectionKey,
   isPlainRecord,
   measureJsonBytes,
   readHostConfigBackup,
@@ -316,15 +315,47 @@ export class ErLayoutStateStore {
       if (this.isEvicted()) {
         return { ok: false, removedCount: 0 }
       }
+      const hasSchemaKey =
+        input !== null &&
+        input !== undefined &&
+        Object.prototype.hasOwnProperty.call(input, 'schemaKey') &&
+        input.schemaKey !== undefined
+      const hasConnId =
+        input !== null &&
+        input !== undefined &&
+        Object.prototype.hasOwnProperty.call(input, 'connectionId') &&
+        input.connectionId !== undefined
       const targetKey = typeof input?.schemaKey === 'string' ? input.schemaKey.trim() : ''
-      const targetConnId = typeof input?.connectionId === 'string' ? input.connectionId.trim() : ''
+      // Validate non-blank but match the id EXACTLY: trimming would let `' c1 '` delete `'c1'` layouts.
+      const rawConnId = typeof input?.connectionId === 'string' ? input.connectionId : ''
+      const targetConnId = rawConnId.trim().length > 0 ? rawConnId : ''
+      // Fail closed: any supplied selector that is null/non-string/blank must never fall through to wipe-all.
+      if ((hasSchemaKey && !targetKey) || (hasConnId && !targetConnId)) {
+        return { ok: false, removedCount: 0 }
+      }
       let removedCount = 0
 
       if (targetKey) {
         if (this.entries.delete(targetKey)) removedCount += 1
       } else if (targetConnId) {
+        const matchesErConnection = (schemaKey: string): boolean => {
+          if (schemaKey.startsWith('v2:')) {
+            const parts = schemaKey.slice(3).split(':')
+            if (parts.length === 2) {
+              try {
+                return decodeURIComponent(parts[0]) === targetConnId
+              } catch {
+                return false
+              }
+            }
+            return parts.length === 1 && targetConnId === 'v2'
+          }
+          if (schemaKey === targetConnId) return true
+          if (!schemaKey.startsWith(`${targetConnId}:`)) return false
+          return !schemaKey.slice(targetConnId.length + 1).includes(':')
+        }
         for (const k of Array.from(this.entries.keys())) {
-          if (belongsToConnectionKey(k, targetConnId)) {
+          if (matchesErConnection(k)) {
             this.entries.delete(k)
             removedCount += 1
           }

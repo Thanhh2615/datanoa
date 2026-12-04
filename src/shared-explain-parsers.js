@@ -51,16 +51,22 @@ function createIdFactory() {
   return () => `node_${++seq}`
 }
 
+const MAX_EXPLAIN_TREE_DEPTH = 128
+
 function countTreeNodes(root) {
   if (!root) return 0
   let count = 0
+  const visited = new WeakSet()
   const stack = [root]
   while (stack.length > 0) {
     const cur = stack.pop()
-    if (!cur) continue
+    if (!cur || visited.has(cur)) continue
+    visited.add(cur)
     count++
-    for (let i = cur.children.length - 1; i >= 0; i--) {
-      stack.push(cur.children[i])
+    if (Array.isArray(cur.children)) {
+      for (let i = cur.children.length - 1; i >= 0; i--) {
+        stack.push(cur.children[i])
+      }
     }
   }
   return count
@@ -272,6 +278,15 @@ function extractTextFromInput(input) {
   return null
 }
 
+function safeRawExplainText(input, parsed) {
+  if (typeof input === 'string') return input
+  try {
+    return JSON.stringify(parsed)
+  } catch {
+    return undefined
+  }
+}
+
 function tryParseJson(input) {
   if (typeof input === 'object' && input !== null && !extractTabularInput(input)) {
     return input
@@ -331,7 +346,7 @@ function collectPgDetails(rawPlan) {
   return details
 }
 
-function convertPgNode(rawPlan, parentId, nextId) {
+function convertPgNode(rawPlan, parentId, nextId, depth = 0) {
   const id = nextId()
   const parentRel = typeof rawPlan['Parent Relationship'] === 'string' ? rawPlan['Parent Relationship'] : ''
   const subplanName = typeof rawPlan['Subplan Name'] === 'string' ? rawPlan['Subplan Name'] : ''
@@ -360,9 +375,9 @@ function convertPgNode(rawPlan, parentId, nextId) {
     children: [],
   })
 
-  if (Array.isArray(rawPlan.Plans)) {
+  if (depth < MAX_EXPLAIN_TREE_DEPTH && Array.isArray(rawPlan.Plans)) {
     node.children = rawPlan.Plans.filter((c) => c && typeof c === 'object').map((c) =>
-      convertPgNode(c, id, nextId)
+      convertPgNode(c, id, nextId, depth + 1)
     )
   }
   return node
@@ -379,7 +394,7 @@ export function parsePostgresJsonExplain(input) {
   const root = convertPgNode(envelope.Plan, null, nextId)
   const planningTimeMs = toFiniteNumber(envelope['Planning Time'])
   const executionTimeMs = toFiniteNumber(envelope['Execution Time'] ?? envelope['Total Runtime'])
-  const rawText = typeof input === 'string' ? input : JSON.stringify(parsed)
+  const rawText = safeRawExplainText(input, parsed)
   return {
     format: 'postgres-json',
     dialect: 'postgres',
@@ -388,7 +403,7 @@ export function parsePostgresJsonExplain(input) {
     totalCost: root.totalCost ?? null,
     nodeCount: countTreeNodes(root),
     root,
-    rawText,
+    ...(rawText !== undefined ? { rawText } : {}),
   }
 }
 
@@ -409,14 +424,14 @@ function extractMysqlCost(obj) {
   return null
 }
 
-function buildMysqlJsonChildren(obj, parentId, nextId) {
+function buildMysqlJsonChildren(obj, parentId, nextId, depth = 0) {
   const children = []
-  if (!obj || typeof obj !== 'object') return children
+  if (!obj || typeof obj !== 'object' || depth >= MAX_EXPLAIN_TREE_DEPTH) return children
 
   const pushWrapped = (label, val, extraDetails) => {
     if (!val || typeof val !== 'object') return
     const id = nextId()
-    const subChildren = buildMysqlJsonChildren(val, id, nextId)
+    const subChildren = buildMysqlJsonChildren(val, id, nextId, depth + 1)
     const warnings = []
     if (/filesort/i.test(label)) warnings.push('Filesort')
     const node = makeBaseNode({
@@ -438,15 +453,15 @@ function buildMysqlJsonChildren(obj, parentId, nextId) {
     for (const item of obj.nested_loop) {
       if (item && typeof item === 'object') {
         if (item.table) {
-          children.push(convertMysqlTableNode(item.table, parentId, nextId))
+          children.push(convertMysqlTableNode(item.table, parentId, nextId, depth + 1))
         } else {
-          children.push(...buildMysqlJsonChildren(item, parentId, nextId))
+          children.push(...buildMysqlJsonChildren(item, parentId, nextId, depth + 1))
         }
       }
     }
   }
   if (obj.table && typeof obj.table === 'object') {
-    children.push(convertMysqlTableNode(obj.table, parentId, nextId))
+    children.push(convertMysqlTableNode(obj.table, parentId, nextId, depth + 1))
   }
   if (obj.filesort && typeof obj.filesort === 'object') {
     const details = obj.filesort.sort_key ? { 'Sort Key': String(obj.filesort.sort_key) } : undefined
@@ -496,7 +511,7 @@ function buildMysqlJsonChildren(obj, parentId, nextId) {
   return children
 }
 
-function convertMysqlTableNode(tbl, parentId, nextId) {
+function convertMysqlTableNode(tbl, parentId, nextId, depth = 0) {
   const id = nextId()
   const accessType = typeof tbl.access_type === 'string' ? tbl.access_type : ''
   const tableName = typeof tbl.table_name === 'string' ? tbl.table_name : undefined
@@ -534,7 +549,7 @@ function convertMysqlTableNode(tbl, parentId, nextId) {
     actualTotalTimeMs: toFiniteNumber(tbl.r_total_time_ms),
     warnings,
     details,
-    children: buildMysqlJsonChildren(tbl, id, nextId),
+    children: depth < MAX_EXPLAIN_TREE_DEPTH ? buildMysqlJsonChildren(tbl, id, nextId, depth + 1) : [],
   })
   return node
 }
@@ -735,7 +750,7 @@ export function parseMysqlCompositeExplain(input, dialect = 'mysql') {
       executionTimeMs: toFiniteNumber(qb.r_total_time_ms),
       nodeCount: countTreeNodes(root),
       root,
-      rawText: typeof input === 'string' ? input : JSON.stringify(parsed),
+      rawText: safeRawExplainText(input, parsed),
     }
   }
 
@@ -860,7 +875,7 @@ export function parseSqliteEqpExplain(input) {
   }
 
   const text = extractTextFromInput(input)
-  if (text && /(?:SCAN|SEARCH|USE TEMP B-TREE|QUERY PLAN)/i.test(text)) {
+  if (text && !/^\s*[\[{]/.test(text) && /(?:SCAN|SEARCH|USE TEMP B-TREE|QUERY PLAN)/i.test(text)) {
     const lines = text.split(/\r?\n/).filter((l) => l.trim() && !/^\s*QUERY PLAN\s*$/i.test(l))
     if (lines.length === 0) return null
     const nextId = createIdFactory()
@@ -1258,7 +1273,7 @@ function findRelOpScopedDescendants(relOpEl, tagName, out = []) {
   return out
 }
 
-function convertMssqlRelOp(relOpEl, parentId, nextId) {
+function convertMssqlRelOp(relOpEl, parentId, nextId, depth = 0) {
   const id = relOpEl.attrs.NodeId ? `ms_${relOpEl.attrs.NodeId}` : nextId()
   const physicalOp = relOpEl.attrs.PhysicalOp || 'RelOp'
   const logicalOp = relOpEl.attrs.LogicalOp || physicalOp
@@ -1342,7 +1357,10 @@ function convertMssqlRelOp(relOpEl, parentId, nextId) {
     actualLoops: actualExecSum,
     warnings,
     details,
-    children: childRelOps.map((ch) => convertMssqlRelOp(ch, id, nextId)),
+    children:
+      depth < MAX_EXPLAIN_TREE_DEPTH
+        ? childRelOps.map((ch) => convertMssqlRelOp(ch, id, nextId, depth + 1))
+        : [],
   })
 
   if (actualRowsSum !== null || maxElapsedMs !== null) {
@@ -1429,7 +1447,7 @@ export function parseMssqlShowplanAllExplain(input) {
 
     const node = makeBaseNode({
       id: `msall_${rawId}`,
-      parentId: rawParent > 0 ? `msall_${rawParent}` : null,
+      parentId: rawParent !== rawId && rawParent >= 0 ? `msall_${rawParent}` : null,
       nodeType,
       totalCost: idx.totalCost >= 0 ? toFiniteNumber(row[idx.totalCost]) : null,
       planRows: idx.estRows >= 0 ? toFiniteNumber(row[idx.estRows]) : null,
@@ -1444,8 +1462,10 @@ export function parseMssqlShowplanAllExplain(input) {
 
   let root = null
   for (const item of ordered) {
-    if (nodeMap.has(item.rawParent)) {
-      nodeMap.get(item.rawParent).children.push(item.node)
+    if (item.rawParent !== item.rawId && nodeMap.has(item.rawParent)) {
+      const parent = nodeMap.get(item.rawParent)
+      item.node.parentId = parent.id
+      parent.children.push(item.node)
     } else if (!root) {
       item.node.parentId = null
       root = item.node
@@ -1525,7 +1545,7 @@ export function parseIndentedTextExplain(input, dialect) {
   const lines = text.split(/\r?\n/)
   const nextId = createIdFactory()
   const stack = []
-  let root = null
+  const roots = []
   let planningTimeMs = null
   let executionTimeMs = null
 
@@ -1560,9 +1580,10 @@ export function parseIndentedTextExplain(input, dialect) {
       continue
     }
 
-    const leadMatch = /^(\s*(?:->\s*)?)/.exec(rawLine)
+    const leadMatch = TREE_CONNECTOR_PREFIX_RE.exec(rawLine)
     const indent = leadMatch ? leadMatch[1].length : 0
-    const body = rawLine.replace(/^\s*(?:->\s*)?/, '').trim()
+    const body = rawLine.slice(indent).trim()
+    if (!body) continue
 
     let startupCost = null
     let totalCost = null
@@ -1618,10 +1639,11 @@ export function parseIndentedTextExplain(input, dialect) {
       children: [],
     })
     if (parent) parent.children.push(node)
-    else if (!root) root = node
+    else roots.push(node)
     stack.push({ indent, node })
   }
 
+  const root = finalizeTreeRoots(roots, nextId)
   if (!root) return null
   return {
     format: 'indented-text',
@@ -1639,7 +1661,7 @@ export function parseIndentedTextExplain(input, dialect) {
 // 8. MongoDB Explain Parser
 // ---------------------------------------------------------------------------
 
-function convertMongoStage(stageObj, parentId, nextId) {
+function convertMongoStage(stageObj, parentId, nextId, depth = 0) {
   const id = nextId()
   const stageName = typeof stageObj.stage === 'string' ? stageObj.stage : 'STAGE'
   const ns = typeof stageObj.namespace === 'string' ? stageObj.namespace : undefined
@@ -1654,21 +1676,23 @@ function convertMongoStage(stageObj, parentId, nextId) {
   }
 
   const children = []
-  if (stageObj.inputStage && typeof stageObj.inputStage === 'object') {
-    children.push(convertMongoStage(stageObj.inputStage, id, nextId))
-  }
-  if (Array.isArray(stageObj.inputStages)) {
-    for (const child of stageObj.inputStages) {
-      if (child && typeof child === 'object') {
-        children.push(convertMongoStage(child, id, nextId))
+  if (depth < MAX_EXPLAIN_TREE_DEPTH) {
+    if (stageObj.inputStage && typeof stageObj.inputStage === 'object') {
+      children.push(convertMongoStage(stageObj.inputStage, id, nextId, depth + 1))
+    }
+    if (Array.isArray(stageObj.inputStages)) {
+      for (const child of stageObj.inputStages) {
+        if (child && typeof child === 'object') {
+          children.push(convertMongoStage(child, id, nextId, depth + 1))
+        }
       }
     }
-  }
-  if (Array.isArray(stageObj.shards)) {
-    for (const shard of stageObj.shards) {
-      const shardStage = shard?.executionStages ?? shard?.winningPlan
-      if (shardStage && typeof shardStage === 'object') {
-        children.push(convertMongoStage(shardStage, id, nextId))
+    if (Array.isArray(stageObj.shards)) {
+      for (const shard of stageObj.shards) {
+        const shardStage = shard?.executionStages ?? shard?.winningPlan
+        if (shardStage && typeof shardStage === 'object') {
+          children.push(convertMongoStage(shardStage, id, nextId, depth + 1))
+        }
       }
     }
   }
@@ -1708,7 +1732,575 @@ export function parseMongoExplain(input) {
     executionTimeMs,
     nodeCount: countTreeNodes(root),
     root,
-    rawText: typeof input === 'string' ? input : JSON.stringify(parsed),
+    rawText: safeRawExplainText(input, parsed),
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 9. Elasticsearch SQL Explain Parser
+// ---------------------------------------------------------------------------
+
+const TREE_CONNECTOR_PREFIX_RE = /^((?:\s|\|(?!-|_)|│(?!-|_))*(?:\\_|└─+|├─+|\+-+|\|-|\|_|`-+|->\s*)?)/
+const TREE_CONNECTOR_ONLY_RE = /(?:\\_|└─|├─|\+-|\|-|\|_|`-)/
+
+const ES_SQL_OPERATORS = new Set([
+  'Limit',
+  'Project',
+  'Filter',
+  'Order',
+  'TopN',
+  'Aggregate',
+  'HashAggregate',
+  'Eval',
+  'EsRelation',
+  'EsQueryExec',
+  'LocalRelation',
+  'SubqueryAlias',
+  'Union',
+  'Join',
+  'Exchange',
+  'Sort',
+  'Collect',
+  'Values',
+  'EmptyRelation',
+  'Expand',
+  'Window',
+  'Distinct',
+])
+
+function finalizeTreeRoots(roots, nextId) {
+  if (roots.length === 0) return null
+  if (roots.length === 1) return roots[0]
+  const wrapper = makeBaseNode({
+    id: nextId(),
+    parentId: null,
+    nodeType: 'Execution Plan',
+    children: roots,
+  })
+  for (const r of roots) r.parentId = wrapper.id
+  return wrapper
+}
+
+function extractEsBracketGroups(body) {
+  const firstBracket = body.indexOf('[')
+  if (firstBracket <= 0) return { opName: body.trim(), groups: [] }
+  const opName = body.slice(0, firstBracket).trim()
+  const groups = []
+  let i = firstBracket
+  while (i < body.length) {
+    if (body[i] !== '[') {
+      i++
+      continue
+    }
+    let depth = 0
+    let quote = ''
+    let closeIdx = -1
+    const start = i + 1
+    for (let j = i; j < body.length; j++) {
+      const ch = body[j]
+      if (quote) {
+        if (ch === '\\') {
+          j++
+          continue
+        }
+        if (ch === quote) quote = ''
+        continue
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch
+        continue
+      }
+      if (ch === '[') depth++
+      else if (ch === ']') {
+        depth--
+        if (depth === 0) {
+          closeIdx = j
+          break
+        }
+      }
+    }
+    if (closeIdx === -1) break
+    groups.push(body.slice(start, closeIdx))
+    i = closeIdx + 1
+  }
+  return { opName, groups }
+}
+
+function cleanEsFieldTokens(raw) {
+  let s = String(raw || '').trim()
+  if (s.startsWith('[') && s.endsWith(']')) {
+    let depth = 0
+    let balancedOuter = true
+    for (let i = 0; i < s.length; i++) {
+      if (s[i] === '[') depth++
+      else if (s[i] === ']') {
+        depth--
+        if (depth === 0 && i < s.length - 1) {
+          balancedOuter = false
+          break
+        }
+      }
+    }
+    if (balancedOuter && depth === 0) {
+      s = s.slice(1, -1).trim()
+    }
+  }
+  return s
+    .replace(/\{[a-zA-Z0-9_]+\}#\d+/g, '')
+    .replace(/#\d+(?=\b|[,\]}){\s]|$)/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function splitTopLevelCommaParts(text) {
+  const parts = []
+  let depth = 0
+  let quote = ''
+  let start = 0
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (quote) {
+      if (ch === '\\') {
+        i++
+        continue
+      }
+      if (ch === quote) quote = ''
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      continue
+    }
+    if (ch === '[' || ch === '(') depth++
+    else if (ch === ']' || ch === ')') depth = Math.max(0, depth - 1)
+    else if (ch === ',' && depth === 0) {
+      parts.push(text.slice(start, i).trim())
+      start = i + 1
+    }
+  }
+  const tail = text.slice(start).trim()
+  if (tail) parts.push(tail)
+  return parts
+}
+
+function buildEsSqlNodeFields(opName, groups) {
+  const details = {}
+  let relation
+  let alias
+  let joinType
+
+  if (opName === 'Limit') {
+    if (groups[0]) {
+      const lim = /^(\d+)\[[^\]]*\]$/.exec(groups[0].trim())
+      details['Limit'] = lim ? lim[1] : cleanEsFieldTokens(groups[0])
+    }
+  } else if (opName === 'TopN') {
+    if (groups[0]) {
+      const parts = splitTopLevelCommaParts(groups[0])
+      const lim = /^(\d+)\[[^\]]*\]$/.exec((parts[0] || '').trim())
+      if (lim) {
+        details['Limit'] = lim[1]
+        if (parts[1]) details['Sort'] = cleanEsFieldTokens(parts.slice(1).join(', '))
+      } else {
+        details['Expression'] = cleanEsFieldTokens(groups[0])
+      }
+    }
+  } else if (opName === 'Project') {
+    if (groups[0]) details['Columns'] = cleanEsFieldTokens(groups[0])
+  } else if (opName === 'Filter') {
+    if (groups[0]) details['Condition'] = cleanEsFieldTokens(groups[0])
+  } else if (opName === 'Order' || opName === 'Sort') {
+    if (groups[0]) details['Sort'] = cleanEsFieldTokens(groups[0])
+  } else if (opName === 'Aggregate' || opName === 'HashAggregate') {
+    if (groups.length >= 2) {
+      const grouping = cleanEsFieldTokens(groups[0])
+      const aggs = cleanEsFieldTokens(groups[1])
+      if (grouping) details['Grouping'] = grouping
+      if (aggs) details['Aggregations'] = aggs
+    } else if (groups[0]) {
+      const parts = splitTopLevelCommaParts(groups[0])
+      if (parts.length >= 2) {
+        const grouping = cleanEsFieldTokens(parts[0])
+        const aggs = cleanEsFieldTokens(parts.slice(1).join(', '))
+        if (grouping) details['Grouping'] = grouping
+        if (aggs) details['Aggregations'] = aggs
+      } else {
+        details['Expression'] = cleanEsFieldTokens(groups[0])
+      }
+    }
+  } else if (opName === 'Eval') {
+    if (groups[0]) details['Expression'] = cleanEsFieldTokens(groups[0])
+  } else if (opName === 'EsRelation' || opName === 'EsQueryExec') {
+    relation = groups[0] ? groups[0].trim() : undefined
+    if (relation) details['Index'] = relation
+    if (groups[1]) {
+      details[opName === 'EsRelation' ? 'Columns' : 'Query'] = cleanEsFieldTokens(groups[1])
+    }
+  } else if (opName === 'SubqueryAlias') {
+    if (groups[0]) {
+      alias = cleanEsFieldTokens(groups[0])
+      if (alias) details['Alias'] = alias
+    }
+  } else if (opName === 'Join') {
+    if (groups[0]) {
+      const cond = cleanEsFieldTokens(groups[0])
+      if (cond) details['Condition'] = cond
+      const jt = /^(INNER|LEFT|RIGHT|FULL|CROSS|SEMI|ANTI)\b/i.exec(cond)
+      if (jt) joinType = jt[1].toUpperCase()
+    }
+  } else if (groups.length > 0) {
+    const expr = groups.map(cleanEsFieldTokens).filter(Boolean).join(' | ')
+    if (expr) details['Expression'] = expr
+  }
+
+  return { relation, alias, joinType, details }
+}
+
+export function parseElasticsearchSqlExplain(input, dialect) {
+  const text = extractTextFromInput(input)
+  if (!text || !text.trim()) return null
+
+  const lines = text.split(/\r?\n/)
+  const parsedLines = []
+  let hasTreeConnector = false
+  let hasKnownEsOp = false
+  let hasRelationOrExec = false
+
+  for (const rawLine of lines) {
+    const leadMatch = TREE_CONNECTOR_PREFIX_RE.exec(rawLine)
+    const prefix = leadMatch ? leadMatch[1] : ''
+    const indent = prefix.length
+    const body = rawLine.slice(indent).trim()
+    if (!body) continue
+    if (TREE_CONNECTOR_ONLY_RE.test(prefix)) hasTreeConnector = true
+
+    const opMatch = /^([A-Za-z][A-Za-z0-9_]*)\s*\[/.exec(body)
+    if (!opMatch || !body.endsWith(']')) return null
+    const opName = opMatch[1]
+    if (ES_SQL_OPERATORS.has(opName)) hasKnownEsOp = true
+    if (opName === 'EsRelation' || opName === 'EsQueryExec' || opName === 'LocalRelation') {
+      hasRelationOrExec = true
+    }
+    parsedLines.push({ indent, body })
+  }
+
+  if (parsedLines.length === 0) return null
+  if (!hasRelationOrExec && !(hasKnownEsOp && (hasTreeConnector || dialect === 'elasticsearch'))) {
+    return null
+  }
+
+  const nextId = createIdFactory()
+  const stack = []
+  const roots = []
+  const allNodes = []
+  let hasFilterOrQueryPushdown = false
+
+  for (const item of parsedLines) {
+    const { opName, groups } = extractEsBracketGroups(item.body)
+    if (opName === 'Filter' || opName === 'EsQueryExec') {
+      hasFilterOrQueryPushdown = true
+    }
+    while (stack.length > 0 && stack[stack.length - 1].indent >= item.indent) {
+      stack.pop()
+    }
+    const parent = stack.length > 0 ? stack[stack.length - 1].node : null
+    const fields = buildEsSqlNodeFields(opName, groups)
+    const node = makeBaseNode({
+      id: nextId(),
+      parentId: parent ? parent.id : null,
+      nodeType: opName,
+      relation: fields.relation,
+      alias: fields.alias,
+      joinType: fields.joinType,
+      details: fields.details,
+      children: [],
+    })
+    if (parent) parent.children.push(node)
+    else roots.push(node)
+    allNodes.push(node)
+    stack.push({ indent: item.indent, node })
+  }
+
+  if (!hasFilterOrQueryPushdown) {
+    for (const n of allNodes) {
+      if (n.nodeType === 'EsRelation') {
+        n.warnings = ['Full Table Scan']
+      }
+    }
+  }
+
+  const root = finalizeTreeRoots(roots, nextId)
+  if (!root) return null
+
+  return {
+    format: 'elasticsearch-sql',
+    dialect: 'elasticsearch',
+    nodeCount: countTreeNodes(root),
+    root,
+    rawText: text,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 10. Elasticsearch Profile JSON Explain Parser
+// ---------------------------------------------------------------------------
+
+function formatEsProfileBreakdown(breakdown) {
+  if (!breakdown || typeof breakdown !== 'object') return ''
+  const entries = Object.entries(breakdown).filter(([, v]) => typeof v === 'number' && Number.isFinite(v))
+  if (entries.length === 0) return ''
+  const nonZero = entries.filter(([, v]) => v > 0)
+  const chosen = nonZero.length > 0 ? nonZero : entries
+  return chosen
+    .map(([k, v]) =>
+      k.endsWith('_count') ? `${k}=${v}` : `${k}=${Math.round((v / 1_000_000) * 1000) / 1000}ms`
+    )
+    .join(', ')
+}
+
+function convertEsProfileQueryNode(q, shardId, parentId, nextId, depth = 0) {
+  const id = nextId()
+  const nodeType = typeof q.type === 'string' && q.type.trim() ? q.type.trim() : 'Query'
+  const nanos = toFiniteNumber(q.time_in_nanos)
+  const actualTotalTimeMs = nanos !== null ? nanos / 1_000_000 : null
+  const details = {}
+  if (typeof q.description === 'string' && q.description.trim()) {
+    details['Description'] = q.description.trim()
+  }
+  if (shardId) details['Shard'] = shardId
+  const bd = formatEsProfileBreakdown(q.breakdown)
+  if (bd) details['Breakdown'] = bd
+
+  const warnings = []
+  if (nodeType === 'MatchAllDocsQuery') warnings.push('Full Table Scan')
+
+  const children =
+    depth < MAX_EXPLAIN_TREE_DEPTH && Array.isArray(q.children)
+      ? q.children
+          .filter((c) => c && typeof c === 'object')
+          .map((c) => convertEsProfileQueryNode(c, shardId, id, nextId, depth + 1))
+      : []
+
+  return makeBaseNode({
+    id,
+    parentId,
+    nodeType,
+    actualTotalTimeMs,
+    warnings,
+    details,
+    children,
+  })
+}
+
+function convertEsProfileCollectorNode(c, shardId, parentId, nextId, depth = 0) {
+  const id = nextId()
+  const name = typeof c.name === 'string' && c.name.trim() ? c.name.trim() : 'Collector'
+  const nanos = toFiniteNumber(c.time_in_nanos)
+  const actualTotalTimeMs = nanos !== null ? nanos / 1_000_000 : null
+  const details = {}
+  if (typeof c.reason === 'string' && c.reason.trim()) details['Reason'] = c.reason.trim()
+  if (shardId) details['Shard'] = shardId
+
+  const children =
+    depth < MAX_EXPLAIN_TREE_DEPTH && Array.isArray(c.children)
+      ? c.children
+          .filter((ch) => ch && typeof ch === 'object')
+          .map((ch) => convertEsProfileCollectorNode(ch, shardId, id, nextId, depth + 1))
+      : []
+
+  return makeBaseNode({
+    id,
+    parentId,
+    nodeType: `Collector: ${name}`,
+    actualTotalTimeMs,
+    details,
+    children,
+  })
+}
+
+export function parseElasticsearchProfileExplain(input) {
+  const parsed = tryParseJson(input)
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+
+  const profileObj =
+    parsed.profile && typeof parsed.profile === 'object' && Array.isArray(parsed.profile.shards)
+      ? parsed.profile
+      : Array.isArray(parsed.shards)
+        ? parsed
+        : null
+  if (!profileObj || profileObj.shards.length === 0) return null
+
+  const validShards = profileObj.shards.filter(
+    (s) => s && typeof s === 'object' && (Array.isArray(s.searches) || Array.isArray(s.aggregations))
+  )
+  if (validShards.length === 0) return null
+
+  const nextId = createIdFactory()
+  const shardRoots = []
+
+  for (const shard of validShards) {
+    const shardId = typeof shard.id === 'string' ? shard.id : ''
+    const idxMatch = /^\[[^\]]*\]\[([^\]]+)\]\[\d+\]$/.exec(shardId)
+    const shardRelation = idxMatch ? idxMatch[1] : undefined
+    const shardChildren = []
+    let rewriteTotalNanos = 0
+
+    if (Array.isArray(shard.searches)) {
+      for (const search of shard.searches) {
+        if (!search || typeof search !== 'object') continue
+        const rw = toFiniteNumber(search.rewrite_time)
+        if (rw !== null && rw > 0) rewriteTotalNanos += rw
+        if (Array.isArray(search.query)) {
+          for (const q of search.query) {
+            if (q && typeof q === 'object') {
+              shardChildren.push(convertEsProfileQueryNode(q, shardId, null, nextId))
+            }
+          }
+        }
+        if (Array.isArray(search.collector)) {
+          for (const col of search.collector) {
+            if (col && typeof col === 'object') {
+              shardChildren.push(convertEsProfileCollectorNode(col, shardId, null, nextId))
+            }
+          }
+        }
+      }
+    }
+
+    if (Array.isArray(shard.aggregations)) {
+      for (const agg of shard.aggregations) {
+        if (agg && typeof agg === 'object') {
+          shardChildren.push(convertEsProfileQueryNode(agg, shardId, null, nextId))
+        }
+      }
+    }
+
+    if (shardChildren.length === 0) continue
+
+    if (validShards.length === 1 && shardChildren.length === 1 && rewriteTotalNanos === 0) {
+      shardRoots.push(shardChildren[0])
+    } else {
+      const shardNodeId = nextId()
+      const shardDetails = {}
+      if (shardId) shardDetails['Shard'] = shardId
+      if (rewriteTotalNanos > 0) {
+        shardDetails['Rewrite Time'] = `${Math.round((rewriteTotalNanos / 1_000_000) * 1000) / 1000}ms`
+      }
+      for (const ch of shardChildren) ch.parentId = shardNodeId
+      shardRoots.push(
+        makeBaseNode({
+          id: shardNodeId,
+          parentId: null,
+          nodeType: 'Shard',
+          relation: shardRelation,
+          details: shardDetails,
+          children: shardChildren,
+        })
+      )
+    }
+  }
+
+  const root = finalizeTreeRoots(shardRoots, nextId)
+  if (!root) return null
+
+  return {
+    format: 'elasticsearch-profile',
+    dialect: 'elasticsearch',
+    executionTimeMs: toFiniteNumber(parsed.took),
+    nodeCount: countTreeNodes(root),
+    root,
+    rawText: safeRawExplainText(input, parsed),
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 11. Neo4j EXPLAIN / PROFILE Plan Parser
+// ---------------------------------------------------------------------------
+
+function convertNeo4jNode(raw, parentId, nextId, depth = 0) {
+  const id = nextId()
+  const rawOp = typeof raw.operatorType === 'string' ? raw.operatorType.trim() : 'Operation'
+  const atIdx = rawOp.indexOf('@')
+  const nodeType = (atIdx > 0 ? rawOp.slice(0, atIdx) : rawOp).trim() || 'Operation'
+  const args = raw.arguments && typeof raw.arguments === 'object' && !Array.isArray(raw.arguments)
+    ? raw.arguments
+    : {}
+
+  const planRows = toFiniteNumber(args.EstimatedRows)
+  const actualRows = toFiniteNumber(raw.rows ?? args.Rows)
+  const dbHits = toFiniteNumber(raw.dbHits ?? args.DbHits)
+  const relation = typeof args.LabelName === 'string' && args.LabelName.trim()
+    ? args.LabelName.trim()
+    : undefined
+  const indexName = typeof args.Index === 'string' && args.Index.trim()
+    ? args.Index.trim()
+    : undefined
+
+  const details = {}
+  if (Array.isArray(raw.identifiers) && raw.identifiers.length > 0) {
+    details['Identifiers'] = raw.identifiers.map((x) => String(x)).join(', ')
+  }
+  if (dbHits !== null) {
+    details['DB Hits'] = String(dbHits)
+  }
+  if (atIdx > 0) {
+    const dbPart = rawOp.slice(atIdx + 1).trim()
+    if (dbPart) details['Database'] = dbPart
+  }
+  for (const [k, v] of Object.entries(args)) {
+    if (k === 'EstimatedRows' || k === 'Rows' || k === 'DbHits') continue
+    if (v === undefined || v === null) continue
+    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+      details[k] = String(v)
+    }
+  }
+
+  const warnings = []
+  if (/AllNodesScan/i.test(nodeType)) warnings.push('Full Table Scan')
+
+  const children =
+    depth < MAX_EXPLAIN_TREE_DEPTH && Array.isArray(raw.children)
+      ? raw.children
+          .filter((c) => c && typeof c === 'object' && typeof c.operatorType === 'string')
+          .map((c) => convertNeo4jNode(c, id, nextId, depth + 1))
+      : []
+
+  return makeBaseNode({
+    id,
+    parentId,
+    nodeType,
+    relation,
+    indexName,
+    planRows,
+    actualRows,
+    warnings,
+    details,
+    children,
+  })
+}
+
+export function parseNeo4jExplain(input) {
+  const parsed = tryParseJson(input)
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+
+  const rootPlan =
+    typeof parsed.operatorType === 'string'
+      ? parsed
+      : parsed.profile && typeof parsed.profile === 'object' && typeof parsed.profile.operatorType === 'string'
+        ? parsed.profile
+        : parsed.plan && typeof parsed.plan === 'object' && typeof parsed.plan.operatorType === 'string'
+          ? parsed.plan
+          : null
+  if (!rootPlan) return null
+
+  const nextId = createIdFactory()
+  const root = convertNeo4jNode(rootPlan, null, nextId)
+  return {
+    format: 'neo4j-plan',
+    dialect: 'neo4j',
+    nodeCount: countTreeNodes(root),
+    root,
+    rawText: safeRawExplainText(input, parsed),
   }
 }
 
@@ -1726,6 +2318,9 @@ const PARSER_MAP = new Map([
   ['mssql-showplan-xml', (input) => parseMssqlShowplanXmlExplain(input)],
   ['mssql-showplan-all', (input) => parseMssqlShowplanAllExplain(input)],
   ['dameng-text', (input) => parseDamengTextExplain(input)],
+  ['elasticsearch-profile', (input) => parseElasticsearchProfileExplain(input)],
+  ['elasticsearch-sql', (input, opts) => parseElasticsearchSqlExplain(input, opts?.dialect)],
+  ['neo4j-plan', (input) => parseNeo4jExplain(input)],
   ['indented-text', (input, opts) => parseIndentedTextExplain(input, opts?.dialect)],
   ['mongodb-explain', (input) => parseMongoExplain(input)],
 ])
@@ -1760,6 +2355,8 @@ const DIALECT_ORDER = {
   mongodb: ['mongodb-explain'],
   clickhouse: ['indented-text'],
   redis: ['indented-text'],
+  elasticsearch: ['elasticsearch-profile', 'elasticsearch-sql', 'indented-text'],
+  neo4j: ['neo4j-plan', 'indented-text'],
 }
 
 export function parseRawExplainInput(input, options) {
@@ -1770,7 +2367,10 @@ export function parseRawExplainInput(input, options) {
     if (hit) return hit
   }
 
-  const preferred = opts.dialect && DIALECT_ORDER[opts.dialect] ? DIALECT_ORDER[opts.dialect] : []
+  const preferred =
+    typeof opts.dialect === 'string' && Object.hasOwn(DIALECT_ORDER, opts.dialect)
+      ? DIALECT_ORDER[opts.dialect]
+      : []
   const tried = new Set()
 
   for (const id of preferred) {

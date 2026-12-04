@@ -1,7 +1,12 @@
 // Per-hop SSH keyring secret management and full-chain prefix-closed SSRF guard (C2).
 
 import * as path from 'node:path'
-import type { ConnectionProfile, SshJumpHopSecret, SshJumpHostProfile } from '../../protocol'
+import type {
+  ConnectionProfile,
+  ConnectionProfileInput,
+  SshJumpHopSecret,
+  SshJumpHostProfile,
+} from '../../protocol'
 import { SUPPORTED_DRIVERS } from './connection-uri'
 import { getDefaultPortForDriver } from './engine-catalog'
 import { getByodDefaultPort, isByodDriverId } from '../driver-manager'
@@ -224,7 +229,7 @@ export async function copyHopSecrets(
   throwFirstRejected(writeResults)
 }
 
-function normalizeCanonicalHost(raw: unknown): string {
+export function normalizeCanonicalHost(raw: unknown): string {
   if (typeof raw !== 'string') return ''
   const trimmed = raw.trim().toLowerCase()
   return trimmed.startsWith('[') && trimmed.endsWith(']') ? trimmed.slice(1, -1) : trimmed
@@ -233,6 +238,757 @@ function normalizeCanonicalHost(raw: unknown): string {
 function normalizePathCompare(rawPath: string): string {
   const resolved = path.resolve(rawPath).replace(/[\\/]+$/, '')
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved || '/'
+}
+
+export interface CanonicalDbTarget {
+  driver: string
+  scheme: string
+  host: string
+  port: number
+  filePath: string
+  d1AccountId: string
+  rawFallback: string
+}
+
+export const HOST_PORT_ONLY_DRIVERS: ReadonlySet<string> = new Set([
+  'postgres',
+  'cockroachdb',
+  'mysql',
+  'mariadb',
+  'cassandra',
+])
+
+function parseSnowflakeAccountOption(
+  rawOptions: unknown
+): { ok: true; account: string } | { ok: false } {
+  if (rawOptions === undefined || rawOptions === null) {
+    return { ok: true, account: '' }
+  }
+  if (typeof rawOptions !== 'string') {
+    return { ok: false }
+  }
+  const trimmed = rawOptions.trim()
+  if (!trimmed) {
+    return { ok: true, account: '' }
+  }
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { ok: false }
+      }
+      const matches: Array<[string, unknown]> = []
+      for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+        if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue
+        if (k.trim().toLowerCase() === 'account') {
+          matches.push([k, v])
+        }
+      }
+      if (matches.length === 0) return { ok: true, account: '' }
+      if (matches.length > 1) return { ok: false }
+      const [key, val] = matches[0]
+      if (key !== 'account' || typeof val !== 'string') return { ok: false }
+      const normalized = normalizeCanonicalHost(val)
+      return normalized ? { ok: true, account: normalized } : { ok: false }
+    } catch {
+      return { ok: false }
+    }
+  }
+
+  // Exact quote-aware `,`/`;`/`\n`/`\r` tokenizer matching BYOD `parseKeyValueOrJsonOptions`
+  const pairs: string[] = []
+  let cur = ''
+  let quote = ''
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i]
+    if (quote) {
+      cur += ch
+      if (ch === quote && trimmed[i - 1] !== '\\') quote = ''
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      cur += ch
+      continue
+    }
+    if (ch === ',' || ch === ';' || ch === '\n' || ch === '\r') {
+      if (cur.trim()) pairs.push(cur.trim())
+      cur = ''
+      continue
+    }
+    cur += ch
+  }
+  if (quote) return { ok: false }
+  if (cur.trim()) pairs.push(cur.trim())
+
+  const accountMatches: Array<{ key: string; val: string }> = []
+  for (const part of pairs) {
+    const eqIdx = part.indexOf('=')
+    if (eqIdx <= 0) continue
+    const key = part.slice(0, eqIdx).trim()
+    let val = part.slice(eqIdx + 1).trim()
+    if (!key || key === '__proto__' || key === 'constructor' || key === 'prototype') continue
+    if (
+      (val.startsWith('"') && val.endsWith('"')) ||
+      (val.startsWith("'") && val.endsWith("'"))
+    ) {
+      if (val.length >= 2) val = val.slice(1, -1)
+    } else if (/(?:^|&)account\s*=/i.test(val)) {
+      // Fail closed on `&account=` query-style ambiguity
+      return { ok: false }
+    }
+    if (key.toLowerCase() === 'account') {
+      accountMatches.push({ key, val })
+    }
+  }
+  if (accountMatches.length === 0) return { ok: true, account: '' }
+  if (accountMatches.length > 1) return { ok: false }
+  if (accountMatches[0].key !== 'account') return { ok: false }
+  const normalized = normalizeCanonicalHost(accountMatches[0].val)
+  return normalized ? { ok: true, account: normalized } : { ok: false }
+}
+
+function normalizeCanonicalScheme(rawScheme: string, driver: string): string {
+  const s = rawScheme.trim().toLowerCase()
+  if (s === 'clickhouses:') return 'https:'
+  if (s === 'clickhouse:') return 'http:'
+  if (s === 'postgresql:' || s === 'postgres:') return 'postgres'
+  if (s === 'cockroach:' || s === 'cockroachdb:') return 'cockroachdb'
+  if (s === 'sqlserver:' || s === 'mssql:') return 'mssql'
+  if (s === 'oracledb:' || s === 'oracle:') return 'oracle'
+  if (s === 'mysql:') return 'mysql'
+  if (s === 'mariadb:') return 'mariadb'
+  if (s === 'mongodb:') return 'mongodb'
+  if (s === 'redis:') return 'redis'
+  return s || driver
+}
+
+function parsePositivePort(raw: unknown): number {
+  if (typeof raw === 'number' && Number.isInteger(raw) && raw >= 1 && raw <= 65535) {
+    return raw
+  }
+  if (typeof raw === 'string' && /^\d+$/.test(raw.trim())) {
+    const num = Number(raw.trim())
+    if (Number.isInteger(num) && num >= 1 && num <= 65535) return num
+  }
+  return 0
+}
+
+const ADO_NET_VALUE_CLOSERS: Readonly<Record<string, string>> = { '{': '}', '"': '"', "'": "'" }
+
+export interface AdoNetParseDiagnostics {
+  unterminated: boolean
+  malformed?: boolean
+}
+
+/**
+ * Parses an ADO.NET connection string into lower-cased `[key, value]` pairs using the exact state
+ * machine of `@tediousjs/connection-string` (shipped in `vendor/mssql.js`):
+ * - Skips ALL Unicode whitespace (`!ch.trim()`) before keys and values (and empty `;` between keys).
+ * - Honors `==` escaped `=` inside keys (e.g. `Database==="..."` -> key `database=`).
+ * - Honors `{...}` (`}}` -> `}`), `"..."` (`""` -> `"`), `'...'` (`''` -> `'`) value quoting,
+ *   preserving inner whitespace on quoted values while trimming unquoted values.
+ * - Flags `diagnostics.unterminated` / `diagnostics.malformed` on unclosed quotes, trailing non-ws
+ *   garbage after a closing quote, or empty keys (`=val`) so security callers fail closed.
+ */
+export function parseMssqlAdoNetKeyValues(
+  rawUrl: string,
+  diagnostics?: AdoNetParseDiagnostics
+): Array<[string, string]> {
+  const pairs: Array<[string, string]> = []
+  const st: {
+    mode: 'key' | 'value'
+    started: boolean
+    quoteClosed: boolean
+    quoted: boolean
+    closer: string
+    buf: string
+    currentKey: string
+  } = {
+    mode: 'key',
+    started: false,
+    quoteClosed: false,
+    quoted: false,
+    closer: '',
+    buf: '',
+    currentKey: '',
+  }
+
+  const flush = (): void => {
+    const token = st.quoted ? st.buf : st.buf.trim()
+    if (st.mode === 'key') {
+      st.currentKey = token.toLowerCase()
+      st.mode = 'value'
+    } else {
+      pairs.push([st.currentKey, token])
+      st.currentKey = ''
+      st.mode = 'key'
+    }
+    st.started = false
+    st.quoteClosed = false
+    st.quoted = false
+    st.closer = ''
+    st.buf = ''
+  }
+
+  for (let p = 0; p < rawUrl.length; p++) {
+    const ch = rawUrl.charAt(p)
+    const term = st.mode === 'key' ? '=' : ';'
+    if (st.quoteClosed) {
+      if (ch === term) {
+        flush()
+      } else if (ch.trim()) {
+        if (diagnostics) diagnostics.malformed = true
+        return pairs
+      }
+      continue
+    }
+    if (!st.started && (!ch.trim() || (st.mode === 'key' && ch === ';'))) {
+      continue
+    }
+    if (!st.started && st.mode === 'value' && Object.prototype.hasOwnProperty.call(ADO_NET_VALUE_CLOSERS, ch)) {
+      st.started = true
+      st.quoted = true
+      st.closer = ADO_NET_VALUE_CLOSERS[ch]
+      continue
+    }
+    st.started = true
+    if (st.quoted && ch === st.closer) {
+      if (rawUrl.charAt(p + 1) === ch) {
+        st.buf += ch
+        p++
+      } else {
+        st.quoteClosed = true
+      }
+      continue
+    }
+    if (!st.quoted && ch === term) {
+      if (st.mode === 'key' && rawUrl.charAt(p + 1) === ch) {
+        st.buf += ch
+        p++
+      } else {
+        if (st.mode === 'key' && st.buf === '') {
+          if (diagnostics) diagnostics.malformed = true
+          return pairs
+        }
+        flush()
+      }
+      continue
+    }
+    st.buf += ch
+  }
+
+  if (st.quoted && !st.quoteClosed) {
+    if (diagnostics) {
+      diagnostics.unterminated = true
+      diagnostics.malformed = true
+    }
+    return pairs
+  }
+  if (st.mode === 'value') {
+    flush()
+  }
+  return pairs
+}
+
+export function parseAdoNetServerEndpoint(rawServer: string): {
+  host: string
+  port: number
+  instanceName: string
+} {
+  let s = rawServer.trim().replace(/^(?:tcp|np|lpc):/i, '').trim()
+  if (!s) return { host: '', port: 0, instanceName: '' }
+  let port = 0
+  const commaIdx = s.lastIndexOf(',')
+  if (commaIdx > 0) {
+    const maybePort = parsePositivePort(s.slice(commaIdx + 1))
+    if (maybePort > 0) {
+      port = maybePort
+      s = s.slice(0, commaIdx).trim()
+    }
+  }
+  let instanceName = ''
+  const slashIdx = s.indexOf('\\')
+  if (slashIdx > 0) {
+    instanceName = s.slice(slashIdx + 1).trim().toLowerCase()
+    s = s.slice(0, slashIdx).trim()
+  }
+  const host = normalizeCanonicalHost(s)
+  return { host, port, instanceName }
+}
+
+function extractOracleRawConnectHosts(rawConnect: string): string[] {
+  const hosts: string[] = []
+  const tnsHostRe = /\(\s*HOST\s*=\s*([^)\s]+)\s*\)/gi
+  let m: RegExpExecArray | null
+  while ((m = tnsHostRe.exec(rawConnect)) !== null) {
+    const h = normalizeCanonicalHost(m[1])
+    if (h) hosts.push(h)
+  }
+  if (hosts.length > 0) return hosts
+  const stripped = rawConnect.trim().replace(/^\/\//, '')
+  const slashIdx = stripped.indexOf('/')
+  const authority = slashIdx >= 0 ? stripped.slice(0, slashIdx) : stripped
+  const bracketMatch = /^\[([^\]]+)\](?::(\d+))?$/.exec(authority)
+  if (bracketMatch) {
+    const h = normalizeCanonicalHost(bracketMatch[1])
+    if (h) hosts.push(h)
+    return hosts
+  }
+  const colonIdx = authority.lastIndexOf(':')
+  const hostPart = colonIdx >= 0 ? authority.slice(0, colonIdx) : authority
+  const h = normalizeCanonicalHost(hostPart)
+  if (h) hosts.push(h)
+  return hosts
+}
+
+export function resolveLibsqlEndpointCandidate(profile: ConnectionProfileInput): string {
+  let raw = typeof profile.url === 'string' ? profile.url.trim() : ''
+  const wantsPlaintext = profile.ssl === false || profile.sslMode === 'disable'
+  const preferredProto = wantsPlaintext ? 'http' : 'https'
+  if (!raw && typeof profile.host === 'string' && profile.host.trim().length > 0) {
+    const host = profile.host.trim()
+    const isDefaultPort =
+      !profile.port ||
+      (preferredProto === 'https' && profile.port === 443) ||
+      (preferredProto === 'http' && profile.port === 80)
+    raw = isDefaultPort
+      ? `${preferredProto}://${host}`
+      : `${preferredProto}://${host}:${profile.port}`
+  }
+  if (!raw) return ''
+  if (/^libsql:\/\//i.test(raw) && wantsPlaintext) {
+    return raw.replace(/^libsql:\/\//i, 'http://')
+  }
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw)) {
+    return `${preferredProto}://${raw}`
+  }
+  return raw
+}
+
+/**
+ * Single source of truth for canonical DB target resolution across `canReuseStoredSecretForTarget`
+ * and `canReuseStoredChainSecret`, matching every driver's real `url` vs `host`/`port` precedence
+ * and failing closed (`null`) whenever both are populated with conflicting targets.
+ */
+export function resolveCanonicalDbTarget(profile: ConnectionProfileInput): CanonicalDbTarget | null {
+  const driver = typeof profile.driver === 'string' ? profile.driver.trim().toLowerCase() : ''
+  if (!driver) return null
+
+  const defaultPort = isByodDriverId(driver)
+    ? getByodDefaultPort(driver)
+    : (SUPPORTED_DRIVERS as readonly string[]).includes(driver)
+      ? getDefaultPortForDriver(driver as ConnectionProfile['driver'])
+      : 0
+
+  if (driver === 'sqlite' || driver === 'duckdb') {
+    const rawFile = (profile.filePath || profile.database || '').trim()
+    const filePath =
+      rawFile.length === 0
+        ? ''
+        : rawFile === ':memory:'
+          ? ':memory:'
+          : normalizePathCompare(rawFile)
+    return {
+      driver,
+      scheme: 'file',
+      host: '',
+      port: 0,
+      filePath,
+      d1AccountId: '',
+      rawFallback: '',
+    }
+  }
+
+  if (driver === 'd1') {
+    const rawUrl = typeof profile.url === 'string' ? profile.url.trim() : ''
+    const d1AccountId = (profile.d1AccountId || '').trim()
+    if (rawUrl) {
+      try {
+        const u = new URL(rawUrl)
+        const port = u.port ? Number(u.port) : u.protocol === 'https:' ? 443 : 80
+        return {
+          driver,
+          scheme: u.protocol.toLowerCase(),
+          host: normalizeCanonicalHost(u.hostname),
+          port: Number.isInteger(port) && port > 0 ? port : 443,
+          filePath: '',
+          d1AccountId,
+          rawFallback: u.pathname.replace(/\/+$/, ''),
+        }
+      } catch {
+        return null
+      }
+    }
+    return {
+      driver,
+      scheme: 'https:',
+      host: 'api.cloudflare.com',
+      port: 443,
+      filePath: '',
+      d1AccountId,
+      rawFallback: '',
+    }
+  }
+
+  if (driver === 'libsql') {
+    const wantsPlaintext = profile.ssl === false || profile.sslMode === 'disable'
+    const candidateUrl = resolveLibsqlEndpointCandidate(profile)
+    if (!candidateUrl) {
+      return {
+        driver,
+        scheme: wantsPlaintext ? 'http:' : 'https:',
+        host: normalizeCanonicalHost(profile.host),
+        port:
+          typeof profile.port === 'number' && Number.isInteger(profile.port) && profile.port > 0
+            ? profile.port
+            : wantsPlaintext
+              ? 80
+              : 443,
+        filePath: '',
+        d1AccountId: '',
+        rawFallback: '',
+      }
+    }
+    try {
+      const u = new URL(candidateUrl)
+      const proto = u.protocol.toLowerCase()
+      const port = u.port
+        ? Number(u.port)
+        : proto === 'http:' || proto === 'ws:'
+          ? 80
+          : 443
+      return {
+        driver,
+        scheme: proto,
+        host: normalizeCanonicalHost(u.hostname),
+        port: Number.isInteger(port) && port > 0 ? port : 443,
+        filePath: '',
+        d1AccountId: '',
+        rawFallback: u.pathname.replace(/\/+$/, ''),
+      }
+    } catch {
+      return null
+    }
+  }
+
+  const rawUrl = typeof profile.url === 'string' ? profile.url.trim() : ''
+  const rawHost = typeof profile.host === 'string' ? profile.host.trim() : ''
+  const explicitHost = normalizeCanonicalHost(rawHost)
+  const explicitPort = parsePositivePort(profile.port)
+  const hasUriScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(rawUrl)
+
+  if (driver === 'snowflake') {
+    const optAccountRes = parseSnowflakeAccountOption(profile.options)
+    if (!optAccountRes.ok) return null
+    const effectiveAccount = optAccountRes.account || explicitHost
+    if (!effectiveAccount) return null
+    return {
+      driver,
+      scheme: 'snowflake',
+      host: effectiveAccount,
+      port: explicitPort || defaultPort || 443,
+      filePath: '',
+      d1AccountId: '',
+      rawFallback: '',
+    }
+  }
+
+  if (HOST_PORT_ONLY_DRIVERS.has(driver)) {
+    const effectiveHost = explicitHost || 'localhost'
+    const effectivePort = explicitPort || defaultPort
+    if (rawUrl) {
+      if (!hasUriScheme) return null
+      try {
+        const u = new URL(rawUrl)
+        const urlHost = normalizeCanonicalHost(u.hostname)
+        const urlPort = u.port ? parsePositivePort(u.port) : defaultPort
+        if (!urlHost || urlPort <= 0) return null
+        if (urlHost !== effectiveHost || urlPort !== effectivePort) return null
+      } catch {
+        return null
+      }
+    }
+    return {
+      driver,
+      scheme: driver,
+      host: effectiveHost,
+      port: effectivePort,
+      filePath: '',
+      d1AccountId: '',
+      rawFallback: '',
+    }
+  }
+
+  if (driver === 'mssql') {
+    if (!rawUrl) {
+      return {
+        driver,
+        scheme: 'mssql',
+        host: explicitHost || 'localhost',
+        port: explicitPort || defaultPort,
+        filePath: '',
+        d1AccountId: '',
+        rawFallback: '',
+      }
+    }
+    if (hasUriScheme) {
+      try {
+        const u = new URL(rawUrl)
+        const urlHost = normalizeCanonicalHost(u.hostname)
+        const urlPort = u.port ? parsePositivePort(u.port) : defaultPort
+        if (u.port && urlPort <= 0) return null
+        if (explicitHost && urlHost && explicitHost !== urlHost) return null
+        if (explicitPort && urlPort > 0 && explicitPort !== urlPort) return null
+        return {
+          driver,
+          scheme: normalizeCanonicalScheme(u.protocol.toLowerCase(), driver),
+          host: explicitHost || urlHost || 'localhost',
+          port: explicitPort || urlPort || defaultPort,
+          filePath: '',
+          d1AccountId: '',
+          rawFallback: '',
+        }
+      } catch {
+        return null
+      }
+    }
+    const adoDiag = { unterminated: false, malformed: false }
+    const adoPairs = parseMssqlAdoNetKeyValues(rawUrl, adoDiag)
+    if (adoDiag.unterminated || adoDiag.malformed) return null
+    const serverEntries = adoPairs.filter(
+      ([k]) =>
+        k === 'server' ||
+        k === 'data source' ||
+        k === 'addr' ||
+        k === 'address' ||
+        k === 'network address'
+    )
+    if (serverEntries.length > 1) return null
+    const parsedServer = serverEntries.length === 1 ? parseAdoNetServerEndpoint(serverEntries[0][1]) : null
+    if (parsedServer && parsedServer.host) {
+      if (explicitHost && explicitHost !== parsedServer.host) return null
+      if (explicitPort && parsedServer.port > 0 && explicitPort !== parsedServer.port) return null
+      return {
+        driver,
+        scheme: 'mssql',
+        host: explicitHost || parsedServer.host,
+        port: explicitPort || parsedServer.port || defaultPort,
+        filePath: '',
+        d1AccountId: '',
+        rawFallback: parsedServer.instanceName,
+      }
+    }
+    if (explicitHost) return null
+    return {
+      driver,
+      scheme: 'raw',
+      host: '',
+      port: explicitPort || defaultPort,
+      filePath: '',
+      d1AccountId: '',
+      rawFallback: rawUrl.replace(/\s+/g, ' ').trim().toLowerCase(),
+    }
+  }
+
+  if (driver === 'redis') {
+    if (!rawUrl) {
+      return {
+        driver,
+        scheme: profile.ssl ? 'rediss:' : 'redis',
+        host: explicitHost || 'localhost',
+        port: explicitPort || defaultPort,
+        filePath: '',
+        d1AccountId: '',
+        rawFallback: '',
+      }
+    }
+    if (!hasUriScheme) return null
+    try {
+      const u = new URL(rawUrl)
+      const urlHost = normalizeCanonicalHost(u.hostname)
+      const urlPort = u.port ? parsePositivePort(u.port) : defaultPort
+      if (u.port && urlPort <= 0) return null
+      if (explicitHost && urlHost && explicitHost !== urlHost) return null
+      if (explicitPort && urlPort > 0 && explicitPort !== urlPort) return null
+      return {
+        driver,
+        scheme: normalizeCanonicalScheme(u.protocol.toLowerCase(), driver),
+        host: explicitHost || urlHost || 'localhost',
+        port: explicitPort || urlPort || defaultPort,
+        filePath: '',
+        d1AccountId: '',
+        rawFallback: '',
+      }
+    } catch {
+      return null
+    }
+  }
+
+  if (driver === 'oracle') {
+    if (!rawUrl) {
+      const hostIsTcps =
+        /\(\s*PROTOCOL\s*=\s*TCPS\s*\)/i.test(rawHost) || /^tcps:\/\//i.test(rawHost)
+      return {
+        driver,
+        scheme: hostIsTcps ? 'tcps:' : 'oracle',
+        host: explicitHost || 'localhost',
+        port: explicitPort || defaultPort,
+        filePath: '',
+        d1AccountId: '',
+        rawFallback: '',
+      }
+    }
+    if (hasUriScheme) {
+      try {
+        const u = new URL(rawUrl)
+        const urlHost = normalizeCanonicalHost(u.hostname)
+        const urlPort = u.port ? parsePositivePort(u.port) : defaultPort
+        if (u.port && urlPort <= 0) return null
+        if (explicitHost && urlHost && explicitHost !== urlHost) return null
+        if (explicitPort && urlPort > 0 && explicitPort !== urlPort) return null
+        return {
+          driver,
+          scheme: normalizeCanonicalScheme(u.protocol.toLowerCase(), driver),
+          host: explicitHost || urlHost || 'localhost',
+          port: explicitPort || urlPort || defaultPort,
+          filePath: '',
+          d1AccountId: '',
+          rawFallback: '',
+        }
+      } catch {
+        return null
+      }
+    }
+    if (explicitHost) {
+      const rawHosts = extractOracleRawConnectHosts(rawUrl)
+      if (rawHosts.length === 0 || !rawHosts.every((h) => h === explicitHost)) {
+        return null
+      }
+    }
+    return {
+      driver,
+      scheme: 'raw',
+      host: explicitHost,
+      port: explicitPort || defaultPort,
+      filePath: '',
+      d1AccountId: '',
+      rawFallback: rawUrl.replace(/\s+/g, ' ').trim().toLowerCase(),
+    }
+  }
+
+  // MongoDB with SSH enabled forwards the SSH tunnel to `urlHost:urlPort` (matching SessionManager.resolveSshTunnelTarget)
+  // unless explicit host/port overrides conflict (fail closed on conflict, empty host, or multi-host comma list).
+  if (driver === 'mongodb' && profile.sshEnabled && rawUrl && /^mongodb:\/\//i.test(rawUrl)) {
+    try {
+      const u = new URL(rawUrl)
+      const schemeIdx = rawUrl.indexOf('://')
+      const rest = rawUrl.slice(schemeIdx + 3)
+      const delimIdx = rest.search(/[/?#]/)
+      const rawAuth = delimIdx >= 0 ? rest.slice(0, delimIdx) : rest
+      const atIdx = rawAuth.lastIndexOf('@')
+      const hostList = (atIdx >= 0 ? rawAuth.slice(atIdx + 1) : rawAuth).toLowerCase()
+      if (hostList.includes(',')) return null
+      const urlHost = normalizeCanonicalHost(u.hostname)
+      if (!urlHost) return null
+      const urlPort = u.port ? parsePositivePort(u.port) : defaultPort
+      if (urlPort <= 0) return null
+      if (explicitHost && explicitHost !== urlHost) return null
+      if (explicitPort && explicitPort !== urlPort) return null
+      return {
+        driver,
+        scheme: 'mongodb',
+        host: explicitHost || urlHost || '127.0.0.1',
+        port: explicitPort || urlPort || defaultPort,
+        filePath: '',
+        d1AccountId: '',
+        rawFallback: '',
+      }
+    } catch {
+      return null
+    }
+  }
+
+  if (rawUrl) {
+    if (hasUriScheme) {
+      try {
+        const u = new URL(rawUrl)
+        const rawScheme = u.protocol.toLowerCase()
+        const scheme = normalizeCanonicalScheme(rawScheme, driver)
+        const fallbackPort =
+          rawScheme === 'https:'
+            ? 443
+            : rawScheme === 'http:'
+              ? 80
+              : rawScheme === 'clickhouses:'
+                ? 8443
+                : defaultPort
+        const parsedPort = u.port ? Number(u.port) : fallbackPort
+        const schemeIdx = rawUrl.indexOf('://')
+        const rest = rawUrl.slice(schemeIdx + 3)
+        const delimIdx = rest.search(/[/?#]/)
+        const rawAuth = delimIdx >= 0 ? rest.slice(0, delimIdx) : rest
+        const atIdx = rawAuth.lastIndexOf('@')
+        const hostList = (atIdx >= 0 ? rawAuth.slice(atIdx + 1) : rawAuth).toLowerCase()
+        const urlPathFallback =
+          driver === 'elasticsearch' || driver === 'custom'
+            ? u.pathname.replace(/\/+$/, '')
+            : ''
+        return {
+          driver,
+          scheme,
+          host: hostList.includes(',') ? hostList : normalizeCanonicalHost(u.hostname),
+          port: Number.isInteger(parsedPort) && parsedPort > 0 ? parsedPort : fallbackPort,
+          filePath: '',
+          d1AccountId: '',
+          rawFallback: urlPathFallback,
+        }
+      } catch {
+        return {
+          driver,
+          scheme: 'raw',
+          host: '',
+          port: 0,
+          filePath: '',
+          d1AccountId: '',
+          rawFallback: rawUrl.toLowerCase(),
+        }
+      }
+    }
+    return {
+      driver,
+      scheme: 'raw',
+      host: explicitHost,
+      port: explicitPort || defaultPort,
+      filePath: '',
+      d1AccountId: '',
+      rawFallback: rawUrl.replace(/\s+/g, ' ').trim().toLowerCase(),
+    }
+  }
+
+  const host = explicitHost || 'localhost'
+  const port =
+    explicitPort ||
+    (driver === 'clickhouse' && profile.ssl ? 8443 : defaultPort)
+  const scheme =
+    driver === 'clickhouse' || driver === 'elasticsearch' || driver === 'custom'
+      ? profile.ssl
+        ? 'https:'
+        : 'http:'
+      : driver === 'neo4j'
+        ? profile.ssl
+          ? 'neo4j+s:'
+          : 'bolt:'
+        : driver
+  return {
+    driver,
+    scheme,
+    host,
+    port,
+    filePath: '',
+    d1AccountId: '',
+    rawFallback: '',
+  }
 }
 
 function normalizeJumpHopForCompare(hop: SshJumpHostProfile): {
@@ -271,60 +1027,10 @@ function jumpHopsEqual(a: SshJumpHostProfile, b: SshJumpHostProfile): boolean {
   )
 }
 
-function canonicalDbTargetKey(profile: ConnectionProfile): string | null {
-  const driver = typeof profile.driver === 'string' ? profile.driver.trim().toLowerCase() : ''
-  if (!driver) return null
-
-  if (driver === 'sqlite' || driver === 'duckdb') {
-    const rawFile = (profile.filePath || profile.database || '').trim()
-    const fileNorm =
-      !rawFile ? '' : rawFile === ':memory:' ? ':memory:' : normalizePathCompare(rawFile)
-    return `${driver}|file|${fileNorm}`
-  }
-
-  const defaultPort = isByodDriverId(driver)
-    ? getByodDefaultPort(driver)
-    : (SUPPORTED_DRIVERS as readonly string[]).includes(driver)
-      ? getDefaultPortForDriver(driver as ConnectionProfile['driver'])
-      : 0
-
-  const rawUrl = typeof profile.url === 'string' ? profile.url.trim() : ''
-  if (rawUrl) {
-    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(rawUrl)) {
-      try {
-        const u = new URL(rawUrl)
-        const hostname = normalizeCanonicalHost(u.hostname)
-        if (!hostname) {
-          return `${driver}|raw|${rawUrl.toLowerCase()}`
-        }
-        const rawProto = u.protocol.toLowerCase()
-        const fallbackPort =
-          rawProto === 'https:'
-            ? 443
-            : rawProto === 'http:'
-              ? 80
-              : rawProto === 'clickhouses:'
-                ? 8443
-                : defaultPort
-        const port = u.port || String(fallbackPort)
-        const pathSuffix =
-          driver === 'elasticsearch' || driver === 'custom'
-            ? `|${u.pathname.replace(/\/+$/, '')}`
-            : ''
-        return `${driver}|${rawProto}|${hostname}|${port}${pathSuffix}`
-      } catch {
-        return `${driver}|raw|${rawUrl.toLowerCase()}`
-      }
-    }
-    return `${driver}|raw|${rawUrl.replace(/\s+/g, ' ').trim().toLowerCase()}`
-  }
-
-  const host = normalizeCanonicalHost(profile.host) || 'localhost'
-  const port =
-    typeof profile.port === 'number' && Number.isInteger(profile.port) && profile.port > 0
-      ? profile.port
-      : defaultPort
-  return `${driver}|${host}|${port}|${profile.d1AccountId?.trim() ?? ''}`
+function canonicalDbTargetKey(profile: ConnectionProfileInput): string | null {
+  const target = resolveCanonicalDbTarget(profile)
+  if (!target) return null
+  return `${target.driver}|${target.scheme}|${target.host}|${target.port}|${target.filePath}|${target.d1AccountId}|${target.rawFallback}`
 }
 
 function finalBastionMatches(stored: ConnectionProfile, candidate: ConnectionProfile): boolean {

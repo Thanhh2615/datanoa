@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
+import type { JsonValue, OrcaWorkerApi, PanelRequestContext } from 'orca/worker'
 import {
   ACTIVE_CONNECTION_STORAGE_KEY,
   sanitizeJsonPayload,
@@ -16,6 +16,7 @@ import {
   type SavedQueryEntry,
   type SslMode,
   type SshJumpHostProfile,
+  type StudioOpenIntent,
   type StudioViewMode,
   type TableDisplayStateEntry,
   type TlsFailure,
@@ -28,16 +29,25 @@ import { getCanonicalByodStarterCode } from '../drivers/common/byod-templates'
 import { scrubUrlCredentials, SUPPORTED_DRIVERS } from '../drivers/common/connection-uri'
 import { detectRecognizableSqlCredential } from '../drivers/common/sql-credentials'
 import { quoteIdentForDialect } from '../drivers/common/sql-tools'
+import { createSerializedQueue, type SerializedQueue } from '../drivers/common/ssh-host-keys'
 import {
   ACTIONABLE_TLS_CERT_ERROR_HINT,
   appendActionableTlsErrorHint,
 } from '../drivers/common/tls-and-tunnel'
 import { isReservedFolderName, normalizeFolderOrder } from '../shared-connection-order.js'
+import { buildInjectiveTableDisplayKey } from '../shared-table-display.js'
+import { folderWorkspaceIdentity, workspaceIdsMatch } from '../shared-workspace-id.js'
+import {
+  extractDatanoaDocumentKey,
+  isValidStudioDocumentUuid,
+  STUDIO_DOCUMENT_HEADER_READ_BYTES,
+} from '../studio-document-key.js'
 import {
   containsSensitiveSqlText,
   isSensitiveUriParamKey,
-  sanitizeSqlResultForStorage,
   scrubConnectionNameForStorage,
+  scrubErrorValueForStorage,
+  scrubLibsqlUrl,
   scrubSensitiveText,
 } from '../shared-sql-safety.js'
 import {
@@ -48,7 +58,13 @@ import {
 } from './discovery'
 import type { SessionManager } from './session-manager'
 
-export { ACTIONABLE_TLS_CERT_ERROR_HINT, appendActionableTlsErrorHint }
+export {
+  ACTIONABLE_TLS_CERT_ERROR_HINT,
+  appendActionableTlsErrorHint,
+  buildInjectiveTableDisplayKey,
+  createSerializedQueue,
+  type SerializedQueue,
+}
 
 export type WorkerRegisterHandler = OrcaWorkerApi['panels']['handle']
 
@@ -65,6 +81,12 @@ const SAVED_QUERY_TAGS_MAX = 10
 const CONTROL_CHARS_RE = /[\u0000-\u001F\u007F]/g
 const SQL_DISALLOWED_CONTROL_CHARS_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g
 const PRE_CANCELLED_QUERY_TTL_MS = 60_000
+
+const STUDIO_DOCUMENT_FILE_NAME = 'studio.datanoa'
+const STUDIO_DOCUMENT_REL_PATH = `.datanoa/${STUDIO_DOCUMENT_FILE_NAME}`
+const STUDIO_OPEN_INTENT_TTL_MS = 120_000
+const MAX_STUDIO_OPEN_INTENTS = 64
+const HARD_LINK_UNSUPPORTED_CODES = new Set(['EPERM', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'EMLINK'])
 
 export function stripControlChars(value: string): string {
   return value.replace(CONTROL_CHARS_RE, '')
@@ -339,11 +361,16 @@ export function sanitizeConnectionProfile(conn: ConnectionProfileInput): Connect
       : undefined
   const rawUrl =
     typeof conn.url === 'string' && conn.url.trim().length > 0 ? conn.url.trim() : undefined
-  const url = rawUrl ? scrubSensitiveUrlDraft(rawUrl) : undefined
-  const options =
-    typeof conn.options === 'string' && conn.options.trim().length > 0
-      ? conn.options.trim()
-      : undefined
+  const url = rawUrl
+    ? conn.driver === 'libsql'
+      ? scrubLibsqlUrlDraft(rawUrl)
+      : scrubSensitiveUrlDraft(rawUrl)
+    : undefined
+  const cleanedOptions =
+    typeof conn.options === 'string'
+      ? conn.options.replace(SQL_DISALLOWED_CONTROL_CHARS_RE, '').trim()
+      : ''
+  const options = cleanedOptions.length > 0 ? cleanedOptions : undefined
 
   const text = (value: unknown): string | undefined =>
     typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined
@@ -451,32 +478,218 @@ export async function normalizeSqliteProfile(
   })
 }
 
-export interface SerializedQueue {
-  run<T>(fn: () => Promise<T>): Promise<T>
-  waitIdle(): Promise<void>
-}
-
-export function createSerializedQueue(): SerializedQueue {
-  let chain: Promise<void> = Promise.resolve()
-  return {
-    run<T>(fn: () => Promise<T>): Promise<T> {
-      const task = chain.then(fn)
-      chain = task.then(
-        () => undefined,
-        () => undefined
-      )
-      return task
-    },
-    waitIdle(): Promise<void> {
-      return chain
-    },
-  }
-}
-
 function normalizeStudioViewMode(raw: unknown): StudioViewMode | undefined {
   return raw === 'split' || raw === 'grid' || raw === 'sql' || raw === 'inspector' || raw === 'er'
     ? raw
     : undefined
+}
+
+function readFsErrorCode(err: unknown): string {
+  return err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : ''
+}
+
+export interface StudioOpenIntentQuery {
+  workspaceId?: unknown
+  documentKey?: unknown
+  docPath?: unknown
+}
+
+export interface StudioOpenIntentStore {
+  nextSequence(): number
+  record(intent: StudioOpenIntent, verifiedFolderIdentity?: string): void
+  read(query: StudioOpenIntentQuery): StudioOpenIntent | null
+  current(workspaceId: string, docPath: string): StudioOpenIntent | null
+  retire(workspaceId: string, docPath: string, navToken: string): void
+  clear(): void
+}
+
+function normalizeStudioWorkspaceId(raw: unknown): string {
+  return typeof raw === 'string' ? raw.trim() : ''
+}
+
+function normalizeStudioDocumentKey(raw: unknown): string {
+  return typeof raw === 'string' ? raw.trim() : ''
+}
+
+function normalizeStudioManagedDocPath(raw: unknown): string {
+  if (typeof raw !== 'string') return ''
+  const cleaned = raw.trim().replace(/\\/g, '/').replace(/^\.\//, '')
+  return cleaned.toLowerCase() === STUDIO_DOCUMENT_REL_PATH ? STUDIO_DOCUMENT_REL_PATH : ''
+}
+
+function studioIntentKey(workspaceId: string, docPath: string): string {
+  return `${workspaceId}\u0000${docPath}`
+}
+
+interface StudioWorkspaceEntry {
+  id: string
+  path: string
+  kind?: 'folder' | 'worktree'
+  name?: string
+  branch?: string | null
+  hostId?: string | null
+}
+
+interface StudioWorkspaceList {
+  workspaces?: StudioWorkspaceEntry[]
+  truncated?: boolean
+}
+
+function findWorkspaceMatches(
+  workspaces: StudioWorkspaceEntry[],
+  id: string,
+  truncated: boolean | undefined
+): StudioWorkspaceEntry[] {
+  const entries = workspaces.filter((workspace) => workspace && typeof workspace.id === 'string')
+  const exact = entries.filter((workspace) => workspace.id === id)
+  if (exact.length || truncated || !folderWorkspaceIdentity(id)) return exact
+  return entries.filter((workspace) => workspace.kind === 'folder' && workspaceIdsMatch(workspace.id, id))
+}
+
+/**
+ * Bounded, worker-local pending Studio open intents (never persisted, never carries SQL/secrets).
+ * The newest sequence per workspace + managed doc path wins even when opens resolve out of order.
+ */
+export function createStudioOpenIntentStore(): StudioOpenIntentStore {
+  const intents = new Map<string, StudioOpenIntent>()
+  const recordedAt = new Map<string, number>()
+  const verifiedFolderIdentities = new Map<string, string>()
+  let sequence = 0
+
+  const prune = (now = Date.now()): void => {
+    for (const [key, at] of recordedAt.entries()) {
+      if (now - at >= STUDIO_OPEN_INTENT_TTL_MS) {
+        recordedAt.delete(key)
+        intents.delete(key)
+        verifiedFolderIdentities.delete(key)
+      }
+    }
+    while (intents.size > MAX_STUDIO_OPEN_INTENTS) {
+      const oldestKey = intents.keys().next().value
+      if (oldestKey === undefined) break
+      intents.delete(oldestKey)
+      recordedAt.delete(oldestKey)
+      verifiedFolderIdentities.delete(oldestKey)
+    }
+  }
+
+  return {
+    nextSequence(): number {
+      sequence += 1
+      return sequence
+    },
+    record(intent: StudioOpenIntent, verifiedFolderIdentity?: string): void {
+      const key = studioIntentKey(intent.workspaceId, intent.docPath)
+      const existing = intents.get(key)
+      if (existing && existing.sequence > intent.sequence) return
+      intents.delete(key)
+      intents.set(key, intent)
+      recordedAt.set(key, Date.now())
+      if (verifiedFolderIdentity) verifiedFolderIdentities.set(key, verifiedFolderIdentity)
+      else verifiedFolderIdentities.delete(key)
+      prune()
+    },
+    read(query: StudioOpenIntentQuery): StudioOpenIntent | null {
+      prune()
+      const workspaceId = normalizeStudioWorkspaceId(query?.workspaceId)
+      const documentKey = normalizeStudioDocumentKey(query?.documentKey)
+      if (!workspaceId || !isValidStudioDocumentUuid(documentKey)) return null
+      if (query?.docPath && !normalizeStudioManagedDocPath(query.docPath)) return null
+      const intent = intents.get(studioIntentKey(workspaceId, STUDIO_DOCUMENT_REL_PATH))
+      if (intent) return intent.documentKey === documentKey ? intent : null
+      const identity = folderWorkspaceIdentity(workspaceId)
+      if (!identity) return null
+      const matches = Array.from(intents.entries()).filter(
+        ([, candidate]) => folderWorkspaceIdentity(candidate.workspaceId) === identity
+      )
+      if (matches.length !== 1) return null
+      const [key, candidate] = matches[0]
+      return verifiedFolderIdentities.get(key) === identity && candidate.documentKey === documentKey
+        ? candidate
+        : null
+    },
+    current(workspaceId: string, docPath: string): StudioOpenIntent | null {
+      prune()
+      return intents.get(studioIntentKey(workspaceId, docPath)) ?? null
+    },
+    retire(workspaceId: string, docPath: string, navToken: string): void {
+      const key = studioIntentKey(workspaceId, docPath)
+      const existing = intents.get(key)
+      if (!existing || existing.navToken !== navToken) return
+      intents.delete(key)
+      recordedAt.delete(key)
+      verifiedFolderIdentities.delete(key)
+    },
+    clear(): void {
+      intents.clear()
+      recordedAt.clear()
+      verifiedFolderIdentities.clear()
+    },
+  }
+}
+
+function isEditorPanelContext(ctx: PanelRequestContext | undefined): boolean {
+  return ctx?.panel?.surface === 'editor'
+}
+
+export function readStudioOpenIntentForPanel(
+  store: StudioOpenIntentStore,
+  query: StudioOpenIntentQuery,
+  ctx: PanelRequestContext | undefined
+): StudioOpenIntent | null {
+  if (!isEditorPanelContext(ctx)) return null
+  return store.read(query)
+}
+
+export async function isStudioOpenIntentAliasCurrent(
+  orca: OrcaWorkerApi,
+  query: StudioOpenIntentQuery,
+  intent: StudioOpenIntent
+): Promise<boolean> {
+  const id = normalizeStudioWorkspaceId(query.workspaceId)
+  if (id === intent.workspaceId) return true
+  try {
+    const result = await orca.host.call('workspace.list') as StudioWorkspaceList | null
+    if (!Array.isArray(result?.workspaces) || result.truncated) return false
+    const matches = findWorkspaceMatches(result.workspaces, id, result.truncated)
+    return matches.length === 1 && matches[0].id === intent.workspaceId &&
+      matches[0].kind === 'folder' && isLocalWorkspaceHost(matches[0].hostId)
+  } catch {
+    return false
+  }
+}
+
+export async function claimStudioOpenIntentForPanel(
+  store: StudioOpenIntentStore,
+  query: StudioOpenIntentQuery & { navToken?: unknown },
+  ctx: PanelRequestContext | undefined,
+  consumeNavToken: (navToken: string) => Promise<{ consumed: boolean; alreadyConsumed: boolean }>,
+  orca?: OrcaWorkerApi
+): Promise<{ intent: StudioOpenIntent | null; consumed: boolean; alreadyConsumed: boolean }> {
+  if (!isEditorPanelContext(ctx)) {
+    return { intent: null, consumed: false, alreadyConsumed: false }
+  }
+  const intent = store.read(query)
+  if (!intent || (orca && !(await isStudioOpenIntentAliasCurrent(orca, query, intent)))) {
+    return { intent: null, consumed: false, alreadyConsumed: false }
+  }
+  const providedToken = normalizeStudioDocumentKey(query?.navToken)
+  if (providedToken && providedToken !== intent.navToken) {
+    return { intent: null, consumed: false, alreadyConsumed: true }
+  }
+  const current = store.current(intent.workspaceId, intent.docPath)
+  if (!current || current.navToken !== intent.navToken || current.sequence !== intent.sequence) {
+    return { intent: null, consumed: false, alreadyConsumed: true }
+  }
+  const result = await consumeNavToken(intent.navToken)
+  if (!result.consumed) {
+    return { intent: null, consumed: false, alreadyConsumed: true }
+  }
+  const latest = store.current(intent.workspaceId, intent.docPath)
+  if (!latest || latest.navToken !== intent.navToken || latest.sequence !== intent.sequence) {
+    return { intent: null, consumed: false, alreadyConsumed: true }
+  }
+  return { intent, consumed: true, alreadyConsumed: false }
 }
 
 export async function openStudioDocumentInOrca(
@@ -488,27 +701,51 @@ export async function openStudioDocumentInOrca(
     sql?: string
     viewMode?: StudioViewMode
     action?: 'import'
+    workspaceId?: string
   },
-  sessionManager?: SessionManager
-): Promise<{ ok: boolean; path?: string; message?: string; navToken?: string }> {
+  sessionManager?: SessionManager,
+  intentStore?: StudioOpenIntentStore
+): Promise<{
+  ok: boolean
+  path?: string
+  message?: string
+  navToken?: string
+  documentKey?: string | null
+  code?: 'workspace_required' | 'workspace_not_found' | 'workspace_ambiguous' | 'document_create_unavailable'
+}> {
+  const intentSequence = intentStore ? intentStore.nextSequence() : 0
   try {
     if (!orca.host || typeof orca.host.call !== 'function') {
       return {
         ok: false,
+        code: 'workspace_required',
         message: 'Open a local workspace folder in Orca to launch Full Studio.',
       }
     }
 
-    const listResult = (await orca.host.call('workspace.list')) as {
-      workspaces?: Array<{
-        id: string
-        path: string
-        name?: string
-        branch?: string | null
-        hostId?: string | null
-      }>
-    } | null
-    const localWorkspaces = (listResult?.workspaces || []).filter(
+    const requestedWorkspaceId =
+      typeof options?.workspaceId === 'string' ? options.workspaceId.trim() : ''
+    interface WorkspaceReadContext {
+      workspaceId?: unknown
+      workspaceListId?: unknown
+      displayName?: unknown
+      branch?: unknown
+    }
+    let ctx: WorkspaceReadContext | null = null
+    if (!requestedWorkspaceId) {
+      try {
+        const rawCtx = await orca.host.call('workspace.readContext')
+        ctx = rawCtx && typeof rawCtx === 'object' ? (rawCtx as WorkspaceReadContext) : null
+      } catch {
+        ctx = null
+      }
+    }
+
+    const listResult = (await orca.host.call('workspace.list')) as StudioWorkspaceList | null
+    const workspaces = Array.isArray(listResult?.workspaces)
+      ? listResult.workspaces.filter((workspace) => workspace && typeof workspace.id === 'string')
+      : []
+    const localWorkspaces = workspaces.filter(
       (w) =>
         Boolean(w) &&
         typeof w.path === 'string' &&
@@ -518,32 +755,53 @@ export async function openStudioDocumentInOrca(
     if (localWorkspaces.length === 0) {
       return {
         ok: false,
+        code: 'workspace_required',
         message: 'Open a local workspace folder in Orca to launch Full Studio.',
       }
     }
 
-    let matched: (typeof localWorkspaces)[number] | undefined
-    try {
-      const ctx = await orca.host.call('workspace.readContext')
-      if (ctx?.workspaceId) {
-        matched = localWorkspaces.find((w) => w.id === ctx.workspaceId)
+    let target: (typeof localWorkspaces)[number] | undefined
+    const contextWorkspaceId =
+      normalizeStudioWorkspaceId(ctx?.workspaceListId) || normalizeStudioWorkspaceId(ctx?.workspaceId)
+    const targetWorkspaceId = requestedWorkspaceId || contextWorkspaceId
+    if (targetWorkspaceId) {
+      const matches = findWorkspaceMatches(workspaces, targetWorkspaceId, listResult?.truncated)
+      if (matches.length > 1) {
+        return {
+          ok: false,
+          code: 'workspace_ambiguous',
+          message: 'Multiple workspaces match the requested workspace ID.',
+        }
       }
-      if (!matched && ctx?.displayName) {
-        matched = localWorkspaces.find(
-          (w) =>
-            w.name === ctx.displayName &&
-            (ctx.branch ? w.branch === ctx.branch : true)
-        )
+      if (!matches.length || !localWorkspaces.includes(matches[0])) {
+        return {
+          ok: false,
+          code: 'workspace_not_found',
+          message: 'The requested workspace is not an open local workspace. Open that workspace folder in Orca and retry.',
+        }
       }
-    } catch {
-      // Fall back to local workspace selection
+      target = matches[0]
+    } else if (listResult?.truncated) {
+      return {
+        ok: false,
+        code: 'workspace_required',
+        message: 'Select a workspace explicitly to launch Full Studio.',
+      }
+    } else {
+      const ctxName = ctx && typeof ctx.displayName === 'string' ? ctx.displayName.trim() : ''
+      const ctxBranch = ctx && typeof ctx.branch === 'string' ? ctx.branch : ''
+      const matches = ctxName
+        ? localWorkspaces.filter((w) => w.name === ctxName && (!ctxBranch || w.branch === ctxBranch))
+        : localWorkspaces
+      if (matches.length === 0 || matches.length > 1) {
+        return {
+          ok: false,
+          code: !ctxName ? 'workspace_required' : matches.length ? 'workspace_ambiguous' : 'workspace_not_found',
+          message: 'Select a local workspace explicitly to launch Full Studio.',
+        }
+      }
+      target = matches[0]
     }
-
-    const homeNorm = normalizePathForCompare(os.homedir())
-    const target =
-      matched ??
-      localWorkspaces.find((w) => normalizePathForCompare(w.path) !== homeNorm) ??
-      localWorkspaces[0]
 
     const isContainedInRoot = (rootReal: string, candidateReal: string): boolean => {
       const rel = path.relative(rootReal, candidateReal)
@@ -577,21 +835,102 @@ export async function openStudioDocumentInOrca(
       return st
     }
 
-    const writeContainedFileAtomic = async (
-      rootReal: string,
-      targetPath: string,
-      fileContent: string,
-      label: string
+    const assertStudioDirIdentity = async (
+      dirReal: string,
+      identity: fs.Stats
     ): Promise<void> => {
-      await assertContainedRegularOrMissing(rootReal, targetPath, label)
+      const current = await fs.promises.lstat(dirReal)
+      if (current.isSymbolicLink() || !current.isDirectory()) {
+        throw createHostError('not_permitted', '.datanoa must be a regular directory')
+      }
+      if (current.dev !== identity.dev || current.ino !== identity.ino) {
+        throw createHostError('conflict', '.datanoa changed while opening Studio')
+      }
+      const realCurrent = await fs.promises.realpath(dirReal)
+      if (normalizePathForCompare(realCurrent) !== normalizePathForCompare(dirReal)) {
+        throw createHostError('not_permitted', '.datanoa escapes the workspace root')
+      }
+    }
+
+    const publishStudioDocumentExclusive = async (
+      dirReal: string,
+      identity: fs.Stats,
+      targetPath: string,
+      fileContent: string
+    ): Promise<{ created: boolean }> => {
+      await assertStudioDirIdentity(dirReal, identity)
       const tmpPath = `${targetPath}.tmp.${process.pid}.${Date.now()}.${randomUUID().slice(0, 8)}`
-      await fs.promises.writeFile(tmpPath, fileContent, { encoding: 'utf8', flag: 'wx' })
+      const tempFile = await fs.promises.open(tmpPath, 'wx', 0o600)
+      let tmpStat: fs.Stats | null = null
       try {
-        await assertContainedRegularOrMissing(rootReal, targetPath, label)
-        await fs.promises.rename(tmpPath, targetPath)
-      } catch (err) {
-        await fs.promises.unlink(tmpPath).catch(() => {})
-        throw err
+        tmpStat = await tempFile.stat()
+        await tempFile.writeFile(fileContent, 'utf8')
+        await tempFile.close()
+        await assertStudioDirIdentity(dirReal, identity)
+        const alreadyPresent = await assertContainedRegularOrMissing(
+          dirReal,
+          targetPath,
+          '.datanoa/studio.datanoa'
+        )
+        if (alreadyPresent) return { created: false }
+        try {
+          await fs.promises.link(tmpPath, targetPath)
+          return { created: true }
+        } catch (err: unknown) {
+          const code = readFsErrorCode(err)
+          if (code === 'EEXIST') {
+            const raced = await assertContainedRegularOrMissing(
+              dirReal,
+              targetPath,
+              '.datanoa/studio.datanoa'
+            )
+            if (raced) return { created: false }
+            throw err
+          }
+          if (!HARD_LINK_UNSUPPORTED_CODES.has(code)) throw err
+          throw createHostError(
+            'unavailable',
+            'This filesystem does not support exclusive Studio document creation (hard links).'
+          )
+        }
+      } finally {
+        await tempFile.close().catch(() => {})
+        try {
+          if (tmpStat) {
+            const current = await fs.promises.lstat(tmpPath)
+            if (current.dev === tmpStat.dev && current.ino === tmpStat.ino) {
+              await fs.promises.unlink(tmpPath)
+            }
+          }
+        } catch {
+          // Best-effort temp cleanup
+        }
+      }
+    }
+
+    const readStudioDocumentKey = async (
+      targetPath: string,
+      expectedIdentity?: { dev: number; ino: number }
+    ): Promise<string | null> => {
+      let handle: Awaited<ReturnType<typeof fs.promises.open>> | null = null
+      try {
+        handle = await fs.promises.open(targetPath, 'r')
+        const before = await handle.stat()
+        if (
+          expectedIdentity &&
+          (before.dev !== expectedIdentity.dev || before.ino !== expectedIdentity.ino)
+        ) {
+          return null
+        }
+        const buffer = Buffer.alloc(STUDIO_DOCUMENT_HEADER_READ_BYTES)
+        const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
+        const after = await handle.stat()
+        if (after.dev !== before.dev || after.ino !== before.ino) return null
+        return extractDatanoaDocumentKey(buffer.subarray(0, bytesRead))
+      } catch {
+        return null
+      } finally {
+        await handle?.close().catch(() => {})
       }
     }
 
@@ -626,6 +965,7 @@ export async function openStudioDocumentInOrca(
     if (!isContainedInRoot(workspaceReal, studioDirReal)) {
       throw createHostError('not_permitted', '.datanoa directory escapes the workspace root')
     }
+    const studioDirIdentity = await fs.promises.lstat(studioDirReal)
 
     const gitignorePath = path.join(studioDirReal, '.gitignore')
     const existingGitignore = await assertContainedRegularOrMissing(
@@ -641,29 +981,8 @@ export async function openStudioDocumentInOrca(
       })
     }
 
-    const fileName = 'studio.datanoa'
+    const fileName = STUDIO_DOCUMENT_FILE_NAME
     const fullFilePath = path.join(studioDirReal, fileName)
-    try {
-      const existingFiles = await fs.promises.readdir(studioDirReal)
-      for (const entry of existingFiles) {
-        if (entry.endsWith('.datanoa') && entry !== fileName) {
-          const entryPath = path.join(studioDirReal, entry)
-          try {
-            const entryStat = await fs.promises.lstat(entryPath)
-            if (entryStat.isFile() && !entryStat.isSymbolicLink()) {
-              const entryReal = await fs.promises.realpath(entryPath)
-              if (isContainedInRoot(studioDirReal, entryReal)) {
-                await fs.promises.unlink(entryPath).catch(() => {})
-              }
-            }
-          } catch {
-            // Ignore per-file cleanup errors
-          }
-        }
-      }
-    } catch {
-      // Ignore cleanup errors
-    }
 
     let resolvedConnectionId =
       typeof options?.connectionId === 'string' && options.connectionId.trim().length > 0
@@ -701,12 +1020,14 @@ export async function openStudioDocumentInOrca(
     const validViewMode = normalizeStudioViewMode(options?.viewMode)
     const studioAction = options?.action === 'import' ? 'import' : undefined
     const navToken = randomUUID()
+    const studioId = randomUUID()
     const sanitizeHeaderVal = (raw: string): string => raw.replace(/[\r\n\0]+/g, ' ').trim()
     const safeConnHeader = sanitizeHeaderVal(resolvedConnectionId)
     const safeTableHeader = options?.table ? sanitizeHeaderVal(options.table) : ''
     const safeSchemaHeader = resolvedSchema ? sanitizeHeaderVal(resolvedSchema) : ''
     const headerLines = [
       `-- datanoa: connectionId=${safeConnHeader}`,
+      `-- datanoa: studioId=${studioId}`,
       safeTableHeader ? `-- datanoa: table=${safeTableHeader}` : '',
       safeSchemaHeader ? `-- datanoa: schema=${safeSchemaHeader}` : '',
       validViewMode ? `-- datanoa: viewMode=${sanitizeHeaderVal(validViewMode)}` : '',
@@ -749,40 +1070,86 @@ export async function openStudioDocumentInOrca(
                 : '-- Datanoa SQL Studio\nSELECT 1;\n')
 
     const content = `${headerLines.join('\n')}\n${defaultSql}\n`
-    await writeContainedFileAtomic(studioDirReal, fullFilePath, content, '.datanoa/studio.datanoa')
+    const relPath = STUDIO_DOCUMENT_REL_PATH
+    const existingDocument = await assertContainedRegularOrMissing(
+      studioDirReal,
+      fullFilePath,
+      '.datanoa/studio.datanoa'
+    )
+    let documentKey: string | null = null
+    if (existingDocument) {
+      documentKey = await readStudioDocumentKey(fullFilePath, existingDocument)
+    } else {
+      documentKey = studioId
+      const published = await publishStudioDocumentExclusive(
+        studioDirReal,
+        studioDirIdentity,
+        fullFilePath,
+        content
+      )
+      if (!published.created) {
+        const racedDocument = await assertContainedRegularOrMissing(
+          studioDirReal,
+          fullFilePath,
+          '.datanoa/studio.datanoa'
+        )
+        documentKey = racedDocument
+          ? await readStudioDocumentKey(fullFilePath, racedDocument)
+          : null
+      }
+    }
 
-    const relPath = `.datanoa/${fileName}`
+    const intent: StudioOpenIntent = {
+      connectionId: resolvedConnectionId || null,
+      table: options?.table || null,
+      schema: resolvedSchema || null,
+      ...(validViewMode ? { viewMode: validViewMode } : {}),
+      ...(studioAction ? { action: studioAction } : {}),
+      navToken,
+      workspaceId: target.id,
+      docPath: relPath,
+      documentKey,
+      sequence: intentSequence,
+    }
+
     try {
       await orca.host.call('workspace.open', { workspaceId: target.id })
     } catch {
       // Ignore if workspace is already open/focused
     }
-    await orca.host.call('editor.open', {
-      workspaceId: target.id,
-      path: relPath,
-    })
     try {
-      orca.panels?.post?.('studio.opened', {
-        connectionId: resolvedConnectionId || null,
-        table: options?.table || null,
-        schema: resolvedSchema || null,
-        ...(typeof target.id === 'string' && target.id ? { workspaceId: target.id } : {}),
-        docPath: relPath,
-        ...(validViewMode ? { viewMode: validViewMode } : {}),
-        ...(studioAction ? { action: studioAction } : {}),
-        ...(navToken ? { navToken } : {}),
+      await orca.host.call('editor.open', {
+        workspaceId: target.id,
+        path: relPath,
       })
-    } catch {
-      // Optional event broadcast in minimal/test hosts
+    } catch (err) {
+      throw err
+    }
+    const folderIdentity = target.kind === 'folder' ? folderWorkspaceIdentity(target.id) : ''
+    const hasUniqueFolderIdentity = folderIdentity && !listResult?.truncated &&
+      workspaces.filter((workspace) => workspaceIdsMatch(workspace.id, target.id)).length === 1
+    if (intentStore) intentStore.record(intent, hasUniqueFolderIdentity ? folderIdentity : undefined)
+
+    const currentIntent = intentStore ? intentStore.current(target.id, relPath) : null
+    if (!intentStore || (currentIntent && currentIntent.navToken === navToken)) {
+      try {
+        orca.panels?.post?.('studio.opened', intent)
+      } catch {
+        // Optional event broadcast in minimal/test hosts
+      }
     }
     return {
       ok: true,
       path: relPath,
-      ...(navToken ? { navToken } : {}),
+      navToken,
+      documentKey,
     }
   } catch (err: unknown) {
     const msg = scrubCredentialsInText(err instanceof Error ? err.message : String(err))
     orca.log(`[Worker] studio.open failed: ${msg}`)
+    if (readFsErrorCode(err) === 'unavailable') {
+      return { ok: false, code: 'document_create_unavailable', message: msg }
+    }
     return { ok: false, message: msg }
   }
 }
@@ -1248,7 +1615,8 @@ export async function clearPersistedSelectedSchema(
   orca: Pick<OrcaWorkerApi, 'storage'> & Partial<Pick<OrcaWorkerApi, 'host'>>,
   connectionId: string
 ): Promise<void> {
-  const cleanConn = typeof connectionId === 'string' ? connectionId.trim() : ''
+  // Exact id match (validated non-blank, never trimmed) so `' c1 '` cannot clear `'c1'` schema state.
+  const cleanConn = typeof connectionId === 'string' && connectionId.trim() ? connectionId : ''
   if (!cleanConn) return
   const isLiveDesktopHost =
     'host' in orca && Boolean(orca.host && typeof orca.host.call === 'function')
@@ -1502,6 +1870,10 @@ export function scrubAndEnhanceWorkerError(err: unknown): unknown {
   return formatActionableWorkerErrorMessage(String(err))
 }
 
+function scrubLibsqlUrlDraft(raw: unknown): string {
+  return scrubLibsqlUrl(raw, scrubSensitiveUrlDraft)
+}
+
 function scrubSensitiveUrlDraft(raw: unknown): string {
   if (typeof raw !== 'string') return ''
   const trimmed = raw.trim()
@@ -1572,6 +1944,21 @@ function scrubConsoleTabsObject(raw: unknown): unknown {
           rec.sql = ''
         }
       }
+      delete rec.pageData
+      delete rec.lastSqlResult
+      delete rec.rows
+      delete rec.resultSets
+      delete rec.rawText
+      delete rec.explainPlan
+      if (rec.executionError !== undefined && rec.executionError !== null) {
+        rec.executionError = scrubExecutionErrorForStorage(rec.executionError)
+      }
+      if (rec.error !== undefined && rec.error !== null) {
+        rec.error = scrubExecutionErrorForStorage(rec.error)
+      }
+      if (rec.errorMessage !== undefined && rec.errorMessage !== null) {
+        rec.errorMessage = scrubExecutionErrorForStorage(rec.errorMessage)
+      }
       return rec
     })
   }
@@ -1580,35 +1967,28 @@ function scrubConsoleTabsObject(raw: unknown): unknown {
 
 function scrubSshJumpHostDraftArray(raw: unknown): unknown {
   if (!Array.isArray(raw)) return raw
-  return raw.map((hop) => {
-    if (!hop || typeof hop !== 'object' || Array.isArray(hop)) return hop
-    const rec = { ...(hop as Record<string, unknown>) }
-    delete rec.password
-    delete rec.passphrase
-    delete rec.sshPassword
-    delete rec.sshPassphrase
-    delete rec.secret
-    delete rec.token
-    delete rec.authToken
-    delete rec.sslKeyPassphrase
-    return rec
-  })
+  const out: Record<string, unknown>[] = []
+  for (const hop of raw) {
+    if (!hop || typeof hop !== 'object' || Array.isArray(hop)) continue
+    const rec = hop as Record<string, unknown>
+    const safeHop: Record<string, unknown> = {}
+    if (typeof rec.hopId === 'string') safeHop.hopId = rec.hopId
+    if (typeof rec.host === 'string') safeHop.host = rec.host
+    if (typeof rec.port === 'number' && Number.isFinite(rec.port)) safeHop.port = rec.port
+    if (typeof rec.user === 'string') safeHop.user = rec.user
+    if (rec.authMethod === 'agent' || rec.authMethod === 'key' || rec.authMethod === 'password') {
+      safeHop.authMethod = rec.authMethod
+    }
+    if (typeof rec.privateKeyPath === 'string') safeHop.privateKeyPath = rec.privateKeyPath
+    if (typeof rec.hasPassphrase === 'boolean') safeHop.hasPassphrase = rec.hasPassphrase
+    if (typeof rec.hasPassword === 'boolean') safeHop.hasPassword = rec.hasPassword
+    out.push(safeHop)
+  }
+  return out
 }
 
-function normalizeSqlResultTemplateForStorage(raw: unknown): unknown {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw
-  const rec = { ...(raw as Record<string, unknown>) }
-  if (typeof rec.templateSql === 'string' && rec.templateSql.trim().length > 0) {
-    const tmpl = rec.templateSql.trim()
-    rec.sql = tmpl
-    if (typeof rec.sqlPreview === 'string') {
-      rec.sqlPreview = tmpl.replace(/\s+/g, ' ').slice(0, 120)
-    }
-  }
-  if (Array.isArray(rec.resultSets)) {
-    rec.resultSets = rec.resultSets.map((rs) => normalizeSqlResultTemplateForStorage(rs))
-  }
-  return rec
+function scrubExecutionErrorForStorage(value: unknown): unknown {
+  return scrubErrorValueForStorage(value)
 }
 
 function stripSecretsFromViewState(
@@ -1616,6 +1996,15 @@ function stripSecretsFromViewState(
 ): Record<string, unknown> {
   const out: Record<string, unknown> = { ...viewState }
   delete out.sshJumpHopSecrets
+  delete out.pageData
+  delete out.lastSqlResult
+  delete out.rows
+  delete out.resultSets
+  delete out.rawText
+  delete out.explainPlan
+  if ('executionError' in out && out.executionError !== undefined) {
+    out.executionError = scrubExecutionErrorForStorage(out.executionError)
+  }
   if (Array.isArray(out.sshJumpHosts)) {
     out.sshJumpHosts = scrubSshJumpHostDraftArray(out.sshJumpHosts)
   }
@@ -1644,10 +2033,15 @@ function stripSecretsFromViewState(
       out.activeWhereClause = ''
     }
   }
-  if (out.lastSqlResult && typeof out.lastSqlResult === 'object') {
-    out.lastSqlResult = sanitizeSqlResultForStorage(
-      normalizeSqlResultTemplateForStorage(out.lastSqlResult)
-    )
+  if (typeof out.orderByClause === 'string' && out.orderByClause.trim().length > 0) {
+    if (hasSensitiveDraftOrFilterSql(out.orderByClause)) {
+      out.orderByClause = ''
+    }
+  }
+  if (typeof out.activeOrderByClause === 'string' && out.activeOrderByClause.trim().length > 0) {
+    if (hasSensitiveDraftOrFilterSql(out.activeOrderByClause)) {
+      out.activeOrderByClause = ''
+    }
   }
   if (out.formDraft && typeof out.formDraft === 'object' && !Array.isArray(out.formDraft)) {
     const draft = { ...(out.formDraft as Record<string, unknown>) }
@@ -1671,7 +2065,7 @@ function stripSecretsFromViewState(
       draft.options = scrubSensitiveUrlDraft(draft.options)
     }
     if (typeof draft.libsqlUrl === 'string') {
-      draft.libsqlUrl = scrubSensitiveUrlDraft(draft.libsqlUrl)
+      draft.libsqlUrl = scrubLibsqlUrlDraft(draft.libsqlUrl)
     }
     if (typeof draft.clickhouseUrl === 'string') {
       draft.clickhouseUrl = scrubSensitiveUrlDraft(draft.clickhouseUrl)
@@ -1683,6 +2077,15 @@ function stripSecretsFromViewState(
 
 function sanitizeUiDataCache(cache: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = { ...cache }
+  delete out.pageData
+  delete out.lastSqlResult
+  delete out.rows
+  delete out.resultSets
+  delete out.rawText
+  delete out.explainPlan
+  if ('executionError' in out && out.executionError !== undefined) {
+    out.executionError = scrubExecutionErrorForStorage(out.executionError)
+  }
   if (typeof out.whereClause === 'string' && out.whereClause.trim().length > 0) {
     if (hasSensitiveDraftOrFilterSql(out.whereClause)) {
       out.whereClause = ''
@@ -1693,9 +2096,94 @@ function sanitizeUiDataCache(cache: Record<string, unknown>): Record<string, unk
       out.activeWhereClause = ''
     }
   }
-  if (out.lastSqlResult && typeof out.lastSqlResult === 'object') {
-    out.lastSqlResult = sanitizeSqlResultForStorage(
-      normalizeSqlResultTemplateForStorage(out.lastSqlResult)
+  if (typeof out.orderByClause === 'string' && out.orderByClause.trim().length > 0) {
+    if (hasSensitiveDraftOrFilterSql(out.orderByClause)) {
+      out.orderByClause = ''
+    }
+  }
+  if (typeof out.activeOrderByClause === 'string' && out.activeOrderByClause.trim().length > 0) {
+    if (hasSensitiveDraftOrFilterSql(out.activeOrderByClause)) {
+      out.activeOrderByClause = ''
+    }
+  }
+  return out
+}
+
+function pruneConnectionFromUiDataCache(
+  cache: Record<string, unknown>,
+  cleanConn: string
+): Record<string, unknown> | null {
+  if (cache.activeConnectionId === cleanConn) {
+    return null
+  }
+  const out: Record<string, unknown> = { ...cache }
+  const encodedConn = encodeURIComponent(cleanConn)
+  // Legacy (non-v2) keys are `${conn}:${part}...` with a FIXED number of trailing parts, so the
+  // boundary is exact: deleting `'a'` never matches `'a:b:public'` or `'a:b:public:orders'`.
+  const isLegacyConnKeyWithParts = (key: string, trailingParts: number): boolean =>
+    key.startsWith(`${cleanConn}:`) &&
+    key.slice(cleanConn.length + 1).split(':').length === trailingParts
+  const isTableConnKey = (key: string): boolean => {
+    if (key.startsWith('v2:')) {
+      const parts = key.slice(3).split(':')
+      if (parts.length === 3) {
+        try {
+          return decodeURIComponent(parts[0]) === cleanConn
+        } catch {
+          return false
+        }
+      }
+      return parts.length === 2 && cleanConn === 'v2'
+    }
+    return key === cleanConn || isLegacyConnKeyWithParts(key, 2)
+  }
+  const isConnSchemaKey = (key: string): boolean => {
+    if (key === cleanConn) return true
+    const sepIdx = key.indexOf(':')
+    if (sepIdx < 0) return false
+    const prefix = key.slice(0, sepIdx)
+    if (prefix.includes('%')) {
+      // Percent-encoded connection prefix (owned by the DECODED id, not a literal `%` id).
+      if (prefix === encodedConn) return true
+      try {
+        return decodeURIComponent(prefix) === cleanConn
+      } catch {
+        // Malformed percent sequence: the prefix can only be a literal `%`-containing connection id.
+        return prefix === cleanConn
+      }
+    }
+    return isLegacyConnKeyWithParts(key, 1)
+  }
+  const isDirectConnKey = (key: string): boolean => key === cleanConn
+  const pruneMapWith = (mapKey: string, matcher: (key: string) => boolean): void => {
+    const mapVal = out[mapKey]
+    if (mapVal && typeof mapVal === 'object' && !Array.isArray(mapVal)) {
+      const nextMap: Record<string, unknown> = {}
+      for (const [k, v] of Object.entries(mapVal as Record<string, unknown>)) {
+        if (!matcher(k)) nextMap[k] = v
+      }
+      out[mapKey] = nextMap
+    }
+  }
+  for (const mapKey of ['tableDetails', 'tableDetailsErrors']) {
+    pruneMapWith(mapKey, isTableConnKey)
+  }
+  for (const mapKey of ['schemaObjectsByConnSchema', 'schemaObjectsByKey']) {
+    pruneMapWith(mapKey, isConnSchemaKey)
+  }
+  for (const mapKey of [
+    'schemaObjects',
+    'schemasByConn',
+    'availableSchemasByConn',
+    'defaultSchemaByConn',
+    'schemaObjectsByConn',
+    'selectedSchemaByConn',
+  ]) {
+    pruneMapWith(mapKey, isDirectConnKey)
+  }
+  if (Array.isArray(out.connections)) {
+    out.connections = out.connections.filter(
+      (c) => !c || typeof c !== 'object' || (c as Record<string, unknown>).id !== cleanConn
     )
   }
   return out
@@ -1704,6 +2192,24 @@ function sanitizeUiDataCache(cache: Record<string, unknown>): Record<string, unk
 const uiSessionSnapshotQueues: Record<'panel' | 'studio', ReturnType<typeof createSerializedQueue>> = {
   panel: createSerializedQueue(),
   studio: createSerializedQueue(),
+}
+
+export async function clearUiDataCacheForConnection(connectionId: string): Promise<void> {
+  // Exact id match (validated non-blank, never trimmed) so `' c1 '` cannot prune `'c1'` caches.
+  const cleanConn = typeof connectionId === 'string' && connectionId.trim() ? connectionId : ''
+  if (!cleanConn) return
+  for (const surface of ['panel', 'studio'] as const) {
+    await uiSessionSnapshotQueues[surface].run(async () => {
+      const prev = inMemoryUiSessionSnapshots.get(surface)
+      if (!prev?.dataCache || typeof prev.dataCache !== 'object') return
+      const nextDataCache = pruneConnectionFromUiDataCache(prev.dataCache, cleanConn)
+      inMemoryUiSessionSnapshots.set(surface, {
+        ...prev,
+        dataCache: nextDataCache,
+        updatedAt: Date.now(),
+      })
+    })
+  }
 }
 
 export async function saveUiSessionSnapshot(
@@ -1732,7 +2238,19 @@ export async function saveUiSessionSnapshot(
       typeof input.dataCache === 'object' &&
       !Array.isArray(input.dataCache)
     ) {
-      const mergedCache = sanitizeUiDataCache({ ...(prev.dataCache || {}), ...input.dataCache })
+      const mergedRaw: Record<string, unknown> = { ...(prev.dataCache || {}), ...input.dataCache }
+      for (const replaceKey of [
+        'schemaObjectsByConnSchema',
+        'schemaObjectsByKey',
+        'schemasByConn',
+        'availableSchemasByConn',
+        'defaultSchemaByConn',
+      ] as const) {
+        if (!Object.prototype.hasOwnProperty.call(input.dataCache, replaceKey)) {
+          delete mergedRaw[replaceKey]
+        }
+      }
+      const mergedCache = sanitizeUiDataCache(mergedRaw)
       const bounded = fitResponseWithinOrcaIpcLimit({ dataCache: mergedCache }) as {
         dataCache?: Record<string, unknown> | null
       }
@@ -1848,7 +2366,9 @@ export async function getUiSessionSnapshot(
   updatedAt: number
 }> {
   const mem = inMemoryUiSessionSnapshots.get(surface)
-  let baseView: Record<string, unknown> | null = mem?.viewState ?? null
+  let baseView: Record<string, unknown> | null = mem?.viewState
+    ? stripSecretsFromViewState(mem.viewState)
+    : null
   if (!mem || (!mem.viewState && !mem.dataCache)) {
     const storageKey =
       surface === 'panel' ? 'datanoa.panelViewState' : 'datanoa.studioViewState'
@@ -1880,9 +2400,10 @@ export async function getUiSessionSnapshot(
     reconciledView.updatedAt >= 0
       ? reconciledView.updatedAt
       : 0
+  const cleanDataCache = mem?.dataCache ? sanitizeUiDataCache(mem.dataCache) : null
   const snapshot = {
     viewState: reconciledView,
-    dataCache: mem?.dataCache ?? null,
+    dataCache: cleanDataCache,
     updatedAt: Math.max(mem?.updatedAt ?? 0, viewTs),
   }
   if (reconciledView) {
@@ -2212,6 +2733,9 @@ export function deriveWorkspaceProjectFolder(wsPath?: string, fallbackName?: str
 export async function listWorkspaceScopesForUi(orca: OrcaWorkerApi): Promise<{
   currentScopeId: string
   currentScopeLabel: string
+  contextWorkspaceId?: string
+  currentScopeAlias?: string
+  currentScopeVerified?: true
   workspaces: WorkspaceScopeInfo[]
 }> {
   const workspaces: WorkspaceScopeInfo[] = []
@@ -2223,15 +2747,20 @@ export async function listWorkspaceScopesForUi(orca: OrcaWorkerApi): Promise<{
   }
 
   let ctxId = ''
+  let contextWorkspaceId = ''
+  let currentScopeAlias: string | undefined
+  let currentScopeVerified: true | undefined
   let ctxName = ''
   let ctxBranch = ''
   try {
     const ctx = (await orca.host.call('workspace.readContext')) as {
       workspaceId?: string
+      workspaceListId?: string
       displayName?: string
       branch?: string | null
     } | null
-    if (typeof ctx?.workspaceId === 'string') ctxId = ctx.workspaceId.trim()
+    contextWorkspaceId = normalizeStudioWorkspaceId(ctx?.workspaceId)
+    ctxId = normalizeStudioWorkspaceId(ctx?.workspaceListId) || contextWorkspaceId
     if (typeof ctx?.displayName === 'string') ctxName = ctx.displayName.trim()
     if (typeof ctx?.branch === 'string' && ctx.branch.trim()) ctxBranch = ctx.branch.trim()
   } catch {
@@ -2239,16 +2768,30 @@ export async function listWorkspaceScopesForUi(orca: OrcaWorkerApi): Promise<{
   }
 
   try {
-    const listResult = (await orca.host.call('workspace.list')) as {
-      workspaces?: Array<{
-        id: string
-        path: string
-        name?: string
-        branch?: string | null
-        hostId?: string | null
-      }>
-    } | null
-    const rawList = Array.isArray(listResult?.workspaces) ? listResult.workspaces : []
+    const listResult = (await orca.host.call('workspace.list')) as StudioWorkspaceList | null
+    const rawList = Array.isArray(listResult?.workspaces)
+      ? listResult.workspaces.filter((workspace) => workspace && typeof workspace.id === 'string')
+      : []
+    const canonicalMatches = ctxId ? findWorkspaceMatches(rawList, ctxId, listResult?.truncated) : []
+    const matches = canonicalMatches.length === 0 && contextWorkspaceId && contextWorkspaceId !== ctxId
+      ? rawList.filter((workspace) => workspace.id === contextWorkspaceId)
+      : canonicalMatches
+    if (matches.length === 1) {
+      const matched = matches[0]
+      ctxId = matched.id.trim()
+      if (typeof matched.path === 'string' && matched.path.trim() && isLocalWorkspaceHost(matched.hostId)) {
+        currentScopeVerified = true
+      }
+      if (currentScopeVerified && !listResult?.truncated) {
+        const folderId = matched.kind === 'folder' ? folderWorkspaceIdentity(ctxId) : ''
+        const alias = contextWorkspaceId && contextWorkspaceId !== ctxId
+          ? contextWorkspaceId
+          : folderId && (/^folder:/i.test(ctxId) ? folderId : `folder:${folderId}`)
+        if (alias && !rawList.some((workspace) => workspace !== matched && workspaceIdsMatch(workspace.id, alias))) {
+          currentScopeAlias = alias
+        }
+      }
+    }
     for (const w of rawList) {
       if (!w || typeof w.id !== 'string' || !w.id.trim()) continue
       const id = w.id.trim()
@@ -2283,26 +2826,18 @@ export async function listWorkspaceScopesForUi(orca: OrcaWorkerApi): Promise<{
       exactMatch.isCurrent = true
       currentScopeLabel = `${exactMatch.name}${exactMatch.branch ? ` (${exactMatch.branch})` : ''}`
     } else {
-      const byNameMatch = workspaces.find(
-        (w) =>
-          Boolean(ctxName) &&
-          w.name === ctxName &&
-          (!ctxBranch || !w.branch || w.branch === ctxBranch)
-      )
       const readableName =
         ctxName ||
-        byNameMatch?.name ||
         ctxId.replace(/^folder:[0-9a-f-]+$/i, 'Current Workspace')
-      const readableBranch = ctxBranch || byNameMatch?.branch
+      const readableBranch = ctxBranch || undefined
       currentScopeLabel = `${readableName}${readableBranch ? ` (${readableBranch})` : ''}`
-      const projectFolder = deriveWorkspaceProjectFolder(byNameMatch?.path, readableName)
+      const projectFolder = deriveWorkspaceProjectFolder(undefined, readableName)
       workspaces.unshift({
         id: ctxId,
         name: readableName,
         branch: readableBranch,
-        path: byNameMatch?.path,
         projectFolder,
-        label: `${currentScopeLabel}${byNameMatch?.path ? ` — ${byNameMatch.path}` : ''}`,
+        label: currentScopeLabel,
         isCurrent: true,
       })
     }
@@ -2314,7 +2849,12 @@ export async function listWorkspaceScopesForUi(orca: OrcaWorkerApi): Promise<{
     }
   }
 
-  return { currentScopeId, currentScopeLabel, workspaces }
+  return {
+    currentScopeId, currentScopeLabel, workspaces,
+    ...(contextWorkspaceId ? { contextWorkspaceId } : {}),
+    ...(currentScopeAlias ? { currentScopeAlias } : {}),
+    ...(currentScopeVerified ? { currentScopeVerified } : {}),
+  }
 }
 
 const MAX_PICKER_ENTRIES = 500
@@ -2798,7 +3338,7 @@ function sliceUtf16Safe(text: string, maxChars: number): string {
   return text.slice(0, cut)
 }
 
-function compactCellValue(value: unknown, maxChars: number): { value: unknown; changed: boolean } {
+export function compactCellValue(value: unknown, maxChars: number): { value: unknown; changed: boolean } {
   if (typeof value === 'string') {
     if (value.length > maxChars) {
       const prefix = sliceUtf16Safe(value, maxChars)
@@ -2824,6 +3364,37 @@ function compactCellValue(value: unknown, maxChars: number): { value: unknown; c
     }
   }
   return { value, changed: false }
+}
+
+function findMaxCompactableCellChars(
+  rows: unknown[],
+  exemptNames?: ReadonlySet<string>,
+  exemptIndices?: ReadonlySet<number>
+): number {
+  let maxChars = 0
+  for (const row of rows) {
+    if (Array.isArray(row)) {
+      for (let idx = 0; idx < row.length; idx++) {
+        if (exemptIndices?.has(idx)) continue
+        const cell = row[idx]
+        if (typeof cell === 'string') {
+          if (cell.length > maxChars) maxChars = cell.length
+        } else if (cell !== null && typeof cell === 'object') {
+          return Number.POSITIVE_INFINITY
+        }
+      }
+    } else if (row && typeof row === 'object') {
+      for (const [k, v] of Object.entries(row as Record<string, unknown>)) {
+        if (exemptNames?.has(k)) continue
+        if (typeof v === 'string') {
+          if (v.length > maxChars) maxChars = v.length
+        } else if (v !== null && typeof v === 'object') {
+          return Number.POSITIVE_INFINITY
+        }
+      }
+    }
+  }
+  return maxChars
 }
 
 function compactRowsStrings(
@@ -2952,28 +3523,6 @@ export function isPlainRecord(value: unknown): value is Record<string, unknown> 
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 }
 
-const V2_TABLE_KEY_COMPONENT_RE = /[:%|]|^\s|\s$/
-
-export function buildInjectiveTableDisplayKey(
-  connectionId: string,
-  schema: string | undefined,
-  table: string
-): string {
-  const rawConn = connectionId == null ? '' : String(connectionId)
-  const conn = rawConn.trim().length > 0 ? rawConn : 'none'
-  const sch = schema == null ? '' : String(schema)
-  const tbl = table == null ? '' : String(table)
-  if (
-    conn === 'v2' ||
-    V2_TABLE_KEY_COMPONENT_RE.test(conn) ||
-    V2_TABLE_KEY_COMPONENT_RE.test(sch) ||
-    V2_TABLE_KEY_COMPONENT_RE.test(tbl)
-  ) {
-    return `v2:${encodeURIComponent(conn)}:${encodeURIComponent(sch)}:${encodeURIComponent(tbl)}`
-  }
-  return `${conn}:${sch}:${tbl}`
-}
-
 function safeDecodeUriComponent(part: string): string {
   try {
     return decodeURIComponent(part)
@@ -3009,18 +3558,24 @@ export function normalizeMigratedTableDisplayKey(rawKey: string): string {
 export function belongsToConnectionKey(key: string, connectionId: string): boolean {
   if (!key || !connectionId) return false
   if (key.startsWith('v2:')) {
-    const secondColon = key.indexOf(':', 3)
-    if (secondColon <= 3) return false
-    const rawConn = key.slice(3, secondColon)
-    if (rawConn === encodeURIComponent(connectionId)) return true
-    try {
-      return decodeURIComponent(rawConn) === connectionId
-    } catch {
-      // Ignore malformed percent-encoding
-      return false
+    const parts = key.slice(3).split(':')
+    if (parts.length === 3) {
+      const rawConn = parts[0]
+      if (rawConn === encodeURIComponent(connectionId)) return true
+      try {
+        return decodeURIComponent(rawConn) === connectionId
+      } catch {
+        // Ignore malformed percent-encoding
+        return false
+      }
     }
+    return parts.length === 2 && connectionId === 'v2'
   }
-  return key === connectionId || key.startsWith(`${connectionId}:`)
+  if (key === connectionId) return true
+  if (!key.startsWith(`${connectionId}:`)) return false
+  // Legacy non-v2 table keys have exact 3-part `${conn}:${schema}:${table}` shape (2 trailing segments),
+  // so deleting `'a'` never collides with `'a:b:public:orders'`.
+  return key.slice(connectionId.length + 1).split(':').length === 2
 }
 
 const DEFAULT_LATEST_WINS_DEBOUNCE_MS = 120
@@ -3457,9 +4012,29 @@ export function fitResponseWithinOrcaIpcLimit<T>(
       ? (rec.resultSets as Array<Record<string, unknown>>)
       : null
     const { exemptNames, exemptIndices } = resolvePrimaryKeyExemptions(rec)
+    let maxCompactableChars = origRows
+      ? findMaxCompactableCellChars(origRows, exemptNames, exemptIndices)
+      : 0
+    if (origResultSets && maxCompactableChars !== Number.POSITIVE_INFINITY) {
+      for (const rs of origResultSets) {
+        if (rs && typeof rs === 'object' && Array.isArray(rs.rows)) {
+          const rsExempt = resolvePrimaryKeyExemptions(rs)
+          const rsMax = findMaxCompactableCellChars(
+            rs.rows as unknown[],
+            rsExempt.exemptNames,
+            rsExempt.exemptIndices
+          )
+          if (rsMax > maxCompactableChars) maxCompactableChars = rsMax
+          if (maxCompactableChars === Number.POSITIVE_INFINITY) break
+        }
+      }
+    }
+
     const charTiers = [8192, 4096, 2048, 1024, 512, 256, 128, 64, 32]
+    let knownBytes: number | null = null
 
     for (const maxChars of charTiers) {
+      if (maxChars >= maxCompactableChars) continue
       let compactedAny = false
       if (origRows) {
         const res = compactRowsStrings(origRows, maxChars, exemptNames, exemptIndices)
@@ -3485,10 +4060,10 @@ export function fitResponseWithinOrcaIpcLimit<T>(
           return rs
         })
       }
-      if (compactedAny) {
-        rec.truncated = true
-      }
-      if (measureJsonBytes(rec) <= maxBytes) {
+      if (!compactedAny) continue
+      rec.truncated = true
+      knownBytes = measureJsonBytes(rec)
+      if (knownBytes <= maxBytes) {
         return rec as T
       }
     }
@@ -3507,8 +4082,8 @@ export function fitResponseWithinOrcaIpcLimit<T>(
       )
     }
 
+    let curBytes = knownBytes ?? measureJsonBytes(rec)
     while (compactedRows.length > 0 || totalNestedRows() > 0) {
-      const curBytes = measureJsonBytes(rec)
       if (curBytes <= maxBytes) break
       const ratio = maxBytes / curBytes
 
@@ -3549,25 +4124,34 @@ export function fitResponseWithinOrcaIpcLimit<T>(
         })
         rec.resultSets = compactedResultSets
         rec.truncated = true
-        if (!shrunkAny && measureJsonBytes(rec) > maxBytes) {
+        curBytes = measureJsonBytes(rec)
+        if (!shrunkAny && curBytes > maxBytes) {
           compactedResultSets = []
           rec.resultSets = []
+          curBytes = measureJsonBytes(rec)
           break
         }
+        continue
       }
+      curBytes = measureJsonBytes(rec)
     }
-    if (measureJsonBytes(rec) > maxBytes && Array.isArray(rec.resultSets)) {
+    if (curBytes <= maxBytes) {
+      return rec as T
+    }
+    if (Array.isArray(rec.resultSets)) {
       rec.resultSets = (rec.resultSets as Array<Record<string, unknown>>).map((rs) => {
         if (!isPlainRecord(rs) || !isPlainRecord(rs.explainPlan)) return rs
         const copy = { ...rs }
         compactExplainPlanInRecord(copy, maxBytes)
         return copy
       })
+      curBytes = measureJsonBytes(rec)
     }
-    if (measureJsonBytes(rec) > maxBytes && isPlainRecord(rec.explainPlan)) {
+    if (curBytes > maxBytes && isPlainRecord(rec.explainPlan)) {
       compactExplainPlanInRecord(rec, maxBytes)
+      curBytes = measureJsonBytes(rec)
     }
-    if (measureJsonBytes(rec) <= maxBytes) {
+    if (curBytes <= maxBytes) {
       return rec as T
     }
   }

@@ -160,6 +160,9 @@ function formatSqlUpdateRows(
         return `${qPk} = ${formatSqlLiteral(pkVal, dialect)}`
       })
       .join(' AND ')
+    if (dialect === 'clickhouse') {
+      return `ALTER TABLE ${qTable} UPDATE ${setSql} WHERE ${whereSql};`
+    }
     return `UPDATE ${qTable} SET ${setSql} WHERE ${whereSql};`
   })
 

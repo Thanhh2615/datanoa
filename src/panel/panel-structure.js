@@ -21,8 +21,14 @@ import {
   updateButtonLoadingLabel,
   createElapsedTimer,
   syncSelectTooltip,
+  enhanceCollapsibleSelectDropdown,
 } from './panel-utils.js'
+import { createComboPopoverController } from '../shared-combo-popover.js'
 import { formatNumber, t } from '../shared-i18n.js'
+import {
+  getSchemaReadOnlyNotice,
+  isStructureEditableDriver,
+} from '../shared-driver-capabilities.js'
 
 const MSSQL_PANEL_TYPE_SUGGESTIONS = [
   'INT',
@@ -66,8 +72,7 @@ export function canEditDriverStructure(details, conn) {
     Boolean(details) &&
     details.kind !== 'view' &&
     details.kind !== 'materialized_view' &&
-    conn?.driver !== 'redis' &&
-    conn?.driver !== 'mongodb' &&
+    isStructureEditableDriver(conn?.driver) &&
     !conn?.readOnly
   )
 }
@@ -92,129 +97,41 @@ export function createPanelStructureController(ctx) {
     loadTablePage,
   } = ctx
 
-  let activePanelComboPop = null
-  let activePanelComboOwner = null
-  let activePanelComboCleanup = null
+  const panelComboController = createComboPopoverController({
+    classes: {
+      wrap: 'struct-combo-wrap',
+      input: 'struct-cell-input',
+      toggle: 'struct-combo-toggle',
+      popover: 'struct-combo-popover',
+      head: 'struct-combo-head',
+      search: 'input struct-combo-search',
+      list: 'struct-combo-list',
+      item: 'struct-combo-item',
+      itemCurrent: 'is-current',
+      itemActive: 'active',
+      empty: 'struct-combo-empty',
+    },
+    toggleTitle: () => t('panel.struct.chooseTypeTitle'),
+    searchThreshold: 6,
+    maxHeight: 256,
+    minWidth: 184,
+    vwFallback: 400,
+    vhFallback: 600,
+  })
   let pendingMigrationPlan = null
 
   function closePanelComboPopover() {
-    if (activePanelComboCleanup) {
-      activePanelComboCleanup()
-      activePanelComboCleanup = null
-    }
-    if (activePanelComboPop) {
-      activePanelComboPop.remove()
-      activePanelComboPop = null
-    }
-    activePanelComboOwner = null
+    panelComboController.close()
   }
 
   function createPanelComboInput(initialVal, items, disabled, onChange) {
-    const wrap = document.createElement('div')
-    wrap.className = 'struct-combo-wrap'
-    const inp = document.createElement('input')
-    inp.type = 'text'
-    inp.className = 'struct-cell-input'
-    inp.value = initialVal
-    inp.disabled = Boolean(disabled)
-    inp.addEventListener('input', () => onChange(inp.value))
-
-    const btn = document.createElement('button')
-    btn.type = 'button'
-    btn.className = 'struct-combo-toggle'
-    btn.tabIndex = -1
-    btn.disabled = Boolean(disabled)
-    btn.title = t('panel.struct.chooseTypeTitle')
-    btn.textContent = '▾'
-
-    const openPop = () => {
-      if (inp.disabled) return
-      if (activePanelComboPop) {
-        const wasSameOwner = activePanelComboOwner === wrap
-        closePanelComboPopover()
-        if (wasSameOwner) return
-      }
-      const pop = document.createElement('div')
-      pop.className = 'struct-combo-popover'
-      const curUpper = inp.value.trim().toUpperCase()
-      for (const item of items) {
-        const optBtn = document.createElement('button')
-        optBtn.type = 'button'
-        optBtn.className = `struct-combo-item${item.toUpperCase() === curUpper ? ' active' : ''}`
-        optBtn.textContent = item
-        optBtn.title = item
-        optBtn.addEventListener('mousedown', (e) => {
-          e.preventDefault()
-          e.stopPropagation()
-          inp.value = item
-          onChange(item)
-          closePanelComboPopover()
-        })
-        pop.appendChild(optBtn)
-      }
-      pop.style.visibility = 'hidden'
-      pop.style.left = '6px'
-      pop.style.top = '6px'
-      document.body.appendChild(pop)
-      activePanelComboPop = pop
-      activePanelComboOwner = wrap
-
-      const rect = wrap.getBoundingClientRect()
-      const vh = window.innerHeight || 600
-      const vw = window.innerWidth || 400
-      const minW = Math.min(Math.max(136, Math.round(rect.width)), Math.max(120, vw - 12))
-      pop.style.minWidth = `${minW}px`
-      pop.style.maxWidth = `${Math.max(120, vw - 12)}px`
-
-      const popRect = pop.getBoundingClientRect()
-      const actualW = Math.min(Math.ceil(popRect.width || minW), Math.max(120, vw - 12))
-      const desiredH = Math.min(210, Math.ceil(popRect.height || items.length * 25 + 8))
-      const spaceBelow = Math.max(0, Math.floor(vh - rect.bottom - 8))
-      const spaceAbove = Math.max(0, Math.floor(rect.top - 8))
-      const openAbove = spaceBelow < desiredH && spaceAbove > spaceBelow
-      const availH = openAbove ? spaceAbove : spaceBelow
-      const maxH = Math.max(56, Math.min(210, availH))
-      const usedH = Math.min(desiredH, maxH)
-      const top = openAbove
-        ? Math.max(6, Math.round(rect.top - usedH - 2))
-        : Math.max(6, Math.min(Math.round(rect.bottom + 2), Math.max(6, vh - usedH - 6)))
-      const left = Math.max(6, Math.min(Math.round(rect.left), Math.max(6, vw - actualW - 6)))
-      pop.style.maxHeight = `${maxH}px`
-      pop.style.top = `${top}px`
-      pop.style.left = `${left}px`
-      pop.style.visibility = ''
-
-      const onDocDown = (ev) => {
-        if (wrap.contains(ev.target) || pop.contains(ev.target)) return
-        closePanelComboPopover()
-      }
-      const onAnyScroll = (ev) => {
-        if (
-          ev.target &&
-          (ev.target === pop || (ev.target instanceof Node && pop.contains(ev.target)))
-        ) {
-          return
-        }
-        closePanelComboPopover()
-      }
-      const onWinResize = () => closePanelComboPopover()
-      window.addEventListener('mousedown', onDocDown, true)
-      document.addEventListener('scroll', onAnyScroll, true)
-      window.addEventListener('resize', onWinResize)
-      activePanelComboCleanup = () => {
-        window.removeEventListener('mousedown', onDocDown, true)
-        document.removeEventListener('scroll', onAnyScroll, true)
-        window.removeEventListener('resize', onWinResize)
-      }
-    }
-
-    btn.addEventListener('click', (e) => {
-      e.preventDefault()
-      e.stopPropagation()
-      openPop()
+    const { wrap, input } = panelComboController.createInput({
+      value: initialVal,
+      items,
+      disabled,
+      onChange,
     })
-    wrap.append(inp, btn)
-    return { wrap, inp }
+    return { wrap, inp: input }
   }
 
   function buildPanelMigrationSql(draft, driver) {
@@ -259,10 +176,24 @@ export function createPanelStructureController(ctx) {
   }
 
   function refreshPanelStructStageBar() {
-    const draft = state.structDraft
-    const count = countPanelStructChanges(draft)
     const activeConn = getActiveConn()
+    const detailsKey =
+      state.activeConnectionId && state.activeTable
+        ? makeTableKey(state.activeConnectionId, state.activeTable, state.activeSchema)
+        : null
+    const details = detailsKey ? state.tableDetails[detailsKey] : null
+    if (!canEditDriverStructure(details, activeConn)) {
+      const valBanner = $('structValidationBanner')
+      const valText = $('structValidationText')
+      if (valBanner) valBanner.hidden = true
+      if (valText) valText.textContent = ''
+      const previewDrawer = $('structPreviewDrawer')
+      if (previewDrawer) previewDrawer.hidden = true
+      return
+    }
+    const draft = state.structDraft
     const driver = activeConn?.driver || 'sqlite'
+    const count = countPanelStructChanges(draft, driver)
     const plan = validatePanelStructDraft(draft, driver)
     const titleInp = $('structureTableNameInput')
     if (titleInp && draft) {
@@ -351,7 +282,14 @@ export function createPanelStructureController(ctx) {
       return
     }
     const driver = conn?.driver || 'sqlite'
-    const count = countPanelStructChanges(state.structDraft)
+    if (!isStructureEditableDriver(driver)) {
+      reportStructureConnectionError(
+        state.activeConnectionId,
+        t('panel.core.errMigrationUnsupported', { driver })
+      )
+      return
+    }
+    const count = countPanelStructChanges(state.structDraft, driver)
     if (count === 0) return
     const plan = validatePanelStructDraft(state.structDraft, driver)
     const pinnedPlan = {
@@ -397,9 +335,11 @@ export function createPanelStructureController(ctx) {
       state.structDraft.foreignKeys.some((f) => f.status === 'deleted')
     setButtonLoading(execBtn, false)
     execBtn.disabled = !pinnedPlan.valid || pinnedPlan.statements.length === 0
-    execBtn.textContent = pinnedPlan.valid
-      ? t('panel.modals.migrationExecute')
-      : t('panel.struct.fixErrorsToApply')
+    const execKey = pinnedPlan.valid
+      ? 'panel.modals.migrationExecute'
+      : 'panel.struct.fixErrorsToApply'
+    execBtn.setAttribute('data-i18n', execKey)
+    execBtn.textContent = t(execKey)
     execBtn.className = `btn btn-sm ${hasDestructive ? 'btn-danger-solid' : 'btn-primary'}`
     if ($('cancelMigrationBtn')) $('cancelMigrationBtn').disabled = false
     if ($('copyMigrationSqlModalBtn')) $('copyMigrationSqlModalBtn').disabled = false
@@ -431,7 +371,10 @@ export function createPanelStructureController(ctx) {
               errors: pinnedPlan.errors.join('\n• '),
             })
             execBtn.disabled = true
-            execBtn.textContent = t('panel.struct.fixErrorsToApply')
+            execBtn.setAttribute('data-i18n', 'panel.struct.fixErrorsToApply')
+            if (!execBtn.classList.contains('is-loading') && execBtn.getAttribute('aria-busy') !== 'true') {
+              execBtn.textContent = t('panel.struct.fixErrorsToApply')
+            }
           }
         })
         .catch(() => {})
@@ -547,7 +490,7 @@ export function createPanelStructureController(ctx) {
           'success'
         )
         savePanelViewState()
-        await loadSchema(targetConnId)
+        await loadSchema(targetConnId, { force: true, forceRefresh: true })
         if (
           state.activeConnectionId === targetConnId &&
           state.activeTable === expectedTableAfter &&
@@ -567,7 +510,7 @@ export function createPanelStructureController(ctx) {
         } else {
           showBanner(formatConnectionScopedMessage(getConnById(targetConnId), successMsg), 'success')
         }
-        void loadSchema(targetConnId)
+        void loadSchema(targetConnId, { force: true, forceRefresh: true })
       }
     } catch (err) {
       stopTimer()
@@ -595,7 +538,7 @@ export function createPanelStructureController(ctx) {
           driver === 'oracle' ||
           driver === 'clickhouse')
       if (ddlDispatched && getConnById(targetConnId)) {
-        void loadSchema(targetConnId)
+        void loadSchema(targetConnId, { force: true, forceRefresh: true })
         if (
           state.activeConnectionId === targetConnId &&
           state.activeTable === targetTable &&
@@ -627,6 +570,8 @@ export function createPanelStructureController(ctx) {
         $('structureContent').hidden = false
         const structToolbar = $('structureToolbar')
         if (structToolbar) structToolbar.hidden = true
+        const roNote = $('structureReadOnlyNote')
+        if (roNote) roNote.hidden = true
         const valBanner = $('structValidationBanner')
         if (valBanner) valBanner.hidden = true
         const previewDrawer = $('structPreviewDrawer')
@@ -793,6 +738,27 @@ export function createPanelStructureController(ctx) {
       titleInp.value = state.structDraft.tableName
     }
 
+    const roNote = $('structureReadOnlyNote')
+    if (roNote) {
+      const note = canEditStructure
+        ? null
+        : getSchemaReadOnlyNotice({
+            driver: activeConn?.driver,
+            kind: details.kind,
+            readOnly: Boolean(activeConn?.readOnly),
+          })
+      if (!note) {
+        roNote.hidden = true
+      } else {
+        roNote.dataset.tone = note.tone
+        const roTitle = $('structureReadOnlyTitle')
+        const roDetail = $('structureReadOnlyDetail')
+        if (roTitle) roTitle.textContent = t(note.titleKey, note.titleParams)
+        if (roDetail) roDetail.textContent = t(note.detailKey, note.detailParams)
+        roNote.hidden = false
+      }
+    }
+
     const kv = $('structureKv')
     kv.textContent = ''
     const kvData = [
@@ -855,10 +821,12 @@ export function createPanelStructureController(ctx) {
 
     if (!canEditStructure) {
       for (const c of details.columns) {
+        const colTypeLabel =
+          c.nativeType && c.nativeType !== '_id' ? c.nativeType : c.type || c.nativeType || ''
         const tr = document.createElement('tr')
         const vals = [
           c.name,
-          c.nativeType || c.type,
+          colTypeLabel,
           c.isPrimaryKey ? 'PK' : '', // i18n-ignore: Primary key SQL token
           c.nullable ? t('panel.struct.nullableYes') : t('panel.struct.nullableNo'),
           c.defaultValue ?? 'NULL', // i18n-ignore: SQL NULL default literal
@@ -1293,6 +1261,13 @@ export function createPanelStructureController(ctx) {
           })
 
           row1.append(colSel, refTblComboWrap, refColInp)
+          if (activeCols.length > 6) {
+            enhanceCollapsibleSelectDropdown(colSel, {
+              tooltipPrefix: t('panel.struct.thColumn'),
+              popoverMinWidth: 200,
+              popoverMaxHeight: 260,
+            })
+          }
 
           const row2 = document.createElement('div')
           row2.className = 'input-group'
@@ -1361,7 +1336,7 @@ export function createPanelStructureController(ctx) {
   }
 
   function isPanelComboOpen() {
-    return Boolean(activePanelComboPop)
+    return panelComboController.isOpen()
   }
 
   return {

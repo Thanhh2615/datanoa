@@ -36,7 +36,9 @@ import {
   buildCombinedAbortSignal,
   createUnsupportedTransactionError,
   createUnsupportedTransactionState,
+  formatHttpRateLimitMessage,
   runDriverConnectionTest,
+  sanitizeHttpRetryAfter,
 } from '../common/driver'
 import { validateD1EndpointUrl } from '../common/connection-uri'
 import type { DriverTlsOptions } from '../common/tls-and-tunnel'
@@ -69,16 +71,27 @@ import {
 
 const D1_HTTP_TIMEOUT_MS = 30_000
 const MAX_D1_RESPONSE_BYTES = 32 * 1024 * 1024
+const MCP_D1_HTTP_TIMEOUT_MS = 10_000
+const MAX_MCP_D1_RESPONSE_BYTES = 1024 * 1024
+
+function createD1ResponseTooLargeError(maxBytes: number): DatabaseDriverError {
+  return new DatabaseDriverError(
+    `Cloudflare D1 response exceeded maximum size of ${maxBytes} bytes`,
+    'D1_RESPONSE_TOO_LARGE',
+    'd1'
+  )
+}
 
 async function readBoundedD1ResponseText(response: Response, maxBytes: number): Promise<string> {
+  const declared = Number(response.headers?.get?.('content-length'))
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await response.body?.cancel?.().catch(() => {})
+    throw createD1ResponseTooLargeError(maxBytes)
+  }
   if (!response.body || typeof response.body.getReader !== 'function') {
     const text = await response.text()
     if (Buffer.byteLength(text, 'utf8') > maxBytes) {
-      throw new DatabaseDriverError(
-        `Cloudflare D1 response exceeded maximum size of ${maxBytes} bytes`,
-        'D1_RESPONSE_TOO_LARGE',
-        'd1'
-      )
+      throw createD1ResponseTooLargeError(maxBytes)
     }
     return text
   }
@@ -93,11 +106,7 @@ async function readBoundedD1ResponseText(response: Response, maxBytes: number): 
         total += value.byteLength
         if (total > maxBytes) {
           await reader.cancel().catch(() => {})
-          throw new DatabaseDriverError(
-            `Cloudflare D1 response exceeded maximum size of ${maxBytes} bytes`,
-            'D1_RESPONSE_TOO_LARGE',
-            'd1'
-          )
+          throw createD1ResponseTooLargeError(maxBytes)
         }
         chunks.push(value)
       }
@@ -108,23 +117,63 @@ async function readBoundedD1ResponseText(response: Response, maxBytes: number): 
   return Buffer.concat(chunks, total).toString('utf8')
 }
 
-function sendD1HttpsPost(
+function sendD1HttpsRequest(
   url: URL,
+  method: 'GET' | 'POST',
   headers: Record<string, string>,
-  body: string,
+  body: string | undefined,
   tlsOptions: tls.ConnectionOptions,
   signal: AbortSignal,
-  maxBytes: number
-): Promise<{ text: string; ok: boolean; status: number }> {
+  maxBytes: number,
+  onDispatch?: () => void
+): Promise<{ text: string; ok: boolean; status: number; retryAfter?: string }> {
   return new Promise((resolve, reject) => {
+    let settled = false
+    let dispatched = false
+    let onConfirmed4xx: (() => void) | null = null
+    const fail = (err: unknown) => {
+      if (settled) return
+      settled = true
+      reject(err)
+    }
     const req = https.request(
       url,
-      { method: 'POST', headers, ...tlsOptions, agent: false, signal },
+      { ...tlsOptions, method, headers, agent: false, signal },
       (res) => {
+        markDispatched()
+        if (settled) return
         const status = res.statusCode ?? 0
-        if (status >= 300 && status < 400) {
+        const confirmedClientRejection = status >= 400 && status < 500 && status !== 408
+        const resolveConfirmedClientError = (rawText = '') => {
+          if (settled) return
+          settled = true
           res.destroy()
-          reject(
+          req.destroy()
+          resolve({
+            text: rawText,
+            ok: false,
+            status,
+            retryAfter: sanitizeHttpRetryAfter(res.headers['retry-after']),
+          })
+        }
+        const stop = (err: DatabaseDriverError) => {
+          fail(err)
+          res.destroy()
+          req.destroy()
+        }
+        const chunks: Buffer[] = []
+        let total = 0
+        if (confirmedClientRejection) {
+          onConfirmed4xx = () => {
+            resolveConfirmedClientError(Buffer.concat(chunks, total).toString('utf8'))
+          }
+        }
+        res.on('error', (err) => {
+          if (onConfirmed4xx) onConfirmed4xx()
+          else fail(err)
+        })
+        if (status >= 300 && status < 400) {
+          stop(
             new DatabaseDriverError(
               `Cloudflare D1 HTTP redirect (HTTP ${status}) was blocked to protect credentials`,
               'D1_ERROR',
@@ -133,49 +182,174 @@ function sendD1HttpsPost(
           )
           return
         }
-        const chunks: Buffer[] = []
-        let total = 0
-        let aborted = false
+        const rawLength = res.headers['content-length']
+        const declaredLength = typeof rawLength === 'string' ? Number(rawLength) : NaN
+        if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+          if (onConfirmed4xx) {
+            resolveConfirmedClientError('')
+            return
+          }
+          stop(createD1ResponseTooLargeError(maxBytes))
+          return
+        }
         res.on('data', (chunk: Buffer | string) => {
-          if (aborted) return
+          if (settled) return
           const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8')
           total += buf.byteLength
           if (total > maxBytes) {
-            aborted = true
-            res.destroy()
-            req.destroy()
-            reject(
-              new DatabaseDriverError(
-                `Cloudflare D1 response exceeded maximum size of ${maxBytes} bytes`,
-                'D1_RESPONSE_TOO_LARGE',
-                'd1'
-              )
-            )
+            if (onConfirmed4xx) {
+              const room = Math.max(0, maxBytes - (total - buf.byteLength))
+              const prefix = room > 0 ? Buffer.concat([...chunks, buf.subarray(0, room)]).toString('utf8') : Buffer.concat(chunks).toString('utf8')
+              resolveConfirmedClientError(prefix)
+              return
+            }
+            stop(createD1ResponseTooLargeError(maxBytes))
             return
           }
           chunks.push(buf)
         })
-        res.on('error', (err) => {
-          if (!aborted) reject(err)
+        res.on('close', () => {
+          if (!settled && !res.complete) {
+            if (onConfirmed4xx) onConfirmed4xx()
+            else fail(new Error('Cloudflare D1 HTTPS response closed prematurely'))
+          }
         })
         res.on('end', () => {
-          if (aborted) return
+          if (settled) return
+          settled = true
           resolve({
             text: Buffer.concat(chunks, total).toString('utf8'),
             ok: status >= 200 && status < 300,
             status,
+            retryAfter: sanitizeHttpRetryAfter(res.headers['retry-after']),
           })
         })
       }
     )
-    req.on('error', reject)
-    req.end(body)
+    const markDispatched = () => {
+      if (dispatched || settled) return
+      dispatched = true
+      try {
+        onDispatch?.()
+      } catch (err) {
+        fail(err)
+        req.destroy()
+      }
+    }
+    if (typeof req.on === 'function') {
+      req.on('socket', (socket: NodeJS.EventEmitter) => {
+        if (typeof socket?.once === 'function') {
+          socket.once(url.protocol === 'https:' ? 'secureConnect' : 'connect', markDispatched)
+        }
+      })
+      req.on('error', (err) => {
+        if (onConfirmed4xx) onConfirmed4xx()
+        else fail(err)
+      })
+    }
+    if (method === 'GET') req.end()
+    else req.end(body ?? '')
   })
 }
+
+interface D1HttpResponse {
+  rawText: string
+  responseOk: boolean
+  responseStatus: number
+  retryAfter?: string
+}
+
+interface D1HttpOptions {
+  timeoutMs?: number
+  maxBytes?: number
+  forceNodeHttps?: boolean
+  onDispatch?: () => void
+}
+
+async function sendD1HttpRequest(
+  url: string,
+  method: 'GET' | 'POST',
+  headers: Record<string, string>,
+  body: string | undefined,
+  signal?: AbortSignal,
+  options?: D1HttpOptions & { tlsOptions?: tls.ConnectionOptions }
+): Promise<D1HttpResponse> {
+  const { timeoutMs, maxBytes = MAX_D1_RESPONSE_BYTES, tlsOptions, forceNodeHttps } = options ?? {}
+  const effectiveTimeoutMs =
+    typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? timeoutMs
+      : D1_HTTP_TIMEOUT_MS
+  const combinedSignal = buildCombinedAbortSignal(effectiveTimeoutMs, signal)
+  try {
+    if (tlsOptions !== undefined || forceNodeHttps) {
+      const endpoint = new URL(url)
+      if (endpoint.protocol !== 'https:') {
+        throw new DatabaseDriverError(
+          'Refusing to send Cloudflare D1 request over plaintext HTTP when TLS options are explicitly configured.',
+          'TLS_REQUIRED',
+          'd1'
+        )
+      }
+      const res = await sendD1HttpsRequest(
+        endpoint, method, headers, body, tlsOptions ?? { rejectUnauthorized: true }, combinedSignal, maxBytes, options?.onDispatch
+      )
+      return {
+        rawText: res.text, responseOk: res.ok, responseStatus: res.status, retryAfter: res.retryAfter,
+      }
+    }
+    options?.onDispatch?.()
+    const response = await fetch(url, { method, headers, body, signal: combinedSignal, redirect: 'error' })
+    const retryAfter = sanitizeHttpRetryAfter(response.headers?.get?.('retry-after'))
+    if (response.status >= 400 && response.status < 500 && response.status !== 408) {
+      let rawText = ''
+      try {
+        rawText = await readBoundedD1ResponseText(response, maxBytes)
+      } catch {
+        await response.body?.cancel?.().catch(() => {})
+      }
+      return {
+        rawText,
+        responseOk: false,
+        responseStatus: response.status,
+        retryAfter,
+      }
+    }
+    return {
+      rawText: await readBoundedD1ResponseText(response, maxBytes),
+      responseOk: response.ok,
+      responseStatus: response.status,
+      retryAfter,
+    }
+  } catch (err: unknown) {
+    if (err instanceof DatabaseDriverError) throw err
+    if (signal?.aborted) {
+      throw new DatabaseDriverError('Query execution was cancelled', 'cancelled', 'd1', err)
+    }
+    const errName = isRecord(err) ? err.name : undefined
+    if (errName === 'TimeoutError' || errName === 'AbortError') {
+      throw new DatabaseDriverError(
+        `Cloudflare D1 HTTP request timed out after ${effectiveTimeoutMs}ms`,
+        'TIMEOUT',
+        'd1',
+        err
+      )
+    }
+    throw new DatabaseDriverError(
+      scrubDriverErrorText(err instanceof Error ? err.message : '') || 'Cloudflare D1 HTTP request failed',
+      'CONNECTION_FAILED',
+      'd1',
+      err
+    )
+  }
+}
+
 const D1_UNSUPPORTED_TX_REASON =
   'Cloudflare D1 HTTP API executes stateless requests without interactive multi-statement transactions'
 const D1_DEFAULT_API_ORIGIN = 'https://api.cloudflare.com/client/v4'
 const D1_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/
+const D1_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const D1_DATABASE_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/
+const D1_QUERY_ENDPOINT_RE = /^https:\/\/api\.cloudflare\.com\/client\/v4\/accounts\/([^/]+)\/d1\/database\/([^/]+)\/query$/
 const D1_MAX_PARAMS_PER_STATEMENT = 100
 const D1_MAX_SQL_BYTES = 100 * 1024
 const D1_SAFE_SQL_BYTES = 90_000
@@ -219,6 +393,7 @@ function parseD1Envelope(rawText: string): {
   success?: boolean
   errors: string[]
   result?: unknown
+  resultInfo?: unknown
 } {
   let parsed: unknown
   try {
@@ -232,26 +407,79 @@ function parseD1Envelope(rawText: string): {
   if (parsed.success !== undefined && typeof parsed.success !== 'boolean') {
     throw protocolError('Cloudflare D1 returned a non-boolean success flag')
   }
-  return { success: parsed.success, errors: errorMessages(parsed.errors), result: parsed.result }
+  return {
+    success: parsed.success,
+    errors: errorMessages(parsed.errors),
+    result: parsed.result,
+    resultInfo: parsed.result_info,
+  }
 }
 
-function validateMutationResultPayload(value: unknown): D1QueryResultPayload {
+interface D1ErrorEnvelope {
+  errors: string[]
+  codes: number[]
+}
+
+function parseD1ErrorEnvelopeSafe(rawText: string): D1ErrorEnvelope | null {
+  let parsed: unknown
+  try {
+    parsed = parseJsonPreservingBigInts(rawText)
+  } catch {
+    return null
+  }
+  if (!isRecord(parsed) || !Array.isArray(parsed.errors)) return null
+  const codes: number[] = []
+  for (const item of parsed.errors) {
+    if (isRecord(item) && typeof item.code === 'number' && Number.isInteger(item.code)) {
+      codes.push(item.code)
+    }
+  }
+  return { errors: errorMessages(parsed.errors), codes }
+}
+
+function formatD1HttpErrorMessage(
+  status: number,
+  detail: string,
+  rawText: string,
+  retryAfter?: string,
+  databaseRef?: string,
+  allowRawFallback = true
+): string {
+  if (status === 401 || status === 403) {
+    return 'Cloudflare D1 authentication failed. Check your API token and Account ID.'
+  }
+  if (status === 404) {
+    return databaseRef
+      ? `Cloudflare D1 database "${databaseRef}" not found in account. Check your Account ID and database name or UUID.`
+      : 'Cloudflare D1 database not found. Check your Account ID and database name or UUID.'
+  }
+  if (status === 429) {
+    return formatHttpRateLimitMessage('Cloudflare D1', retryAfter)
+  }
+  const rawFallback = allowRawFallback ? scrubDriverErrorText(rawText.trim().slice(0, 400)) : ''
+  return detail || rawFallback || `Cloudflare D1 HTTP error ${status}`
+}
+
+function validateD1StatementPayload(
+  value: unknown,
+  requireResultsArray = false
+): D1QueryResultPayload {
   if (!isRecord(value)) {
-    throw protocolError('Cloudflare D1 returned a malformed mutation result')
+    throw protocolError('Cloudflare D1 returned a malformed statement result')
   }
   if (value.success !== undefined) {
     if (typeof value.success !== 'boolean') {
       throw protocolError('Cloudflare D1 returned a non-boolean statement success flag')
     }
     if (value.success === false) {
-      throw protocolError('Cloudflare D1 reported a failed statement inside the batch')
+      throw protocolError('Cloudflare D1 reported a failed statement')
     }
   }
   if (value.meta !== undefined) {
     if (!isRecord(value.meta)) {
       throw protocolError('Cloudflare D1 returned a malformed statement metadata payload')
     }
-    if ('changes' in value.meta) {
+    if ('changes' in value.meta && value.meta.changes !== undefined) {
       const changes = value.meta.changes
       if (
         typeof changes !== 'number' ||
@@ -263,10 +491,18 @@ function validateMutationResultPayload(value: unknown): D1QueryResultPayload {
       }
     }
   }
-  if (value.results !== undefined && !Array.isArray(value.results)) {
+  if (value.results !== undefined) {
+    if (!Array.isArray(value.results) || value.results.some((row) => !isRecord(row))) {
+      throw protocolError('Cloudflare D1 returned a malformed statement results payload')
+    }
+  } else if (requireResultsArray) {
     throw protocolError('Cloudflare D1 returned a malformed statement results payload')
   }
   return value as D1QueryResultPayload
+}
+
+function validateMutationResultPayload(value: unknown): D1QueryResultPayload {
+  return validateD1StatementPayload(value, false)
 }
 
 function isGuardConflictDetail(detail: string, sentinel: string): boolean {
@@ -315,6 +551,136 @@ function columnsFromRows(rows: Record<string, unknown>[]): { name: string; type:
   return Object.keys(first).map((name) => ({ name, type: columnTypeFor(first[name]) }))
 }
 
+export interface D1DatabaseInfo {
+  uuid: string
+  name: string
+  version?: string
+  createdAt?: string
+  fileSize?: number
+  numTables?: number
+}
+
+interface D1CatalogOptions {
+  signal?: AbortSignal
+  timeoutMs?: number
+  tlsOptions?: tls.ConnectionOptions
+  apiOrigin?: string
+}
+
+export function isD1DatabaseUuid(value: string): boolean {
+  return D1_UUID_RE.test(value)
+}
+
+function parseD1DatabaseInfo(value: unknown): D1DatabaseInfo {
+  if (
+    !isRecord(value) ||
+    typeof value.uuid !== 'string' ||
+    !isD1DatabaseUuid(value.uuid) ||
+    typeof value.name !== 'string' ||
+    !D1_DATABASE_NAME_RE.test(value.name)
+  ) {
+    throw protocolError('Cloudflare D1 returned a malformed database record')
+  }
+  return {
+    uuid: value.uuid,
+    name: value.name,
+    ...(typeof value.version === 'string' ? { version: value.version } : {}),
+    ...(typeof value.created_at === 'string' ? { createdAt: value.created_at } : {}),
+    ...(typeof value.file_size === 'number' && Number.isFinite(value.file_size) ? { fileSize: value.file_size } : {}),
+    ...(typeof value.num_tables === 'number' && Number.isFinite(value.num_tables) ? { numTables: value.num_tables } : {}),
+  }
+}
+
+function buildD1CatalogUrl(origin: string, accountId: string, databaseRef?: string): string {
+  const catalog = `${origin}/accounts/${encodeURIComponent(accountId)}/d1/database`
+  return databaseRef === undefined ? catalog : `${catalog}/${encodeURIComponent(databaseRef)}`
+}
+
+function getD1EndpointDatabaseRef(endpoint: string): string | undefined {
+  const databaseRef = D1_QUERY_ENDPOINT_RE.exec(endpoint)?.[2]
+  return databaseRef && D1_ID_RE.test(databaseRef) ? databaseRef : undefined
+}
+
+function validateD1CatalogOrigin(accountId: string, apiToken: string, apiOrigin?: string): string {
+  if (!D1_ID_RE.test(accountId) || !apiToken.trim()) {
+    throw new DatabaseDriverError('Cloudflare D1 requires a valid Account ID and API token', 'invalid_params', 'd1')
+  }
+  if (apiOrigin === undefined) return D1_DEFAULT_API_ORIGIN
+  const validated = validateD1EndpointUrl(apiOrigin, { hasAuthToken: true })
+  if (!validated.ok) throw new DatabaseDriverError(validated.error, 'INVALID_ENDPOINT', 'd1')
+  if (/[?#]/.test(validated.url)) {
+    throw new DatabaseDriverError(
+      'Cloudflare D1 catalog URL must not include a query or fragment',
+      'INVALID_ENDPOINT',
+      'd1'
+    )
+  }
+  return validated.url.replace(/\/+$/, '')
+}
+
+function sendD1CatalogRequest(url: string, apiToken: string, options?: D1CatalogOptions): Promise<D1HttpResponse> {
+  return sendD1HttpRequest(
+    url, 'GET', { Authorization: `Bearer ${apiToken.trim()}` }, undefined, options?.signal, options
+  )
+}
+
+function parseD1CatalogEnvelope(response: D1HttpResponse, databaseRef?: string): ReturnType<typeof parseD1Envelope> {
+  const { rawText, responseOk, responseStatus, retryAfter } = response
+  if (!responseOk) {
+    const detail = scrubDriverErrorText(parseD1ErrorEnvelopeSafe(rawText)?.errors.join('; ') ?? '')
+    throw protocolError(formatD1HttpErrorMessage(responseStatus, detail, rawText, retryAfter, databaseRef))
+  }
+  const envelope = parseD1Envelope(rawText)
+  if (envelope.success !== true) {
+    throw protocolError(scrubDriverErrorText(envelope.errors.join('; ')) || 'Cloudflare D1 catalog request failed')
+  }
+  return envelope
+}
+
+export async function getD1DatabaseDetails(
+  accountId: string,
+  nameOrId: string,
+  apiToken: string,
+  options?: D1CatalogOptions
+): Promise<D1DatabaseInfo | null> {
+  const origin = validateD1CatalogOrigin(accountId, apiToken, options?.apiOrigin)
+  if (!isD1DatabaseUuid(nameOrId) && !D1_DATABASE_NAME_RE.test(nameOrId)) {
+    throw new DatabaseDriverError('Cloudflare D1 requires a valid database name or UUID', 'invalid_params', 'd1')
+  }
+  const url = buildD1CatalogUrl(origin, accountId, nameOrId)
+  const response = await sendD1CatalogRequest(url, apiToken, options)
+  if (response.responseStatus === 404) return null
+  return parseD1DatabaseInfo(parseD1CatalogEnvelope(response, nameOrId).result)
+}
+
+export async function listD1Databases(
+  accountId: string,
+  apiToken: string,
+  options?: D1CatalogOptions
+): Promise<D1DatabaseInfo[]> {
+  const origin = validateD1CatalogOrigin(accountId, apiToken, options?.apiOrigin)
+  const catalog = buildD1CatalogUrl(origin, accountId)
+  const seen = new Set<string>()
+  const databases: D1DatabaseInfo[] = []
+  for (let page = 1; page <= 10; page++) {
+    const response = await sendD1CatalogRequest(`${catalog}?page=${page}&per_page=100`, apiToken, options)
+    const { result, resultInfo } = parseD1CatalogEnvelope(response)
+    if (!Array.isArray(result)) throw protocolError('Cloudflare D1 returned a malformed database list')
+    if (result.length === 0) break
+    for (const item of result) {
+      const info = parseD1DatabaseInfo(item)
+      const uuid = info.uuid.toLowerCase()
+      if (seen.has(uuid)) continue
+      seen.add(uuid)
+      databases.push(info)
+    }
+    const { total_count, per_page } = isRecord(resultInfo) ? resultInfo : {}
+    if (typeof total_count === 'number' && seen.size >= total_count) break
+    if (result.length < (typeof per_page === 'number' ? per_page : 100)) break
+  }
+  return databases
+}
+
 function resolveD1Endpoint(profile: ConnectionProfile, authToken?: string): string {
   const custom = (profile.url || '').trim()
   if (custom) {
@@ -357,9 +723,13 @@ function resolveD1Endpoint(profile: ConnectionProfile, authToken?: string): stri
 export class D1Session implements IDatabaseSession {
   readonly driverType = 'd1' as const
   readonly profile: ConnectionProfile
-  readonly endpoint: string
+  private readonly initialEndpoint: string
+  private activeEndpoint: string
+  private resolvedDatabaseUuid?: string
+  private resolvedDatabaseName?: string
   private readonly authToken?: string
   private readonly tlsOptions?: tls.ConnectionOptions
+  private readonly tlsDisabled: boolean
   private readonly activeQueries = new Map<string, ActiveD1Query>()
   private readonly tableDetailsCache = new TableDetailsCache()
   private isClosed = false
@@ -371,8 +741,18 @@ export class D1Session implements IDatabaseSession {
   ) {
     this.profile = profile
     this.authToken = authToken
+    this.tlsDisabled = tlsOverride === false
     this.tlsOptions = tlsOverride === false ? undefined : tlsOverride
-    this.endpoint = resolveD1Endpoint(profile, authToken)
+    this.initialEndpoint = resolveD1Endpoint(profile, authToken)
+    this.activeEndpoint = this.initialEndpoint
+  }
+
+  get endpoint(): string {
+    return this.activeEndpoint
+  }
+
+  get resolvedDbName(): string | undefined {
+    return this.resolvedDatabaseName
   }
 
   isAlive(): boolean {
@@ -391,67 +771,293 @@ export class D1Session implements IDatabaseSession {
     return headers
   }
 
-  private async postD1Json(
+  private requestD1Http(
+    url: string,
+    method: 'GET' | 'POST',
+    bodyText: string | undefined,
+    signal?: AbortSignal,
+    timeoutOrOptions?: number | D1HttpOptions
+  ): Promise<D1HttpResponse> {
+    const options = typeof timeoutOrOptions === 'number'
+      ? { timeoutMs: timeoutOrOptions }
+      : timeoutOrOptions
+    return sendD1HttpRequest(url, method, this.buildHeaders(), bodyText, signal, {
+      ...options,
+      tlsOptions: this.tlsOptions,
+    })
+  }
+
+  private postD1Json(
     bodyText: string,
     signal?: AbortSignal,
-    timeoutMs?: number
-  ): Promise<{ rawText: string; responseOk: boolean; responseStatus: number }> {
-    const effectiveTimeoutMs =
-      typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
-        ? timeoutMs
-        : D1_HTTP_TIMEOUT_MS
-    const combinedSignal = buildCombinedAbortSignal(effectiveTimeoutMs, signal)
-    const headers = this.buildHeaders()
+    timeoutOrOptions?: number | D1HttpOptions
+  ): Promise<D1HttpResponse> {
+    return this.requestD1Http(this.activeEndpoint, 'POST', bodyText, signal, timeoutOrOptions)
+  }
+
+  private shouldTryLazyNameResolution(status: number, errInfo: D1ErrorEnvelope | null) {
+    if (this.resolvedDatabaseUuid) return undefined
+    const match = D1_QUERY_ENDPOINT_RE.exec(this.activeEndpoint)
+    if (!match) return undefined
+    const [, accountId, databaseRef] = match
+    if (
+      !D1_ID_RE.test(accountId) ||
+      isD1DatabaseUuid(databaseRef) ||
+      !D1_DATABASE_NAME_RE.test(databaseRef)
+    ) return undefined
+    if (
+      status === 404 ||
+      (status === 400 && (errInfo?.codes.includes(7404) || errInfo?.codes.includes(7003) ||
+        /uuid|not\s+found|database/i.test(errInfo?.errors.join(' ') ?? '')))
+    ) {
+      return { accountId, databaseRef }
+    }
+    return undefined
+  }
+
+  private async handleD1QueryHttpError(
+    response: D1HttpResponse,
+    allowNameResolution: boolean,
+    signal?: AbortSignal,
+    timeoutMs?: number,
+    conflictSentinel?: string
+  ): Promise<void> {
+    const { rawText, responseStatus, retryAfter } = response
+    const errInfo = parseD1ErrorEnvelopeSafe(rawText)
+    const detail = scrubDriverErrorText(errInfo?.errors.join('; ') ?? '')
+    if (
+      detail.includes('__datanoa_fk_violation__') ||
+      (conflictSentinel && isGuardConflictDetail(detail, conflictSentinel))
+    ) {
+      throw this.toBatchError(detail, conflictSentinel)
+    }
+    const target = allowNameResolution && this.shouldTryLazyNameResolution(responseStatus, errInfo)
+    if (target) {
+      const url = buildD1CatalogUrl(D1_DEFAULT_API_ORIGIN, target.accountId, target.databaseRef)
+      const catalogResponse = await this.requestD1Http(url, 'GET', undefined, signal, timeoutMs)
+      const info = parseD1DatabaseInfo(parseD1CatalogEnvelope(catalogResponse, target.databaseRef).result)
+      if (!this.resolvedDatabaseUuid) {
+        this.resolvedDatabaseUuid = info.uuid
+        this.resolvedDatabaseName = info.name
+        this.activeEndpoint = `${buildD1CatalogUrl(D1_DEFAULT_API_ORIGIN, target.accountId, info.uuid)}/query`
+      }
+      return
+    }
+    const databaseRef = this.resolvedDatabaseName ?? getD1EndpointDatabaseRef(this.activeEndpoint)
+    throw protocolError(formatD1HttpErrorMessage(responseStatus, detail, rawText, retryAfter, databaseRef))
+  }
+
+  /**
+   * Executes one single-statement parameterized query for Local MCP over verified HTTPS.
+   * Never uses batching or `/raw`, blocks HTTP redirects, and checks `assertCurrent` around I/O.
+   */
+  async executeMcpQuery(
+    sql: string,
+    params: unknown[],
+    signal: AbortSignal,
+    assertCurrent: () => void,
+    options?: { mutation?: boolean; timeoutMs?: number; onDispatch?: () => void }
+  ): Promise<{ rows: Record<string, unknown>[]; changes?: number }> {
+    if (this.isClosed) {
+      throw new DatabaseDriverError('Session is closed', 'SESSION_CLOSED', 'd1')
+    }
+    const mutation = options?.mutation === true
+    if (mutation && this.profile.readOnly) {
+      throw new DatabaseDriverError('Connection is read-only', 'READ_ONLY', 'd1')
+    }
+    if (
+      this.tlsDisabled ||
+      this.tlsOptions?.rejectUnauthorized === false ||
+      this.profile.sslRejectUnauthorized === false ||
+      this.profile.ssl === false ||
+      this.profile.sslMode === 'disable' ||
+      this.profile.sslMode === 'require' ||
+      this.profile.sslMode === 'verify-ca'
+    ) {
+      throw new DatabaseDriverError(
+        'Cloudflare D1 MCP queries require verified HTTPS TLS',
+        'TLS_REQUIRED',
+        'd1'
+      )
+    }
+    if (!this.authToken || this.authToken.trim().length === 0) {
+      throw new DatabaseDriverError('Cloudflare D1 MCP queries require an API token', 'D1_ERROR', 'd1')
+    }
+    const parsedEndpoint = new URL(this.initialEndpoint)
+    if (
+      parsedEndpoint.protocol !== 'https:' ||
+      parsedEndpoint.username ||
+      parsedEndpoint.password ||
+      parsedEndpoint.search ||
+      parsedEndpoint.hash ||
+      parsedEndpoint.pathname.toLowerCase().endsWith('/raw') ||
+      !parsedEndpoint.pathname.toLowerCase().endsWith('/query')
+    ) {
+      throw new DatabaseDriverError('Unsupported Cloudflare D1 MCP endpoint', 'INVALID_ENDPOINT', 'd1')
+    }
+    if (params.length > D1_MAX_PARAMS_PER_STATEMENT) {
+      throw new DatabaseDriverError(
+        `Cloudflare D1 allows at most ${D1_MAX_PARAMS_PER_STATEMENT} bound parameters per statement`,
+        'D1_ERROR',
+        'd1'
+      )
+    }
+    if (Buffer.byteLength(sql, 'utf8') > D1_MAX_SQL_BYTES) {
+      throw new DatabaseDriverError(
+        `Cloudflare D1 allows at most ${D1_MAX_SQL_BYTES} bytes per SQL statement`,
+        'D1_ERROR',
+        'd1'
+      )
+    }
+    if (signal.aborted) {
+      throw new DatabaseDriverError('Query execution was cancelled', 'cancelled', 'd1')
+    }
+    assertCurrent()
+
+    const boundedTimeoutMs =
+      typeof options?.timeoutMs === 'number' &&
+      Number.isSafeInteger(options.timeoutMs) &&
+      options.timeoutMs >= 1 &&
+      options.timeoutMs <= 60_000
+        ? options.timeoutMs
+        : MCP_D1_HTTP_TIMEOUT_MS
+
+    let dispatched = false
+    let httpResponse: D1HttpResponse
     try {
-      const parsedEndpoint = new URL(this.endpoint)
-      if (this.tlsOptions !== undefined) {
-        if (parsedEndpoint.protocol !== 'https:') {
-          throw new DatabaseDriverError(
-            'Refusing to send Cloudflare D1 request over plaintext HTTP when TLS options are explicitly configured.',
-            'TLS_REQUIRED',
-            'd1'
-          )
+      httpResponse = await this.requestD1Http(
+        this.initialEndpoint,
+        'POST',
+        JSON.stringify({ sql, params: params.map(normalizeD1Param) }),
+        signal,
+        {
+          timeoutMs: boundedTimeoutMs,
+          maxBytes: MAX_MCP_D1_RESPONSE_BYTES,
+          forceNodeHttps: true,
+          onDispatch: () => {
+            options?.onDispatch?.()
+            dispatched = true
+          },
         }
-        const res = await sendD1HttpsPost(
-          parsedEndpoint,
-          headers,
-          bodyText,
-          this.tlsOptions,
-          combinedSignal,
-          MAX_D1_RESPONSE_BYTES
-        )
-        return { rawText: res.text, responseOk: res.ok, responseStatus: res.status }
-      }
-      const response = await fetch(this.endpoint, {
-        method: 'POST',
-        headers,
-        body: bodyText,
-        signal: combinedSignal,
-        redirect: 'error',
-      })
-      const rawText = await readBoundedD1ResponseText(response, MAX_D1_RESPONSE_BYTES)
-      return { rawText, responseOk: response.ok, responseStatus: response.status }
+      )
     } catch (err: unknown) {
-      if (err instanceof DatabaseDriverError) throw err
-      const errName = (err as { name?: string })?.name
-      if (signal?.aborted) {
-        throw new DatabaseDriverError('Query execution was cancelled', 'cancelled', 'd1', err)
-      }
-      if (errName === 'TimeoutError' || errName === 'AbortError') {
+      if (
+        mutation &&
+        dispatched &&
+        err instanceof DatabaseDriverError &&
+        (err.code === 'TIMEOUT' ||
+          err.code === 'CONNECTION_FAILED' ||
+          err.code === 'cancelled' ||
+          err.code === 'D1_RESPONSE_TOO_LARGE')
+      ) {
         throw new DatabaseDriverError(
-          `Cloudflare D1 HTTP request timed out after ${effectiveTimeoutMs}ms`,
-          'TIMEOUT',
+          'Cloudflare D1 write outcome is unknown after dispatch',
+          'commit_outcome_unknown',
           'd1',
           err
         )
       }
+      throw err
+    }
+
+    if (this.isClosed) {
+      throw new DatabaseDriverError('Session is closed', 'SESSION_CLOSED', 'd1')
+    }
+    const { rawText, responseOk, responseStatus, retryAfter } = httpResponse
+    const clientRejection = !responseOk && responseStatus >= 400 && responseStatus < 500 && responseStatus !== 408
+    if (clientRejection) {
+      const detail = scrubDriverErrorText(parseD1ErrorEnvelopeSafe(rawText)?.errors.join('; ') ?? '')
+      const databaseRef = getD1EndpointDatabaseRef(this.initialEndpoint)
+      const message = responseStatus === 404
+        ? (databaseRef && !isD1DatabaseUuid(databaseRef)
+          ? `Cloudflare D1 database "${databaseRef}" not found on the pinned MCP query endpoint. Configure the D1 database UUID instead of a database name for Local MCP.`
+          : databaseRef
+            ? `Cloudflare D1 database "${databaseRef}" not found in account. Check your Account ID and database UUID.`
+            : 'Cloudflare D1 database not found. Check your Account ID and database UUID.')
+        : formatD1HttpErrorMessage(
+          responseStatus,
+          detail,
+          rawText,
+          retryAfter,
+          databaseRef,
+          false
+        )
       throw new DatabaseDriverError(
-        scrubDriverErrorText(err instanceof Error ? err.message : '') ||
-          'Cloudflare D1 HTTP request failed',
-        'CONNECTION_FAILED',
-        'd1',
-        err
+        message,
+        'D1_CLIENT_ERROR',
+        'd1'
       )
+    }
+    if (signal.aborted) {
+      if (mutation && dispatched) {
+        throw new DatabaseDriverError(
+          'Cloudflare D1 write outcome is unknown after dispatch',
+          'commit_outcome_unknown',
+          'd1'
+        )
+      }
+      throw new DatabaseDriverError('Query execution was cancelled', 'cancelled', 'd1')
+    }
+    assertCurrent()
+
+    if (!responseOk) {
+      const detail = scrubDriverErrorText(parseD1ErrorEnvelopeSafe(rawText)?.errors.join('; ') ?? '')
+      const errorCode = mutation && dispatched ? 'commit_outcome_unknown' : 'D1_SERVER_ERROR'
+      throw new DatabaseDriverError(
+        formatD1HttpErrorMessage(
+          responseStatus,
+          detail,
+          rawText,
+          retryAfter,
+          getD1EndpointDatabaseRef(this.initialEndpoint),
+          false
+        ),
+        errorCode,
+        'd1'
+      )
+    }
+    try {
+      const envelope = parseD1Envelope(rawText)
+      const detail = scrubDriverErrorText(envelope.errors.join('; '))
+      if (envelope.success === false) {
+        throw new DatabaseDriverError(detail || 'Cloudflare D1 query failed', 'D1_CLIENT_ERROR', 'd1')
+      }
+      if (envelope.success !== true) {
+        throw protocolError(detail || 'Cloudflare D1 query failed')
+      }
+      if (!Array.isArray(envelope.result) || envelope.result.length !== 1) {
+        throw protocolError('Cloudflare D1 returned an unexpected number of query results')
+      }
+      const firstResult = envelope.result[0]
+      if (isRecord(firstResult) && firstResult.success === false) {
+        throw new DatabaseDriverError(detail || 'Cloudflare D1 reported a failed statement', 'D1_CLIENT_ERROR', 'd1')
+      }
+      const statement = validateD1StatementPayload(firstResult, !mutation)
+      if (mutation) {
+        const changes = statement.meta?.changes ?? 0
+        if (typeof changes !== 'number' || !Number.isSafeInteger(changes) || changes < 0) {
+          throw protocolError('Cloudflare D1 returned an invalid statement change count')
+        }
+        return {
+          rows: statement.results ?? [],
+          changes,
+        }
+      }
+      const rows = statement.results ?? []
+      return {
+        rows,
+        ...(statement.meta?.changes !== undefined ? { changes: statement.meta.changes } : {}),
+      }
+    } catch (err: unknown) {
+      if (mutation && err instanceof DatabaseDriverError && err.code === 'D1_ERROR') {
+        throw new DatabaseDriverError(
+          'Cloudflare D1 write outcome is unknown after dispatch',
+          'commit_outcome_unknown',
+          'd1',
+          err
+        )
+      }
+      throw err
     }
   }
 
@@ -459,31 +1065,28 @@ export class D1Session implements IDatabaseSession {
     sql: string,
     params: unknown[] = [],
     signal?: AbortSignal,
-    options?: { mutation?: boolean; timeoutMs?: number }
+    options?: { mutation?: boolean; timeoutMs?: number },
+    allowNameResolution = true
   ): Promise<D1QueryResultPayload> {
     if (this.isClosed) {
       throw new DatabaseDriverError('Session is closed', 'SESSION_CLOSED', 'd1')
     }
 
-    const { rawText, responseOk, responseStatus } = await this.postD1Json(
+    const response = await this.postD1Json(
       JSON.stringify({ sql, params: params.map(normalizeD1Param) }),
       signal,
       options?.timeoutMs
     )
 
-    const envelope = parseD1Envelope(rawText)
+    if (!response.responseOk) {
+      await this.handleD1QueryHttpError(response, allowNameResolution, signal, options?.timeoutMs)
+      return this.execute(sql, params, signal, options, false)
+    }
+
+    const envelope = parseD1Envelope(response.rawText)
     const detail = scrubDriverErrorText(envelope.errors.join('; '))
     if (detail.includes('__datanoa_fk_violation__')) {
       throw new DatabaseDriverError('FOREIGN KEY constraint failed', 'D1_ERROR', 'd1')
-    }
-    if (!responseOk) {
-      throw new DatabaseDriverError(
-        detail ||
-          scrubDriverErrorText(rawText.trim().slice(0, 400)) ||
-          `Cloudflare D1 HTTP error ${responseStatus}`,
-        'D1_ERROR',
-        'd1'
-      )
     }
     if (envelope.success === false) {
       throw new DatabaseDriverError(detail || 'Cloudflare D1 query failed', 'D1_ERROR', 'd1')
@@ -971,8 +1574,10 @@ export class D1Session implements IDatabaseSession {
       whereClause: params.whereClause,
       orderByClause: params.orderByClause,
     })
-    const countRows = await this.queryExecutor(built.countSql)
-    const dataRows = await this.queryExecutor(built.sql, built.params)
+    const [countRows, dataRows] = await Promise.all([
+      this.queryExecutor(built.countSql),
+      this.queryExecutor(built.sql, built.params),
+    ])
     return assembleTableBrowseResult({
       tableDetails: details,
       rows: dataRows,
@@ -1049,7 +1654,8 @@ export class D1Session implements IDatabaseSession {
   private async executeBatch(
     queries: Array<{ sql: string; params: unknown[] }>,
     signal?: AbortSignal,
-    options?: { conflictSentinel?: string; timeoutMs?: number }
+    options?: { conflictSentinel?: string; timeoutMs?: number },
+    allowNameResolution = true
   ): Promise<D1QueryResultPayload[]> {
     if (this.isClosed) {
       throw new DatabaseDriverError('Session is closed', 'SESSION_CLOSED', 'd1')
@@ -1073,14 +1679,15 @@ export class D1Session implements IDatabaseSession {
     }
     if (queries.length === 1) {
       return [
-        await this.execute(queries[0].sql, queries[0].params, signal, {
-          mutation: true,
-          timeoutMs: options?.timeoutMs,
-        }),
+        await this.execute(
+          queries[0].sql, queries[0].params, signal,
+          { mutation: true, timeoutMs: options?.timeoutMs },
+          allowNameResolution
+        ),
       ]
     }
 
-    const { rawText, responseOk, responseStatus } = await this.postD1Json(
+    const response = await this.postD1Json(
       JSON.stringify({
         batch: queries.map((q) => ({ sql: q.sql, params: q.params.map(normalizeD1Param) })),
       }),
@@ -1088,17 +1695,14 @@ export class D1Session implements IDatabaseSession {
       options?.timeoutMs
     )
 
-    const envelope = parseD1Envelope(rawText)
-    const detail = scrubDriverErrorText(envelope.errors.join('; '))
-
-    if (!responseOk) {
-      throw this.toBatchError(
-        detail ||
-          scrubDriverErrorText(rawText.trim().slice(0, 400)) ||
-          `Cloudflare D1 HTTP error ${responseStatus}`,
-        options?.conflictSentinel
+    if (!response.responseOk) {
+      await this.handleD1QueryHttpError(
+        response, allowNameResolution, signal, options?.timeoutMs, options?.conflictSentinel
       )
+      return this.executeBatch(queries, signal, options, false)
     }
+    const envelope = parseD1Envelope(response.rawText)
+    const detail = scrubDriverErrorText(envelope.errors.join('; '))
     if (envelope.success === false) {
       throw this.toBatchError(
         detail || 'Cloudflare D1 rejected the batch query',

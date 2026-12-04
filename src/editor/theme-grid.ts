@@ -2,15 +2,14 @@
 // Fullscreen Studio Data Grid, Selection, Pinned Columns, Filter Bar, Query Banner & Value Inspector CSS
 
 export const EDITOR_GRID_STYLE = `
-  /* Sub-header Bar for Data Grid (Summary, Primary Actions & Pagination) */
+  /* Sub-header Bar for Data Grid (Fixed Header Row + Responsive Horizontal Action Bar) */
   .datanoa-grid-subbar {
+    container-type: inline-size;
+    container-name: datanoa-subbar;
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 5px;
-    min-height: 30px;
-    padding: 4px 10px;
+    flex-direction: column;
+    align-items: stretch;
+    padding: 0;
     border-bottom: 1px solid var(--border);
     background: var(--surface);
     font-size: 12px;
@@ -18,19 +17,201 @@ export const EDITOR_GRID_STYLE = `
     flex-shrink: 0;
   }
 
-  .datanoa-grid-subbar-left,
+  .datanoa-grid-subbar-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: nowrap;
+    gap: 4px 8px;
+    min-height: 32px;
+    padding: 4px 10px;
+  }
+
+  .datanoa-grid-subbar-row::-webkit-scrollbar,
+  .datanoa-grid-actionbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .datanoa-grid-subbar-left {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: nowrap;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .datanoa-grid-subbar-left .datanoa-btn-group {
+    flex-wrap: nowrap;
+    flex-shrink: 0;
+  }
+
   .datanoa-grid-subbar-right {
     display: flex;
     align-items: center;
-    gap: 5px;
-    flex-wrap: wrap;
+    gap: 4px;
+    flex-wrap: nowrap;
+    margin-left: auto;
     min-width: 0;
+    flex-shrink: 0;
+  }
+
+  .datanoa-grid-actionbar {
+    display: flex;
+    align-items: center;
+    padding: 4px 10px;
+    border-top: 1px solid var(--border);
+    background: var(--surface);
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .datanoa-grid-actionbar[hidden] {
+    display: none;
+  }
+
+  .datanoa-grid-actionbar-group {
+    display: flex;
+    align-items: center;
+    flex-wrap: nowrap;
+    gap: 4px;
+    width: 100%;
+    min-width: max-content;
+  }
+
+  .datanoa-grid-actionbar .datanoa-btn-sm {
+    padding: 0 8px;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+
+  .datanoa-grid-actionbar .datanoa-grid-rail-icon {
+    display: none;
+  }
+
+  /* Equal left/right edges: align Schema/Export utilities flush right under pager controls */
+  .datanoa-grid-actionbar-group > .datanoa-grid-subbar-sep-split {
+    margin-left: auto;
+    margin-right: 0;
+    width: 0;
+    background: transparent;
+  }
+
+  .datanoa-grid-actionbar .datanoa-select-sm.datanoa-export-select {
+    width: 92px;
+    min-width: 86px;
+    max-width: 98px;
+    padding: 0 6px;
+    flex-shrink: 0;
+  }
+
+  @container datanoa-subbar (max-width: 940px) {
+    .datanoa-grid-subbar-row {
+      padding: 4px 8px;
+      gap: 4px;
+    }
+
+    .datanoa-grid-actionbar {
+      padding: 4px 8px;
+    }
+
+    .datanoa-grid-actionbar-group {
+      gap: 3px;
+    }
+
+    .datanoa-grid-actionbar .datanoa-btn-sm {
+      padding: 0 7px;
+    }
+
+    .datanoa-grid-actionbar .datanoa-grid-subbar-sep {
+      margin: 0 1px;
+    }
+
+    .datanoa-grid-actionbar-group > .datanoa-grid-subbar-sep-split {
+      margin-left: auto;
+      margin-right: 0;
+      width: 0;
+      background: transparent;
+    }
+  }
+
+  /* Compact tile actions (+, -, </>, revert, columns, import) to SVG icons before Export can orphan-wrap */
+  @container datanoa-subbar (max-width: 840px) {
+    .datanoa-grid-actionbar .datanoa-grid-rail-action-tile {
+      width: 26px;
+      min-width: 26px;
+      padding: 0;
+    }
+
+    .datanoa-grid-actionbar .datanoa-grid-rail-action-tile .datanoa-grid-action-icon {
+      display: block;
+      width: 13px;
+      height: 13px;
+    }
+
+    .datanoa-grid-actionbar .datanoa-grid-rail-action-tile .datanoa-grid-action-label {
+      display: none;
+    }
+  }
+
+  /* Compact remaining icon-equipped actions (Transpose, Edit Cell, Edit Table, Clone) on narrow split panes */
+  @container datanoa-subbar (max-width: 620px) {
+    .datanoa-grid-actionbar button:not(.datanoa-btn-primary) {
+      width: 26px;
+      min-width: 26px;
+      padding: 0;
+    }
+
+    .datanoa-grid-actionbar button:not(.datanoa-btn-primary) .datanoa-grid-rail-icon,
+    .datanoa-grid-actionbar button:not(.datanoa-btn-primary) .datanoa-grid-action-icon {
+      display: block;
+      width: 13px;
+      height: 13px;
+    }
+
+    .datanoa-grid-actionbar button:not(.datanoa-btn-primary) .datanoa-grid-rail-label,
+    .datanoa-grid-actionbar button:not(.datanoa-btn-primary) .datanoa-grid-action-label {
+      display: none;
+    }
+
+    .datanoa-grid-actionbar .datanoa-select-sm.datanoa-export-select {
+      width: 84px;
+      min-width: 80px;
+    }
+  }
+
+  @container datanoa-subbar (max-width: 560px) {
+    .datanoa-grid-subbar-row {
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+
+    .datanoa-grid-subbar-left {
+      flex: 0 0 auto;
+    }
+
+    .datanoa-grid-subbar-title {
+      max-width: 120px;
+    }
+  }
+
+  @container datanoa-subbar (max-width: 450px) {
+    .datanoa-grid-actionbar-group > .datanoa-grid-subbar-sep-split {
+      margin-left: 1px;
+      margin-right: 1px;
+      width: 1px;
+      background: var(--border);
+    }
   }
 
   .datanoa-grid-subbar-title {
     font-weight: 600;
     color: var(--text);
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
     margin-right: 4px;
   }
 
@@ -45,7 +226,7 @@ export const EDITOR_GRID_STYLE = `
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 5px;
+    gap: 4px;
     padding: 4px 10px;
     border-bottom: 1px solid var(--border);
     background: var(--surface);
@@ -55,9 +236,9 @@ export const EDITOR_GRID_STYLE = `
   .datanoa-filter-group {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
-    flex: 1 1 190px;
-    min-width: 140px;
+    gap: 4px;
+    flex: 1 1 160px;
+    min-width: 110px;
   }
 
   .datanoa-filter-label {
@@ -254,7 +435,7 @@ export const EDITOR_GRID_STYLE = `
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 4px;
+    gap: 0;
     width: 100%;
     height: 100%;
     overflow: hidden;
@@ -264,12 +445,72 @@ export const EDITOR_GRID_STYLE = `
     justify-content: flex-end;
   }
 
-  .datanoa-th-label {
+  .datanoa-th-title-group {
     flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    overflow: hidden;
+  }
+
+  .datanoa-th-label {
+    flex: 0 1 auto;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .datanoa-th-type {
+    margin-left: auto;
+    flex: 0 2 auto;
+    min-width: 0;
+    max-width: 68px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: right;
+    font-family: var(--mono-font);
+    font-size: 10px;
+    font-weight: 400;
+    line-height: 1;
+    letter-spacing: 0.01em;
+    color: var(--muted-dim);
+  }
+
+  .datanoa-th-type[data-type-tone='string'] {
+    color: var(--info);
+  }
+
+  .datanoa-th-type[data-type-tone='number'] {
+    color: var(--ok);
+  }
+
+  .datanoa-th-type[data-type-tone='date'] {
+    color: var(--warn);
+  }
+
+  .datanoa-th-type[data-type-tone='bool'] {
+    color: color-mix(in srgb, var(--accent-ring) 65%, var(--muted));
+  }
+
+  .datanoa-th-type[data-type-tone='json'] {
+    color: var(--muted);
+  }
+
+  .datanoa-th-type[data-type-tone='binary'] {
+    color: var(--muted-dim);
+  }
+
+  html.light .datanoa-th-type:not([data-type-tone]),
+  body.light .datanoa-th-type:not([data-type-tone]),
+  html.light .datanoa-th-type[data-type-tone='binary'],
+  body.light .datanoa-th-type[data-type-tone='binary'],
+  html.light .datanoa-transpose-type,
+  body.light .datanoa-transpose-type {
+    color: var(--muted);
   }
 
   .datanoa-th-pin-icon {
@@ -277,6 +518,7 @@ export const EDITOR_GRID_STYLE = `
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
+    margin-right: 4px;
     color: var(--accent-ring);
     font-size: 10px;
     opacity: 0.9;
@@ -288,15 +530,18 @@ export const EDITOR_GRID_STYLE = `
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
-    width: 16px;
+    width: 0;
     height: 16px;
     padding: 0;
-    border: 1px solid transparent;
+    margin-left: 0;
+    border: 0 solid transparent;
     border-radius: 3px;
     background: transparent;
     color: var(--muted-dim);
     cursor: pointer;
+    overflow: hidden;
     opacity: 0;
+    pointer-events: none;
     transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
   }
 
@@ -306,7 +551,11 @@ export const EDITOR_GRID_STYLE = `
   .datanoa-th:hover .datanoa-col-select-btn,
   .datanoa-th.datanoa-th-selected .datanoa-col-select-btn,
   .datanoa-col-select-btn:focus-visible {
+    width: 16px;
+    margin-left: 4px;
+    border-width: 1px;
     opacity: 1;
+    pointer-events: auto;
   }
 
   .datanoa-col-filter-btn:hover,
@@ -417,6 +666,7 @@ export const EDITOR_GRID_STYLE = `
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
+    margin-left: 4px;
     width: 14px;
     height: 14px;
     color: var(--muted);
@@ -736,7 +986,8 @@ export const EDITOR_GRID_STYLE = `
   }
 
   .datanoa-tr:hover .datanoa-td-rownum,
-  html.light .datanoa-tr:hover .datanoa-td-rownum {
+  html.light .datanoa-tr:hover .datanoa-td-rownum,
+  body.light .datanoa-tr:hover .datanoa-td-rownum {
     background: color-mix(in srgb, var(--text) 7%, var(--surface));
   }
 
@@ -951,6 +1202,7 @@ export const EDITOR_GRID_STYLE = `
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-shrink: 0;
     gap: 8px;
     width: 100%;
     min-width: 0;
@@ -980,6 +1232,7 @@ export const EDITOR_GRID_STYLE = `
 
   .datanoa-context-sep {
     height: 1px;
+    flex-shrink: 0;
     background: var(--border);
     margin: 2px 4px;
   }
@@ -1002,16 +1255,16 @@ export const EDITOR_GRID_STYLE = `
   }
 
   .datanoa-query-banner.success {
-    background: color-mix(in srgb, var(--ok) 9%, var(--bg));
-    border-color: color-mix(in srgb, var(--ok) 30%, var(--border));
-    border-left: 3px solid var(--ok);
+    border: 1px solid color-mix(in srgb, var(--ok) 35%, var(--border));
+    background: color-mix(in srgb, var(--ok) 8%, var(--surface));
+    border-radius: var(--r-sm, 6px);
     color: var(--text);
   }
 
   .datanoa-query-banner.error {
-    background: color-mix(in srgb, var(--danger) 9%, var(--bg));
-    border-color: color-mix(in srgb, var(--danger) 30%, var(--border));
-    border-left: 3px solid var(--danger);
+    border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--border));
+    background: color-mix(in srgb, var(--danger) 8%, var(--surface));
+    border-radius: var(--r-sm, 6px);
     color: var(--text);
   }
 
@@ -1059,24 +1312,26 @@ export const EDITOR_GRID_STYLE = `
 
   /* Status Bar Selection Aggregate Readout */
   .datanoa-status-selection {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 1px 8px;
+    display: inline-block;
+    height: 20px;
+    line-height: 18px;
+    padding: 0 7px;
     border-radius: 4px;
-    border: 1px solid var(--border-strong);
-    background: var(--card);
+    border: 1px solid var(--border);
+    background: color-mix(in srgb, var(--text) 4%, var(--surface));
     color: var(--text);
-    font-size: 11.5px;
+    font-size: 11px;
     font-weight: 500;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
     cursor: pointer;
     flex: 0 1 auto;
     min-width: 0;
+    max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
-    transition: background 0.12s ease, border-color 0.12s ease;
+    vertical-align: middle;
+    transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1), border-color 150ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   .datanoa-status-selection:hover {
@@ -1102,6 +1357,7 @@ export const EDITOR_GRID_STYLE = `
   .datanoa-cols-popover-head {
     display: flex;
     align-items: center;
+    flex-shrink: 0;
     gap: 6px;
     padding: 7px 8px;
     border-bottom: 1px solid var(--border);
@@ -1110,6 +1366,7 @@ export const EDITOR_GRID_STYLE = `
 
   .datanoa-cols-popover-list {
     flex: 1 1 auto;
+    min-height: 0;
     overflow-y: auto;
     padding: 4px;
     display: flex;
@@ -1122,6 +1379,7 @@ export const EDITOR_GRID_STYLE = `
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-shrink: 0;
     gap: 6px;
     padding: 4px 6px;
     border-radius: 4px;
@@ -1272,35 +1530,13 @@ export const EDITOR_GRID_STYLE = `
     }
 
     .datanoa-sql-toolbar {
-      padding: 3px 8px;
+      padding: 4px 8px;
       gap: 4px;
       flex-wrap: nowrap;
       overflow-x: auto;
       scrollbar-width: none;
     }
 
-    .datanoa-grid-subbar {
-      flex-wrap: nowrap;
-      overflow-x: auto;
-      scrollbar-width: none;
-      padding: 3px 8px;
-      gap: 4px;
-      min-height: 28px;
-    }
-
-    .datanoa-grid-subbar-left,
-    .datanoa-grid-subbar-right {
-      flex-wrap: nowrap;
-      flex-shrink: 0;
-      gap: 4px;
-    }
-
-    .datanoa-grid-subbar .datanoa-btn-group {
-      flex-wrap: nowrap;
-      flex-shrink: 0;
-    }
-
-    .datanoa-grid-subbar .datanoa-btn-sm,
     .datanoa-grid-toolbar .datanoa-btn-sm {
       padding: 0 6px;
       height: 22px;
@@ -1418,6 +1654,7 @@ export const EDITOR_GRID_STYLE = `
 
   .datanoa-cols-popover-section {
     border-top: 1px solid var(--border, var(--orca-border, #2a2a2a));
+    flex-shrink: 0;
     padding: 8px 10px;
     display: flex;
     flex-direction: column;
@@ -1452,7 +1689,497 @@ export const EDITOR_GRID_STYLE = `
   .datanoa-cols-hl-row {
     display: grid;
     grid-template-columns: 1fr 74px 1fr 56px 66px 24px;
+    flex-shrink: 0;
     gap: 4px;
     align-items: center;
+  }
+
+  .datanoa-grid-stage {
+    display: flex;
+    flex-direction: row;
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .datanoa-grid-pane-main {
+    flex: 1 1 auto;
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .datanoa-grid-subbar-sep {
+    width: 1px;
+    height: 14px;
+    background: var(--border);
+    margin: 0 2px;
+    flex-shrink: 0;
+  }
+
+  .datanoa-grid-subbar .datanoa-grid-rail-icon {
+    width: 12px;
+    height: 12px;
+  }
+
+  .datanoa-grid-subbar .datanoa-grid-action-icon {
+    display: none;
+  }
+
+  .datanoa-grid-view-rail {
+    width: 74px;
+    flex: 0 0 74px;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+    padding: 6px 4px;
+    background: var(--surface, var(--bg));
+    border-right: 1px solid var(--border);
+    box-sizing: border-box;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    scroll-padding: 6px;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+    z-index: 2;
+  }
+
+  .datanoa-grid-view-rail::after {
+    content: '';
+    display: block;
+    flex: 1 1 0;
+    min-height: 0;
+    margin-top: 4px;
+    pointer-events: none;
+    background: linear-gradient(
+      to bottom,
+      color-mix(in srgb, var(--border) 65%, transparent) 0 1px,
+      transparent 1px 100%
+    );
+  }
+
+  .datanoa-grid-view-rail::-webkit-scrollbar {
+    width: 0;
+    height: 0;
+    display: none;
+  }
+
+  .datanoa-grid-view-rail[hidden] {
+    display: none;
+  }
+
+  .datanoa-grid-rail-sep {
+    width: auto;
+    height: 1px;
+    background: var(--border);
+    margin: 2px 2px;
+    flex-shrink: 0;
+  }
+
+  .datanoa-grid-rail-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: stretch;
+    align-content: start;
+    gap: 4px;
+    width: 100%;
+    min-width: 0;
+    flex-shrink: 0;
+  }
+
+  .datanoa-grid-rail-actions > .datanoa-grid-rail-sep {
+    grid-column: 1 / -1;
+    margin: 2px 2px;
+  }
+
+  .datanoa-grid-rail-actions > button,
+  .datanoa-grid-rail-actions > select {
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+    border-radius: var(--radius-control, 6px);
+    flex-shrink: 0;
+  }
+
+  .datanoa-grid-rail-actions > button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    border: 1px solid var(--btn-border);
+    background: var(--btn-bg);
+    color: var(--btn-fg);
+    padding: 0;
+  }
+
+  .datanoa-grid-rail-actions > button.datanoa-grid-rail-action-tile {
+    width: 100%;
+    height: 30px;
+    min-height: 30px;
+  }
+
+  .datanoa-grid-rail-actions > button.datanoa-grid-rail-action-tile .datanoa-grid-action-label {
+    display: none;
+  }
+
+  .datanoa-grid-rail-actions > button.datanoa-grid-rail-action-tile .datanoa-grid-action-icon {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+  }
+
+  .datanoa-grid-rail-actions > button.datanoa-grid-rail-action-tile.is-loading .datanoa-live-timer {
+    display: none;
+  }
+
+  .datanoa-grid-rail-actions > button.datanoa-grid-rail-action-wide {
+    grid-column: 1 / -1;
+    width: 100%;
+    height: 32px;
+    min-height: 32px;
+    padding: 0 4px;
+    gap: 4px;
+    font-size: 11px;
+    font-weight: 500;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .datanoa-grid-rail-actions > button.datanoa-grid-rail-action-wide .datanoa-grid-action-icon {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+  }
+
+  .datanoa-grid-rail-actions > button.datanoa-grid-rail-action-wide .datanoa-grid-action-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .datanoa-grid-rail-actions > button:hover:not(:disabled) {
+    background: var(--btn-hover-bg);
+    border-color: var(--btn-hover-border);
+    color: var(--btn-hover-fg);
+  }
+
+  .datanoa-grid-rail-actions > button.active:not(:disabled) {
+    background: color-mix(in srgb, var(--text) 10%, var(--surface, var(--bg)));
+    border-color: color-mix(in srgb, var(--text) 24%, var(--border));
+    color: var(--text);
+    font-weight: 600;
+  }
+
+  .datanoa-grid-rail-actions > button.datanoa-btn-primary.has-staged:not(:disabled) {
+    background: var(--primary);
+    border-color: var(--primary);
+    color: var(--primary-fg);
+    font-weight: 600;
+  }
+
+  .datanoa-grid-rail-actions > button.datanoa-btn-primary.has-staged:hover:not(:disabled) {
+    background: var(--primary-hover, color-mix(in srgb, var(--primary) 88%, var(--bg)));
+    border-color: var(--primary);
+    color: var(--primary-fg);
+  }
+
+  .datanoa-grid-rail-actions > button:disabled {
+    opacity: 1;
+    background: var(--btn-disabled-bg);
+    border-color: var(--btn-disabled-border);
+    color: var(--btn-disabled-fg);
+    cursor: not-allowed;
+  }
+
+  .datanoa-grid-rail-actions > select,
+  .datanoa-grid-rail-actions > select.datanoa-export-select {
+    grid-column: 1 / -1;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    height: 32px;
+    min-height: 32px;
+    padding: 0 13px 0 4px;
+    appearance: none;
+    -webkit-appearance: none;
+    background-color: var(--btn-bg);
+    background-image:
+      linear-gradient(45deg, transparent 50%, var(--muted) 50%),
+      linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+    background-position:
+      calc(100% - 9px) 50%,
+      calc(100% - 5px) 50%;
+    background-size: 4px 4px, 4px 4px;
+    background-repeat: no-repeat;
+    border: 1px solid var(--btn-border);
+    color: var(--btn-fg);
+    font-size: 11px;
+    font-weight: 500;
+  }
+
+  .datanoa-grid-rail-actions > select:hover:not(:disabled),
+  .datanoa-grid-rail-actions > select.datanoa-export-select:hover:not(:disabled) {
+    background-color: var(--btn-hover-bg);
+    border-color: var(--btn-hover-border);
+  }
+
+  .datanoa-grid-rail-icon {
+    width: 15px;
+    height: 15px;
+    flex-shrink: 0;
+  }
+
+  .datanoa-grid-view-rail .datanoa-grid-rail-label {
+    display: block;
+    max-width: 100%;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.15;
+    letter-spacing: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: center;
+  }
+
+  .datanoa-grid-view-rail .datanoa-grid-rail-btn {
+    position: relative;
+    width: 100%;
+    min-width: 0;
+    height: auto;
+    min-height: 32px;
+    padding: 2px 2px;
+    gap: 2px;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    border-radius: var(--radius-control, 6px);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--muted);
+    transition: background 140ms cubic-bezier(0.22, 1, 0.36, 1), border-color 140ms cubic-bezier(0.22, 1, 0.36, 1), color 140ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .datanoa-grid-view-rail .datanoa-grid-rail-btn:hover:not(:disabled) {
+    background: var(--hover);
+    border-color: var(--border);
+    color: var(--text);
+  }
+
+  .datanoa-grid-view-rail .datanoa-grid-rail-btn.active {
+    background: color-mix(in srgb, var(--text) 10%, var(--surface, var(--bg)));
+    border-color: color-mix(in srgb, var(--text) 24%, var(--border));
+    color: var(--text);
+  }
+
+  .datanoa-grid-view-rail .datanoa-grid-rail-btn.active .datanoa-grid-rail-icon {
+    color: var(--text);
+  }
+
+  .datanoa-grid-view-rail .datanoa-grid-rail-btn.active .datanoa-grid-rail-label {
+    font-weight: 600;
+  }
+
+  .datanoa-grid-view-rail .datanoa-grid-rail-btn.active::before {
+    content: '';
+    position: absolute;
+    left: -4px;
+    top: 5px;
+    bottom: 5px;
+    width: 2px;
+    border-radius: 0 2px 2px 0;
+    background: var(--text);
+  }
+
+  .datanoa-grid-view-rail .datanoa-grid-rail-btn:disabled {
+    opacity: 0.45;
+    background: transparent;
+    border-color: transparent;
+    color: var(--btn-disabled-fg);
+    cursor: not-allowed;
+  }
+
+  .datanoa-grid-view-rail .datanoa-grid-rail-btn:disabled .datanoa-grid-rail-icon {
+    opacity: 0.7;
+  }
+
+  .datanoa-grid-view-rail .datanoa-grid-rail-btn:disabled::before {
+    display: none;
+  }
+
+  .datanoa-grid-view-rail .datanoa-grid-rail-btn:focus-visible,
+  .datanoa-grid-rail-actions > button:focus-visible,
+  .datanoa-grid-rail-actions > select:focus-visible,
+  .datanoa-grid-rail-toggle-btn:focus-visible {
+    outline: 2px solid var(--accent-ring);
+    outline-offset: 1px;
+  }
+
+  @media (pointer: coarse) {
+    .datanoa-grid-view-rail .datanoa-grid-rail-btn {
+      min-height: 44px;
+      padding: 6px 4px;
+    }
+
+    .datanoa-grid-rail-actions > button,
+    .datanoa-grid-rail-actions > button.datanoa-grid-rail-action-tile,
+    .datanoa-grid-rail-actions > button.datanoa-grid-rail-action-wide,
+    .datanoa-grid-rail-actions > select {
+      height: 44px;
+      min-height: 44px;
+    }
+
+    .datanoa-grid-rail-toggle-btn {
+      min-width: 44px;
+      min-height: 44px;
+    }
+  }
+
+  @media (max-width: 600px) {
+    .datanoa-grid-stage {
+      flex-direction: column;
+    }
+
+    .datanoa-grid-view-rail {
+      width: 100%;
+      height: auto;
+      min-height: 40px;
+      flex: 0 0 auto;
+      flex-direction: row;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px;
+      padding: 4px 6px;
+      border-right: none;
+      border-bottom: 1px solid var(--border);
+      max-height: 45%;
+      overflow: auto;
+      scroll-padding: 6px;
+    }
+
+    .datanoa-grid-view-rail::after {
+      display: none;
+    }
+
+    .datanoa-grid-rail-sep {
+      width: 1px;
+      height: 18px;
+      margin: 0 2px;
+    }
+
+    .datanoa-grid-rail-actions {
+      display: flex;
+      flex: 1 0 100%;
+      flex-direction: row;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px;
+      padding-top: 4px;
+      border-top: 1px solid var(--border);
+    }
+
+    .datanoa-grid-rail-actions > button,
+    .datanoa-grid-rail-actions > button.datanoa-grid-rail-action-tile,
+    .datanoa-grid-rail-actions > button.datanoa-grid-rail-action-wide,
+    .datanoa-grid-rail-actions > select,
+    .datanoa-grid-rail-actions > select.datanoa-export-select {
+      width: auto;
+      height: 28px;
+      min-height: 28px;
+      padding: 0 8px;
+      font-size: 11px;
+      flex: 0 1 auto;
+    }
+
+    .datanoa-grid-rail-actions > select,
+    .datanoa-grid-rail-actions > select.datanoa-export-select {
+      padding: 0 20px 0 8px;
+      background-position:
+        calc(100% - 11px) 50%,
+        calc(100% - 7px) 50%;
+    }
+
+    .datanoa-grid-rail-actions > button.datanoa-grid-rail-action-tile .datanoa-grid-action-label {
+      display: inline;
+    }
+
+    .datanoa-grid-rail-actions > button.datanoa-grid-rail-action-tile .datanoa-grid-action-icon {
+      width: 12px;
+      height: 12px;
+    }
+
+    .datanoa-grid-rail-actions > .datanoa-grid-rail-sep:first-child {
+      display: none;
+    }
+
+    .datanoa-grid-rail-actions .datanoa-grid-rail-sep {
+      width: 1px;
+      height: 16px;
+      margin: 0 2px;
+    }
+
+    .datanoa-grid-view-rail .datanoa-grid-rail-btn {
+      flex: 0 1 auto;
+      width: auto;
+      min-width: 36px;
+      max-width: 140px;
+      height: 32px;
+      min-height: 32px;
+      padding: 0 8px;
+      gap: 4px;
+      flex-direction: row;
+    }
+
+    .datanoa-grid-view-rail .datanoa-grid-rail-icon {
+      width: 14px;
+      height: 14px;
+    }
+
+    .datanoa-grid-view-rail .datanoa-grid-rail-label {
+      flex: 0 1 auto;
+      min-width: 0;
+      font-size: 11px;
+      max-width: 100%;
+      text-align: left;
+    }
+
+    .datanoa-grid-view-rail .datanoa-grid-rail-btn.active::before {
+      left: 6px;
+      right: 6px;
+      top: auto;
+      bottom: -4px;
+      width: auto;
+      height: 2px;
+      border-radius: 2px 2px 0 0;
+    }
+  }
+
+  @media (max-width: 600px) and (pointer: coarse) {
+    .datanoa-grid-rail-actions > button,
+    .datanoa-grid-rail-actions > button.datanoa-grid-rail-action-tile,
+    .datanoa-grid-rail-actions > button.datanoa-grid-rail-action-wide,
+    .datanoa-grid-rail-actions > select,
+    .datanoa-grid-rail-actions > select.datanoa-export-select,
+    .datanoa-grid-view-rail .datanoa-grid-rail-btn {
+      height: 44px;
+      min-height: 44px;
+      padding: 0 10px;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .datanoa-grid-view-rail .datanoa-grid-rail-btn {
+      transition: none;
+    }
   }
 `

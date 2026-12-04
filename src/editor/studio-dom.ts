@@ -4,9 +4,17 @@
 import type { StudioViewMode } from '../protocol.js'
 import { DATANOA_LOGO_DATA_URI } from '../assets/logo.js'
 import { formatNumber, getLocale, t } from '../shared-i18n.js'
-import { createDbLogoSvg, createSvgElement } from './db-icons.js'
+import { createDbLogoSvg, createSvgElement, updateLoadingButtonOriginalLabel } from './db-icons.js'
+import {
+  attachGridActionContent,
+  attachGridRailIconAndLabel,
+  createGridRailIconSvg,
+  setGridRailButtonLabel,
+} from './grid-icons.js'
 import { renderAiStatusButtonContent } from '../shared-ai-ui.js'
 import { createGlobeIconSvg } from '../shared-language-picker.js'
+import { createLogsIconSvg } from '../shared-logs-ui.js'
+import { createMcpServerIconSvg } from '../shared-mcp-ui.js'
 import { bindCtrlWheelHorizontalScroll } from '../shared-wheel-scroll.js'
 
 export interface StudioDomRefs {
@@ -59,6 +67,7 @@ export interface StudioDomRefs {
   closeHistoryBtn: HTMLButtonElement
   historyListEl: HTMLDivElement
   gridSubbarEl: HTMLDivElement
+  gridActionBarEl: HTMLDivElement
   gridSubbarTitleEl: HTMLSpanElement
   addRowBtn: HTMLButtonElement
   delRowBtn: HTMLButtonElement
@@ -72,6 +81,14 @@ export interface StudioDomRefs {
   editTableBtn: HTMLButtonElement
   importDataBtn: HTMLButtonElement
   exportSelectEl: HTMLSelectElement
+  gridRailToggleBtn: HTMLButtonElement
+  toggleGridPaneBtn: HTMLButtonElement
+  gridActionsEl: HTMLDivElement
+  gridStageEl: HTMLDivElement
+  gridViewRailEl: HTMLDivElement
+  moveGridActionGroups: (rail: boolean) => void
+  gridPaneMainEl: HTMLDivElement
+  tableViewBtn: HTMLButtonElement
   batchModeBtn: HTMLButtonElement
   prevBtn: HTMLButtonElement
   gridPageInfoEl: HTMLSpanElement
@@ -112,8 +129,10 @@ export interface StudioDomRefs {
   vimModePillEl: HTMLSpanElement
   statusSelectionEl: HTMLButtonElement
   statusMetricsEl: HTMLSpanElement
+  mcpBtn: HTMLButtonElement
   langBtn: HTMLButtonElement
   shortcutsBtn: HTMLButtonElement
+  logsBtn: HTMLButtonElement
   feedbackBtn: HTMLButtonElement
   refreshStaticLabels: () => void
 }
@@ -514,9 +533,20 @@ export function createStudioDomTree(
   historyDrawerEl.appendChild(historyHead)
   historyDrawerEl.appendChild(historyListEl)
 
-  // Grid Sub-bar
+  // Grid Sub-bar: fixed top metadata/pagination row + collapsible horizontal action bar (when un-railed)
   const gridSubbarEl = document.createElement('div')
   gridSubbarEl.className = 'datanoa-grid-subbar'
+
+  const gridSubbarRowEl = document.createElement('div')
+  gridSubbarRowEl.className = 'datanoa-grid-subbar-row'
+
+  const gridActionBarEl = document.createElement('div')
+  gridActionBarEl.className = 'datanoa-grid-actionbar'
+  gridActionBarEl.hidden = true
+
+  const gridActionGroupEl = document.createElement('div')
+  gridActionGroupEl.className = 'datanoa-btn-group datanoa-grid-actionbar-group'
+  gridActionBarEl.appendChild(gridActionGroupEl)
 
   const subLeft = document.createElement('div')
   subLeft.className = 'datanoa-grid-subbar-left'
@@ -530,20 +560,21 @@ export function createStudioDomTree(
 
   const addRowBtn = document.createElement('button')
   addRowBtn.type = 'button'
-  addRowBtn.className = 'datanoa-btn datanoa-btn-sm'
+  addRowBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-grid-rail-action-tile'
   addRowBtn.disabled = true
+  attachGridActionContent(addRowBtn, 'addRow')
 
   const delRowBtn = document.createElement('button')
   delRowBtn.type = 'button'
-  delRowBtn.className = 'datanoa-btn datanoa-btn-sm'
-  delRowBtn.textContent = t('studio.grid.delRowSingle')
+  delRowBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-grid-rail-action-tile'
   delRowBtn.disabled = true
+  attachGridActionContent(delRowBtn, 'delRow', t('studio.grid.delRowSingle'))
 
   const cloneRowBtn = document.createElement('button')
   cloneRowBtn.type = 'button'
-  cloneRowBtn.className = 'datanoa-btn datanoa-btn-sm'
-  cloneRowBtn.textContent = t('studio.toolbar.clone')
+  cloneRowBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-grid-rail-action-wide'
   cloneRowBtn.disabled = true
+  attachGridActionContent(cloneRowBtn, 'clone', t('studio.toolbar.clone'))
 
   const inspectCellBtn = document.createElement('button')
   inspectCellBtn.type = 'button'
@@ -552,19 +583,21 @@ export function createStudioDomTree(
 
   const dmlPreviewBtn = document.createElement('button')
   dmlPreviewBtn.type = 'button'
-  dmlPreviewBtn.className = 'datanoa-btn datanoa-btn-sm'
+  dmlPreviewBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-grid-rail-action-tile'
   dmlPreviewBtn.disabled = true
+  attachGridActionContent(dmlPreviewBtn, 'dmlPreview')
 
   const submitBtn = document.createElement('button')
   submitBtn.type = 'button'
-  submitBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-btn-primary'
-  submitBtn.textContent = t('studio.toolbar.submitBtn', { count: 0 })
+  submitBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-btn-primary datanoa-grid-rail-action-wide'
   submitBtn.disabled = true
+  attachGridActionContent(submitBtn, null, t('studio.toolbar.submitBtn', { count: 0 }))
 
   const revertBtn = document.createElement('button')
   revertBtn.type = 'button'
-  revertBtn.className = 'datanoa-btn datanoa-btn-sm'
+  revertBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-grid-rail-action-tile'
   revertBtn.disabled = true
+  attachGridActionContent(revertBtn, 'revert')
 
   const transposeBtn = document.createElement('button')
   transposeBtn.type = 'button'
@@ -572,7 +605,8 @@ export function createStudioDomTree(
 
   const columnsBtn = document.createElement('button')
   columnsBtn.type = 'button'
-  columnsBtn.className = 'datanoa-btn datanoa-btn-sm'
+  columnsBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-grid-rail-action-tile'
+  attachGridActionContent(columnsBtn, 'columns')
 
   const editTableBtn = document.createElement('button')
   editTableBtn.type = 'button'
@@ -580,24 +614,75 @@ export function createStudioDomTree(
 
   const importDataBtn = document.createElement('button')
   importDataBtn.type = 'button'
-  importDataBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-import-btn'
+  importDataBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-import-btn datanoa-grid-rail-action-tile'
   importDataBtn.disabled = true
+  attachGridActionContent(importDataBtn, 'importData')
 
   const exportSelectEl = document.createElement('select')
-  exportSelectEl.className = 'datanoa-select datanoa-select-sm'
+  exportSelectEl.className = 'datanoa-select datanoa-select-sm datanoa-export-select'
 
-  gridActions.appendChild(addRowBtn)
-  gridActions.appendChild(delRowBtn)
-  gridActions.appendChild(cloneRowBtn)
-  gridActions.appendChild(inspectCellBtn)
-  gridActions.appendChild(dmlPreviewBtn)
-  gridActions.appendChild(submitBtn)
-  gridActions.appendChild(revertBtn)
-  gridActions.appendChild(transposeBtn)
-  gridActions.appendChild(columnsBtn)
-  gridActions.appendChild(editTableBtn)
-  gridActions.appendChild(importDataBtn)
-  gridActions.appendChild(exportSelectEl)
+  const toggleGridPaneBtn = document.createElement('button')
+  toggleGridPaneBtn.type = 'button'
+  toggleGridPaneBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-btn-icon datanoa-grid-collapse-btn'
+  toggleGridPaneBtn.setAttribute('aria-expanded', 'true')
+  const toggleGridPaneChevron = createSvgElement('svg', {
+    class: 'datanoa-grid-collapse-chevron',
+    width: '13',
+    height: '13',
+    viewBox: '0 0 24 24',
+    fill: 'none',
+    stroke: 'currentColor',
+    'stroke-width': '2',
+    'stroke-linecap': 'round',
+    'stroke-linejoin': 'round',
+    'aria-hidden': 'true',
+  })
+  toggleGridPaneChevron.appendChild(createSvgElement('polyline', { points: '6 9 12 15 18 9' }))
+  toggleGridPaneBtn.appendChild(toggleGridPaneChevron)
+
+  const createSubbarSep = (): HTMLSpanElement => {
+    const sep = document.createElement('span')
+    sep.className = 'datanoa-grid-subbar-sep'
+    sep.setAttribute('aria-hidden', 'true')
+    return sep
+  }
+  const sepRows = createSubbarSep()
+  const sepChanges = createSubbarSep()
+  sepChanges.classList.add('datanoa-grid-subbar-sep-split')
+  const sepData = createSubbarSep()
+  const sepToggle = createSubbarSep()
+
+  const gridRailToggleBtn = document.createElement('button')
+  gridRailToggleBtn.type = 'button'
+  gridRailToggleBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-btn-icon datanoa-grid-rail-toggle-btn active'
+  gridRailToggleBtn.setAttribute('aria-pressed', 'true')
+  gridRailToggleBtn.appendChild(createGridRailIconSvg('railDock'))
+
+  attachGridRailIconAndLabel(inspectCellBtn, 'inspect')
+  attachGridRailIconAndLabel(transposeBtn, 'transpose')
+  attachGridRailIconAndLabel(editTableBtn, 'editTable')
+
+  gridActions.appendChild(sepData)
+  gridActions.appendChild(gridRailToggleBtn)
+  gridActions.appendChild(toggleGridPaneBtn)
+
+  const toolbarActionOrder: ReadonlyArray<HTMLElement> = [
+    transposeBtn,
+    inspectCellBtn,
+    editTableBtn,
+    sepToggle,
+    addRowBtn,
+    delRowBtn,
+    cloneRowBtn,
+    sepRows,
+    dmlPreviewBtn,
+    revertBtn,
+    submitBtn,
+    sepChanges,
+    columnsBtn,
+    importDataBtn,
+    exportSelectEl,
+  ]
   subLeft.appendChild(gridActions)
 
   const subRight = document.createElement('div')
@@ -641,8 +726,10 @@ export function createStudioDomTree(
   subRight.appendChild(gridPageInfoEl)
   subRight.appendChild(nextBtn)
 
-  gridSubbarEl.appendChild(subLeft)
-  gridSubbarEl.appendChild(subRight)
+  gridSubbarRowEl.appendChild(subLeft)
+  gridSubbarRowEl.appendChild(subRight)
+  gridSubbarEl.appendChild(gridSubbarRowEl)
+  gridSubbarEl.appendChild(gridActionBarEl)
 
   // Filter Toolbar
   const gridToolbarEl = document.createElement('div')
@@ -685,6 +772,7 @@ export function createStudioDomTree(
   const searchModeBtn = document.createElement('button')
   searchModeBtn.type = 'button'
   searchModeBtn.className = 'datanoa-btn datanoa-btn-sm'
+  searchModeBtn.setAttribute('aria-pressed', 'false')
 
   const clientSearchEl = document.createElement('input')
   clientSearchEl.className = 'datanoa-client-search'
@@ -817,6 +905,88 @@ export function createStudioDomTree(
   const gridAreaEl = document.createElement('div')
   gridAreaEl.className = 'datanoa-grid-area'
 
+  const gridStageEl = document.createElement('div')
+  gridStageEl.className = 'datanoa-grid-stage'
+
+  const gridViewRailEl = document.createElement('div')
+  gridViewRailEl.className = 'datanoa-grid-view-rail'
+  gridViewRailEl.setAttribute('role', 'toolbar')
+
+  const tableViewBtn = document.createElement('button')
+  tableViewBtn.type = 'button'
+  tableViewBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-grid-rail-btn active'
+  tableViewBtn.setAttribute('aria-pressed', 'true')
+  attachGridRailIconAndLabel(tableViewBtn, 'table')
+
+  transposeBtn.classList.add('datanoa-grid-rail-btn')
+  inspectCellBtn.classList.add('datanoa-grid-rail-btn')
+  editTableBtn.classList.add('datanoa-grid-rail-btn')
+
+  gridViewRailEl.appendChild(tableViewBtn)
+  gridViewRailEl.appendChild(transposeBtn)
+  gridViewRailEl.appendChild(inspectCellBtn)
+  gridViewRailEl.appendChild(editTableBtn)
+
+  const createRailSep = (): HTMLDivElement => {
+    const sep = document.createElement('div')
+    sep.className = 'datanoa-grid-rail-sep'
+    sep.setAttribute('aria-hidden', 'true')
+    return sep
+  }
+  const gridRailRowActionsEl = document.createElement('div')
+  gridRailRowActionsEl.className = 'datanoa-grid-rail-actions datanoa-grid-rail-row-actions'
+  const gridRailActionsEl = document.createElement('div')
+  gridRailActionsEl.className = 'datanoa-grid-rail-actions'
+  const sepRailTop = createRailSep()
+  const sepRailRows = createRailSep()
+  const sepRailChanges = createRailSep()
+  const railRowActionOrder: ReadonlyArray<HTMLElement> = [
+    sepRailRows,
+    addRowBtn,
+    delRowBtn,
+    cloneRowBtn,
+  ]
+  const railActionOrder: ReadonlyArray<HTMLElement> = [
+    sepRailTop,
+    dmlPreviewBtn,
+    revertBtn,
+    submitBtn,
+    sepRailChanges,
+    columnsBtn,
+    importDataBtn,
+    exportSelectEl,
+  ]
+
+  const moveGridActionGroups = (rail: boolean) => {
+    gridActionGroupEl.textContent = ''
+    if (rail) {
+      gridActionBarEl.hidden = true
+      for (const action of railRowActionOrder) {
+        gridRailRowActionsEl.appendChild(action)
+      }
+      gridViewRailEl.appendChild(gridRailRowActionsEl)
+      for (const action of railActionOrder) {
+        gridRailActionsEl.appendChild(action)
+      }
+      gridViewRailEl.appendChild(gridRailActionsEl)
+    } else {
+      gridRailRowActionsEl.remove()
+      gridRailActionsEl.remove()
+      for (const action of toolbarActionOrder) {
+        gridActionGroupEl.appendChild(action)
+      }
+      gridActionBarEl.hidden = false
+    }
+  }
+  moveGridActionGroups(true)
+
+  const gridPaneMainEl = document.createElement('div')
+  gridPaneMainEl.className = 'datanoa-grid-pane-main'
+
+  gridStageEl.appendChild(gridViewRailEl)
+  gridStageEl.appendChild(gridPaneMainEl)
+  gridAreaEl.appendChild(gridStageEl)
+
   const resultSetsBarEl = document.createElement('div')
   resultSetsBarEl.className = 'datanoa-result-sets-bar'
   resultSetsBarEl.style.display = 'none'
@@ -860,7 +1030,9 @@ export function createStudioDomTree(
 
   const statusStateEl = document.createElement('span')
   statusStateEl.className = 'datanoa-status-state'
-  statusStateEl.textContent = t('studio.status.ready')
+  const initialStatusText = t('studio.status.ready')
+  statusStateEl.textContent = initialStatusText
+  statusStateEl.title = initialStatusText
 
   const vimModePillEl = document.createElement('span')
   vimModePillEl.className = 'datanoa-vim-mode-pill'
@@ -874,7 +1046,9 @@ export function createStudioDomTree(
 
   const statusMetricsEl = document.createElement('span')
   statusMetricsEl.className = 'datanoa-status-metrics'
-  statusMetricsEl.textContent = t('studio.result.zeroRows')
+  const initialMetricsText = t('studio.result.zeroRows')
+  statusMetricsEl.textContent = initialMetricsText
+  statusMetricsEl.title = initialMetricsText
 
   const statusActionsEl = document.createElement('div')
   statusActionsEl.className = 'datanoa-status-actions'
@@ -883,6 +1057,19 @@ export function createStudioDomTree(
   aiBtn.type = 'button'
   aiBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-ai-toolbar-btn datanoa-status-ai-btn tone-neutral'
   renderAiStatusButtonContent(aiBtn, null)
+
+  const mcpBtn = document.createElement('button')
+  mcpBtn.type = 'button'
+  mcpBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-mcp-btn'
+  mcpBtn.dataset.mcpStatus = 'off'
+  const mcpLabelEl = document.createElement('span')
+  mcpLabelEl.className = 'datanoa-mcp-btn-label'
+  const mcpDotEl = document.createElement('span')
+  mcpDotEl.className = 'datanoa-mcp-dot tone-neutral'
+  mcpDotEl.setAttribute('aria-hidden', 'true')
+  mcpBtn.appendChild(createMcpServerIconSvg(12))
+  mcpBtn.appendChild(mcpLabelEl)
+  mcpBtn.appendChild(mcpDotEl)
 
   const langBtn = document.createElement('button')
   langBtn.type = 'button'
@@ -898,6 +1085,19 @@ export function createStudioDomTree(
   shortcutsBtn.type = 'button'
   shortcutsBtn.className = 'datanoa-btn datanoa-btn-sm'
   shortcutsBtn.textContent = '?'
+
+  const logsBtn = document.createElement('button')
+  logsBtn.type = 'button'
+  logsBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-logs-btn'
+  const logsLabelEl = document.createElement('span')
+  logsLabelEl.className = 'datanoa-logs-btn-label'
+  const logsDotEl = document.createElement('span')
+  logsDotEl.className = 'datanoa-logs-dot'
+  logsDotEl.setAttribute('aria-hidden', 'true')
+  logsDotEl.hidden = true
+  logsBtn.appendChild(createLogsIconSvg(12))
+  logsBtn.appendChild(logsLabelEl)
+  logsBtn.appendChild(logsDotEl)
 
   const feedbackBtn = document.createElement('button')
   feedbackBtn.type = 'button'
@@ -916,17 +1116,22 @@ export function createStudioDomTree(
     addConnBtn.title = t('studio.conn.addTitle')
     editConnBtn.textContent = t('common.edit')
     editConnBtn.title = t('studio.conn.editTitle')
-    runBtn.textContent = t('studio.toolbar.execute')
-    runAllBtn.textContent = t('studio.toolbar.executeAll')
+    const setLocalizedButtonLabel = (btn: HTMLButtonElement, label: string): void => {
+      if (!updateLoadingButtonOriginalLabel(btn, label)) {
+        btn.textContent = label
+      }
+    }
+    setLocalizedButtonLabel(runBtn, t('studio.toolbar.execute'))
+    setLocalizedButtonLabel(runAllBtn, t('studio.toolbar.executeAll'))
     runAllBtn.title = t('studio.toolbar.executeAllTitle')
-    explainBtn.textContent = t('studio.toolbar.explain')
+    setLocalizedButtonLabel(explainBtn, t('studio.toolbar.explain'))
     formatSqlBtn.textContent = t('studio.toolbar.formatSql')
     formatSqlBtn.title = t('studio.toolbar.formatSqlTitle')
-    cancelQueryBtn.textContent = t('common.cancel')
+    setLocalizedButtonLabel(cancelQueryBtn, t('common.cancel'))
     historyBtn.textContent = t('studio.toolbar.history')
     savedQueriesBtn.textContent = t('studio.toolbar.saved')
     savedQueriesBtn.title = t('studio.toolbar.savedTitle')
-    refreshBtn.textContent = t('common.refresh')
+    setLocalizedButtonLabel(refreshBtn, t('common.refresh'))
     findSqlBtn.textContent = t('studio.toolbar.find')
     findSqlBtn.title = t('studio.toolbar.findTitle')
     splitTabBtn.textContent = t('studio.toolbar.viewSplit')
@@ -940,7 +1145,7 @@ export function createStudioDomTree(
     searchInputEl.placeholder = t('studio.sidebar.filterPlaceholder')
     schemaSelectEl.title = t('studio.sidebar.activeSchemaTitle')
     schemaSelectEl.setAttribute('aria-label', t('studio.sidebar.activeSchemaAria'))
-    exportDdlBtn.textContent = t('studio.ddl.exportBtn')
+    setLocalizedButtonLabel(exportDdlBtn, t('studio.ddl.exportBtn'))
     exportDdlBtn.title = t('studio.ddl.exportBtnTitle')
     newTableBtn.textContent = t('studio.sidebar.newTableBtn')
     newTableBtn.title = t('studio.sidebar.newTableTitle')
@@ -956,21 +1161,67 @@ export function createStudioDomTree(
     splitResizerEl.title = t('studio.resizer.title')
     historyTitle.textContent = t('studio.history.drawerTitle')
     historySearchEl.placeholder = t('studio.history.filterPlaceholder')
-    clearHistoryBtn.textContent = t('common.clear')
+    setLocalizedButtonLabel(clearHistoryBtn, t('common.clear'))
     closeHistoryBtn.textContent = t('common.close')
-    addRowBtn.textContent = t('studio.toolbar.addRow')
-    inspectCellBtn.textContent = t('studio.toolbar.editCell')
+    const addRowLabel = t('studio.toolbar.addRow')
+    setGridRailButtonLabel(addRowBtn, addRowLabel)
+    addRowBtn.title = addRowLabel
+    addRowBtn.setAttribute('aria-label', addRowLabel)
+    const delRowLabel = t('studio.grid.delRowSingle')
+    setGridRailButtonLabel(delRowBtn, delRowLabel)
+    delRowBtn.title = delRowLabel
+    delRowBtn.setAttribute('aria-label', delRowLabel)
+    const cloneLabel = t('studio.toolbar.clone')
+    setGridRailButtonLabel(cloneRowBtn, cloneLabel)
+    cloneRowBtn.title = cloneLabel
+    cloneRowBtn.setAttribute('aria-label', cloneLabel)
+    setGridRailButtonLabel(inspectCellBtn, t('studio.toolbar.editCell'))
     inspectCellBtn.title = t('studio.toolbar.editCellTitle')
-    dmlPreviewBtn.textContent = t('studio.toolbar.dmlPreview')
-    revertBtn.textContent = t('studio.toolbar.revert')
-    transposeBtn.textContent = t('studio.toolbar.transpose')
-    columnsBtn.textContent = t('studio.toolbar.columns')
+    inspectCellBtn.setAttribute('aria-label', t('studio.toolbar.editCell'))
+    const dmlPreviewLabel = t('studio.toolbar.dmlPreview')
+    setGridRailButtonLabel(dmlPreviewBtn, dmlPreviewLabel)
+    dmlPreviewBtn.title = dmlPreviewLabel
+    dmlPreviewBtn.setAttribute('aria-label', dmlPreviewLabel)
+    const submitLabel = t('studio.toolbar.submitBtn', { count: 0 })
+    setGridRailButtonLabel(submitBtn, submitLabel)
+    submitBtn.title = submitLabel
+    submitBtn.setAttribute('aria-label', submitLabel)
+    const revertLabel = t('studio.toolbar.revert')
+    setGridRailButtonLabel(revertBtn, revertLabel)
+    revertBtn.title = revertLabel
+    revertBtn.setAttribute('aria-label', revertLabel)
+    const transposeLabel = t('studio.toolbar.transpose').replace(/^⇄\s*/, '')
+    setGridRailButtonLabel(transposeBtn, transposeLabel)
+    transposeBtn.title = transposeLabel
+    transposeBtn.setAttribute('aria-label', transposeLabel)
+    const columnsLabel = t('studio.toolbar.columns')
+    setGridRailButtonLabel(columnsBtn, columnsLabel)
     columnsBtn.title = t('studio.toolbar.columnsTitle')
-    editTableBtn.textContent = t('studio.toolbar.editTable')
+    columnsBtn.setAttribute('aria-label', columnsLabel)
+    setGridRailButtonLabel(editTableBtn, t('studio.toolbar.editTable'))
     editTableBtn.title = t('studio.toolbar.editTableTitle')
-    importDataBtn.textContent = t('studio.toolbar.import')
+    editTableBtn.setAttribute('aria-label', t('studio.toolbar.editTable'))
+    setGridRailButtonLabel(tableViewBtn, t('studio.gridRail.tableView'))
+    tableViewBtn.title = t('studio.gridRail.tableViewTitle')
+    tableViewBtn.setAttribute('aria-label', t('studio.gridRail.tableView'))
+    gridViewRailEl.setAttribute('aria-label', t('studio.gridRail.ariaLabel'))
+    const isRailLayout = gridRailToggleBtn.getAttribute('aria-pressed') !== 'false'
+    const railToggleTitle = isRailLayout
+      ? t('studio.gridRail.switchToToolbarTitle')
+      : t('studio.gridRail.switchToRailTitle')
+    gridRailToggleBtn.title = railToggleTitle
+    gridRailToggleBtn.setAttribute('aria-label', railToggleTitle)
+    const importLabel = t('studio.toolbar.import')
+    setGridRailButtonLabel(importDataBtn, importLabel)
     importDataBtn.title = t('studio.toolbar.importTitle')
+    importDataBtn.setAttribute('aria-label', importLabel)
     exportSelectEl.setAttribute('aria-label', t('studio.export.formatSelectTitle'))
+    const isGridPaneCollapsed = toggleGridPaneBtn.getAttribute('aria-expanded') === 'false'
+    const togglePaneTitle = isGridPaneCollapsed
+      ? t('studio.grid.expandPaneTitle')
+      : t('studio.grid.collapsePaneTitle')
+    toggleGridPaneBtn.title = togglePaneTitle
+    toggleGridPaneBtn.setAttribute('aria-label', togglePaneTitle)
     batchModeBtn.title = t('studio.tx.modeToggleTitle')
     prevBtn.textContent = t('studio.grid.prev')
     nextBtn.textContent = t('studio.grid.next')
@@ -986,11 +1237,18 @@ export function createStudioDomTree(
     filterBtn.textContent = t('studio.filter.applyBtn')
     clearFilterBtn.title = t('studio.filter.clearTitle')
     clearFilterBtn.setAttribute('aria-label', t('studio.filter.clearTitle'))
+    const isFindMode = searchModeBtn.getAttribute('aria-pressed') === 'true'
+    searchModeBtn.textContent = isFindMode
+      ? t('studio.filter.modeFind')
+      : t('studio.filter.modeFilter')
     searchModeBtn.title = t('studio.filter.modeTitle')
+    clientSearchEl.placeholder = isFindMode
+      ? t('studio.filter.searchFindPlaceholder')
+      : t('studio.filter.searchRowsPlaceholder')
     findPrevBtn.title = t('studio.filter.prevMatchTitle')
     findNextBtn.title = t('studio.filter.nextMatchTitle')
     dmlHeadTitle.textContent = t('studio.dml.previewTitle')
-    dmlApplyBtn.textContent = t('studio.dml.applyBtn')
+    setLocalizedButtonLabel(dmlApplyBtn, t('studio.dml.applyBtn'))
     dmlCopyBtn.textContent = t('studio.dml.copySqlBtn')
     dmlCloseBtn.textContent = t('common.close')
     queryBannerRetryBtn.textContent = t('common.retry')
@@ -1003,12 +1261,18 @@ export function createStudioDomTree(
     queryBannerReportBtn.title = t('studio.banner.reportIssueTitle')
     queryBannerCloseBtn.textContent = t('studio.banner.dismiss')
     statusSelectionEl.title = t('studio.status.selectionCopyTitle')
+    mcpLabelEl.textContent = t('studio.mcp.statusBtn')
+    mcpBtn.title = t('studio.mcp.statusBtnTitle')
+    mcpBtn.setAttribute('aria-label', t('studio.mcp.statusBtnTitle'))
     langCodeEl.textContent = getLocale().toUpperCase()
     const defaultLangTitle = t('common.language.title')
     langBtn.title = defaultLangTitle
     langBtn.setAttribute('aria-label', defaultLangTitle)
     shortcutsBtn.title = t('studio.shortcuts.statusBtnTitle')
     shortcutsBtn.setAttribute('aria-label', t('studio.shortcuts.statusBtnAria'))
+    logsLabelEl.textContent = t('studio.logs.statusBtn')
+    logsBtn.title = t('studio.logs.statusBtnTitle')
+    logsBtn.setAttribute('aria-label', t('studio.logs.statusBtnTitle'))
     feedbackBtn.textContent = t('studio.feedback.statusBtn')
     feedbackBtn.title = t('studio.feedback.statusBtnTitle')
     feedbackBtn.setAttribute('aria-label', t('studio.feedback.statusBtnTitle'))
@@ -1016,8 +1280,10 @@ export function createStudioDomTree(
   refreshStaticLabels()
 
   statusActionsEl.appendChild(aiBtn)
+  statusActionsEl.appendChild(mcpBtn)
   statusActionsEl.appendChild(langBtn)
   statusActionsEl.appendChild(shortcutsBtn)
+  statusActionsEl.appendChild(logsBtn)
   statusActionsEl.appendChild(feedbackBtn)
 
   statusBar.appendChild(statusStateEl)
@@ -1081,6 +1347,7 @@ export function createStudioDomTree(
     closeHistoryBtn,
     historyListEl,
     gridSubbarEl,
+    gridActionBarEl,
     gridSubbarTitleEl,
     addRowBtn,
     delRowBtn,
@@ -1094,6 +1361,14 @@ export function createStudioDomTree(
     editTableBtn,
     importDataBtn,
     exportSelectEl,
+    gridRailToggleBtn,
+    toggleGridPaneBtn,
+    gridActionsEl: gridActions,
+    gridStageEl,
+    gridViewRailEl,
+    moveGridActionGroups,
+    gridPaneMainEl,
+    tableViewBtn,
     batchModeBtn,
     prevBtn,
     gridPageInfoEl,
@@ -1134,8 +1409,10 @@ export function createStudioDomTree(
     vimModePillEl,
     statusSelectionEl,
     statusMetricsEl,
+    mcpBtn,
     langBtn,
     shortcutsBtn,
+    logsBtn,
     feedbackBtn,
     refreshStaticLabels,
   }

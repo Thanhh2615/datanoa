@@ -1,6 +1,13 @@
 import { appendActionableTlsErrorHint, type DriverTlsOptions } from './tls-and-tunnel'
 export { appendActionableTlsErrorHint }
-import { splitSqlStatements, stripLeadingSqlComments } from '../../shared-sql-core.js'
+import {
+  scanBlockCommentEnd,
+  scanBracketIdentEnd,
+  scanLineCommentEnd,
+  scanQuotedSegmentEnd,
+  splitSqlStatements,
+  stripLeadingSqlComments,
+} from '../../shared-sql-core.js'
 import type {
   ConnectionProfile,
   DatabaseDriverType,
@@ -390,6 +397,13 @@ export interface CopyImportStreamHandle {
   abort(reason?: string): Promise<void>
 }
 
+export interface McpDriverSqlResult {
+  columns: string[]
+  rows: unknown[][]
+  affectedRows?: number
+  truncated?: boolean
+}
+
 export interface IDatabaseSession {
   readonly driverType: DriverType
   readonly profile: ConnectionProfile
@@ -443,6 +457,14 @@ export interface IDatabaseSession {
 
   /** Cancels an actively running query by queryId */
   cancelQuery(queryId: string): Promise<{ ok: boolean }>
+
+  /** Exact row count using a read outside the interactive transaction. */
+  countRowsOutsideTransaction?(
+    table: string,
+    schema: string | undefined,
+    timeoutMs: number,
+    signal: AbortSignal
+  ): Promise<number>
 
   /** Optional driver-specific EXPLAIN execution hook */
   runExplain?(sql: string, signal?: AbortSignal): Promise<ExplainResult | null>
@@ -555,4 +577,70 @@ export function createUnsupportedTransactionError(
   reason: string
 ): DatabaseDriverError {
   return new DatabaseDriverError(reason, 'UNSUPPORTED_TRANSACTION', driver)
+}
+
+export function truncateUtf8Bytes(text: string, maxBytes: number): string {
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text
+  const buf = Buffer.from(text, 'utf8')
+  let end = Math.min(maxBytes, buf.byteLength)
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) {
+    end -= 1
+  }
+  return buf.subarray(0, end).toString('utf8')
+}
+
+export function sanitizeHttpRetryAfter(raw: string | string[] | null | undefined): string | undefined {
+  const value = (Array.isArray(raw) ? raw[0] : raw)?.trim()
+  if (!value || value.length > 64 || /[\u0000-\u001f\u007f]/.test(value)) return undefined
+  return value
+}
+
+export function formatHttpRateLimitMessage(provider: string, retryAfter?: string): string {
+  if (!retryAfter) return `Rate limited by ${provider}. Please try again later.`
+  const delay = /^\d+$/.test(retryAfter) ? `${retryAfter} seconds` : retryAfter
+  return `Rate limited by ${provider}. Retry after ${delay}.`
+}
+
+function unwrapOuterSqliteParens(sql: string): string {
+  let text = stripLeadingSqlComments(sql, 'sqlite').trim()
+  while (text.startsWith('(') && text.endsWith(')')) {
+    let depth = 0
+    let wrapsAll = true
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i]
+      if (ch === "'" || ch === '"' || ch === '\x60') {
+        i = scanQuotedSegmentEnd(text, i, ch, false).end - 1
+        continue
+      }
+      if (ch === '[') {
+        i = scanBracketIdentEnd(text, i, true).end - 1
+        continue
+      }
+      if (ch === '-' && text[i + 1] === '-') {
+        i = scanLineCommentEnd(text, i) - 1
+        continue
+      }
+      if (ch === '/' && text[i + 1] === '*') {
+        i = scanBlockCommentEnd(text, i, false) - 1
+        continue
+      }
+      if (ch === '(') depth += 1
+      else if (ch === ')') {
+        depth -= 1
+        if (depth === 0 && i < text.length - 1) {
+          wrapsAll = false
+          break
+        }
+      }
+    }
+    if (!wrapsAll || depth !== 0) break
+    text = stripLeadingSqlComments(text.slice(1, -1), 'sqlite').trim()
+  }
+  return text
+}
+
+export function boundSqliteSelect(sql: string, limit: number): string {
+  const normalized = stripLeadingSqlComments(unwrapOuterSqliteParens(sql), 'sqlite').trim()
+  if (!/^(?:SELECT|WITH|VALUES)\b/i.test(normalized)) return sql
+  return 'SELECT * FROM (\n' + normalized + '\n) AS datanoa_mcp_rows LIMIT ' + limit
 }

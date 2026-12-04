@@ -667,8 +667,24 @@ export class TableDisplayStateStore {
     if (this.isEvicted()) {
       return { ok: false, removedCount: 0 }
     }
+    const hasTableKey =
+      input !== null &&
+      input !== undefined &&
+      Object.prototype.hasOwnProperty.call(input, 'tableKey') &&
+      input.tableKey !== undefined
+    const hasConnId =
+      input !== null &&
+      input !== undefined &&
+      Object.prototype.hasOwnProperty.call(input, 'connectionId') &&
+      input.connectionId !== undefined
     const targetKey = typeof input?.tableKey === 'string' ? input.tableKey.trim() : ''
-    const targetConnId = typeof input?.connectionId === 'string' ? input.connectionId.trim() : ''
+    // Validate non-blank without trimming: `' c1 '` must never match or wipe `'c1'` states.
+    const rawConnId = typeof input?.connectionId === 'string' ? input.connectionId : ''
+    const targetConnId = rawConnId.trim().length > 0 ? rawConnId : ''
+    // Fail closed: any supplied selector that is null/non-string/blank must never fall through to wipe-all.
+    if ((hasTableKey && !targetKey) || (hasConnId && !targetConnId)) {
+      return { ok: false, removedCount: 0 }
+    }
     const removed: Array<{ key: string; rev: number }> = []
 
     if (targetKey) {

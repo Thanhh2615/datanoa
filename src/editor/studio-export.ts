@@ -3,6 +3,7 @@
 
 import type { ExportFormat } from '../drivers/common/sql-tools.js'
 import type { DatabaseDriverType } from '../protocol.js'
+import { getDriverCapabilities } from '../shared-driver-capabilities.js'
 import { t } from '../shared-i18n.js'
 import { copyTextFallback, downloadTextFile } from './db-icons.js'
 import type { VirtualDataGrid } from './grid.js'
@@ -13,6 +14,8 @@ export interface ExportDropdownOptionsState {
   currentPageRowCount: number
   totalRows: number
   lastSelectionSummary: SelectionSummary | null
+  driver?: DatabaseDriverType
+  readOnly?: boolean
 }
 
 export interface StudioExportActionContext {
@@ -29,6 +32,18 @@ export function populateExportDropdownOptions(
   if (!selectEl) return
   selectEl.innerHTML = ''
 
+  const caps = getDriverCapabilities(state.driver || 'postgres', {
+    readOnly: Boolean(state.readOnly),
+  })
+  const sqlWriteDisabled = !caps.supportsSqlWriteExport
+  const sqlLiteralDisabled = !caps.supportsSqlLiteralCopy
+  const sqlWriteDisabledTitle = sqlWriteDisabled
+    ? t('studio.cap.sqlWriteExportUnsupported')
+    : undefined
+  const sqlLiteralDisabledTitle = sqlLiteralDisabled
+    ? t('studio.cap.sqlLiteralCopyUnsupported')
+    : undefined
+
   const placeholder = document.createElement('option')
   placeholder.value = ''
   placeholder.textContent = t('studio.export.placeholder')
@@ -43,7 +58,7 @@ export function populateExportDropdownOptions(
 
   const addGroup = (
     label: string,
-    items: ReadonlyArray<{ value: string; label: string }>
+    items: ReadonlyArray<{ value: string; label: string; disabled?: boolean; title?: string }>
   ) => {
     const group = document.createElement('optgroup')
     group.label = label
@@ -51,14 +66,30 @@ export function populateExportDropdownOptions(
       const opt = document.createElement('option')
       opt.value = optDef.value
       opt.textContent = optDef.label
+      if (optDef.disabled) {
+        opt.disabled = true
+      }
+      if (optDef.title) {
+        opt.title = optDef.title
+      }
       group.appendChild(opt)
     }
     selectEl.appendChild(group)
   }
 
   addGroup(pageScopeLabel, [
-    { value: 'sql-insert', label: t('studio.export.copySqlInsert') },
-    { value: 'sql-update', label: t('studio.export.copySqlUpdate') },
+    {
+      value: 'sql-insert',
+      label: t('studio.export.copySqlInsert'),
+      disabled: sqlWriteDisabled,
+      title: sqlWriteDisabledTitle,
+    },
+    {
+      value: 'sql-update',
+      label: t('studio.export.copySqlUpdate'),
+      disabled: sqlWriteDisabled,
+      title: sqlWriteDisabledTitle,
+    },
     { value: 'json', label: t('studio.export.copyJson') },
     { value: 'ndjson', label: t('studio.export.copyNdjson') },
     { value: 'csv', label: t('studio.export.copyCsv') },
@@ -69,7 +100,12 @@ export function populateExportDropdownOptions(
   addGroup(t('studio.export.downloadFileGroup'), [
     { value: 'download:csv', label: t('studio.export.downloadCsv') },
     { value: 'download:json', label: t('studio.export.downloadJson') },
-    { value: 'download:sql-insert', label: t('studio.export.downloadSqlInsert') },
+    {
+      value: 'download:sql-insert',
+      label: t('studio.export.downloadSqlInsert'),
+      disabled: sqlWriteDisabled,
+      title: sqlWriteDisabledTitle,
+    },
     { value: 'download:markdown', label: t('studio.export.downloadMd') },
   ])
 
@@ -86,11 +122,26 @@ export function populateExportDropdownOptions(
         { value: 'sel-copy:tsv-headers', label: t('studio.export.copySelectedTsvHeaders') },
         { value: 'sel-copy:csv', label: t('studio.export.copySelectedCsv') },
         { value: 'sel-copy:json', label: t('studio.export.copySelectedJson') },
-        { value: 'sel-copy:sql-in', label: t('studio.export.copySelectedSqlIn') },
-        { value: 'sel-copy:sql-insert', label: t('studio.export.copySelectedSqlInsert') },
+        {
+          value: 'sel-copy:sql-in',
+          label: t('studio.export.copySelectedSqlIn'),
+          disabled: sqlLiteralDisabled,
+          title: sqlLiteralDisabledTitle,
+        },
+        {
+          value: 'sel-copy:sql-insert',
+          label: t('studio.export.copySelectedSqlInsert'),
+          disabled: sqlWriteDisabled,
+          title: sqlWriteDisabledTitle,
+        },
         { value: 'sel-download:csv', label: t('studio.export.downloadSelectedCsv') },
         { value: 'sel-download:json', label: t('studio.export.downloadSelectedJson') },
-        { value: 'sel-download:sql-insert', label: t('studio.export.downloadSelectedSql') },
+        {
+          value: 'sel-download:sql-insert',
+          label: t('studio.export.downloadSelectedSql'),
+          disabled: sqlWriteDisabled,
+          title: sqlWriteDisabledTitle,
+        },
       ]
     )
   }
@@ -132,6 +183,8 @@ export function executeStudioExportAction(
 ): void {
   if (!ctx.dataGrid || !actionValue) return
 
+  const caps = getDriverCapabilities(ctx.driver || 'postgres')
+
   if (actionValue.startsWith('sel-copy:') || actionValue.startsWith('sel-download:')) {
     const isDownload = actionValue.startsWith('sel-download:')
     const rawFmt = actionValue.slice(isDownload ? 'sel-download:'.length : 'sel-copy:'.length)
@@ -143,6 +196,14 @@ export function executeStudioExportAction(
       rawFmt !== 'sql-in' &&
       rawFmt !== 'sql-insert'
     ) {
+      return
+    }
+    if (rawFmt === 'sql-insert' && !caps.supportsSqlWriteExport) {
+      ctx.updateStatus(t('studio.cap.sqlWriteExportUnsupported'))
+      return
+    }
+    if (rawFmt === 'sql-in' && !caps.supportsSqlLiteralCopy) {
+      ctx.updateStatus(t('studio.cap.sqlLiteralCopyUnsupported'))
       return
     }
     const output = ctx.dataGrid.exportSelection(
@@ -190,6 +251,11 @@ export function executeStudioExportAction(
     rawFmt !== 'tsv' &&
     rawFmt !== 'markdown'
   ) {
+    return
+  }
+
+  if ((rawFmt === 'sql-insert' || rawFmt === 'sql-update') && !caps.supportsSqlWriteExport) {
+    ctx.updateStatus(t('studio.cap.sqlWriteExportUnsupported'))
     return
   }
 

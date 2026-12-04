@@ -731,27 +731,6 @@ function createAiLoadingNode(text, extraClass = '') {
   return box
 }
 
-function scanQuotedSegment(text, start, quoteChar, allowBackslashEscape) {
-  const len = text.length
-  let i = start + 1
-  while (i < len) {
-    const c = text[i]
-    if (allowBackslashEscape && c === '\\' && i + 1 < len) {
-      i += 2
-      continue
-    }
-    if (c === quoteChar) {
-      if (text[i + 1] === quoteChar) {
-        i += 2
-        continue
-      }
-      return i + 1
-    }
-    i += 1
-  }
-  return len
-}
-
 function scanDollarQuotedEnd(text, start) {
   const match = /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/.exec(text.slice(start))
   if (!match) return -1
@@ -1889,32 +1868,57 @@ function renderExplainNodePopover(node, onClose) {
     popover.appendChild(warnStrip)
   }
 
-  const metricsGrid = el('div', 'datanoa-explain-popover-metrics')
-  const metricItems = [
-    [t('shared.explain.metric.exclusiveCost'), formatPopoverMetric(data.metrics.exclusiveCost)],
-    [t('shared.explain.metric.totalCost'), formatPopoverMetric(data.metrics.totalCost)],
-    [
-      t('shared.explain.metric.costShare'),
-      data.metrics.costFraction !== null ? `${Math.round(data.metrics.costFraction * 100)}%` : '—',
-    ],
-    [t('shared.explain.metric.exclusiveTime'), formatPopoverMetric(data.metrics.exclusiveTimeMs, 'ms')],
-    [t('shared.explain.metric.totalTime'), formatPopoverMetric(data.metrics.actualTotalTimeMs, 'ms')],
-    [
-      t('shared.explain.metric.timeShare'),
-      data.metrics.timeFraction !== null ? `${Math.round(data.metrics.timeFraction * 100)}%` : '—',
-    ],
-    [t('shared.explain.metric.estRows'), formatPopoverMetric(data.metrics.planRows)],
-    [t('shared.explain.metric.actualRows'), formatPopoverMetric(data.metrics.totalActualRows)],
-    [t('shared.explain.metric.loops'), formatPopoverMetric(data.metrics.actualLoops)],
-    [t('shared.explain.metric.workers'), formatPopoverMetric(data.metrics.processCount)],
-  ]
-  for (const [label, val] of metricItems) {
-    const box = el('div', 'datanoa-explain-popover-metric')
-    box.appendChild(el('span', 'datanoa-explain-popover-metric-label', label))
-    box.appendChild(el('span', 'datanoa-explain-popover-metric-val', val))
-    metricsGrid.appendChild(box)
+  const m = data.metrics
+  const metricItems = []
+  if (m.exclusiveCost !== null && m.exclusiveCost !== undefined) {
+    metricItems.push([t('shared.explain.metric.exclusiveCost'), formatPopoverMetric(m.exclusiveCost)])
   }
-  popover.appendChild(metricsGrid)
+  if (m.totalCost !== null && m.totalCost !== undefined) {
+    metricItems.push([t('shared.explain.metric.totalCost'), formatPopoverMetric(m.totalCost)])
+  }
+  if (m.costFraction !== null && m.costFraction !== undefined) {
+    metricItems.push([t('shared.explain.metric.costShare'), `${Math.round(m.costFraction * 100)}%`])
+  }
+  if (m.exclusiveTimeMs !== null && m.exclusiveTimeMs !== undefined) {
+    metricItems.push([t('shared.explain.metric.exclusiveTime'), formatPopoverMetric(m.exclusiveTimeMs, 'ms')])
+  }
+  if (m.actualTotalTimeMs !== null && m.actualTotalTimeMs !== undefined) {
+    metricItems.push([t('shared.explain.metric.totalTime'), formatPopoverMetric(m.actualTotalTimeMs, 'ms')])
+  }
+  if (m.timeFraction !== null && m.timeFraction !== undefined) {
+    metricItems.push([t('shared.explain.metric.timeShare'), `${Math.round(m.timeFraction * 100)}%`])
+  }
+  if (m.planRows !== null && m.planRows !== undefined) {
+    metricItems.push([t('shared.explain.metric.estRows'), formatPopoverMetric(m.planRows)])
+  }
+  if (m.totalActualRows !== null && m.totalActualRows !== undefined) {
+    metricItems.push([t('shared.explain.metric.actualRows'), formatPopoverMetric(m.totalActualRows)])
+  }
+  if (m.actualLoops !== null && m.actualLoops !== undefined) {
+    metricItems.push([t('shared.explain.metric.loops'), formatPopoverMetric(m.actualLoops)])
+  }
+  if (Number(m.processCount) > 1) {
+    metricItems.push([t('shared.explain.metric.workers'), formatPopoverMetric(m.processCount)])
+  }
+
+  if (metricItems.length > 0) {
+    const metricsGrid = el('div', 'datanoa-explain-popover-metrics')
+    for (const [label, val] of metricItems) {
+      const box = el('div', 'datanoa-explain-popover-metric')
+      box.appendChild(el('span', 'datanoa-explain-popover-metric-label', label))
+      box.appendChild(el('span', 'datanoa-explain-popover-metric-val', val))
+      metricsGrid.appendChild(box)
+    }
+    popover.appendChild(metricsGrid)
+  } else {
+    const logicalNote = el(
+      'p',
+      'datanoa-ai-hint datanoa-explain-logical-note',
+      t('shared.explain.logicalPlanNoMetrics')
+    )
+    logicalNote.setAttribute('role', 'note')
+    popover.appendChild(logicalNote)
+  }
 
   if (data.details.length > 0) {
     const detGrid = el('div', 'datanoa-explain-popover-details')
@@ -3480,6 +3484,7 @@ export async function openSharedAiConfigModal(options) {
   const previousActiveElement =
     typeof document !== 'undefined' && document.activeElement ? document.activeElement : null
   let windowEscHandler = null
+  let windowTabHandler = null
 
   const clearDraftSecrets = () => {
     drafts.autocomplete.keyDraft = ''
@@ -3500,6 +3505,10 @@ export async function openSharedAiConfigModal(options) {
     if (windowEscHandler && typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
       window.removeEventListener('keydown', windowEscHandler)
       windowEscHandler = null
+    }
+    if (windowTabHandler && typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('keydown', windowTabHandler, true)
+      windowTabHandler = null
     }
     if (previousActiveElement && typeof previousActiveElement.focus === 'function') {
       try {
@@ -4936,6 +4945,7 @@ export async function openSharedAiConfigModal(options) {
   card.addEventListener('keydown', (e) => {
     if (e.isComposing) return
     if (e.key === 'Tab') {
+      if (windowTabHandler) return
       const focusables = getModalFocusableElements()
       if (focusables.length > 0) {
         const first = focusables[0]
@@ -5000,12 +5010,9 @@ export async function openSharedAiConfigModal(options) {
 
   syncRoleTabDots(snapshot)
   syncViewFromDrafts(true)
-  void refreshStats()
-  maybeSilentLoadModelsForActiveRole()
 
   if (mountModal) {
     mountModal(card, undefined, dispose)
-    card.focus?.()
   } else {
     // Prevent duplicate stacked standalone AI config modals
     if (typeof document.querySelectorAll === 'function') {
@@ -5024,8 +5031,42 @@ export async function openSharedAiConfigModal(options) {
     })
     standaloneBackdrop.appendChild(card)
     document.body.appendChild(standaloneBackdrop)
-    card.focus?.()
   }
+  if (disposed) return
+  void refreshStats()
+  maybeSilentLoadModelsForActiveRole()
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    windowTabHandler = (ev) => {
+      if (disposed || ev.isComposing || ev.key !== 'Tab') return
+      if (
+        typeof document !== 'undefined' &&
+        document.querySelector(
+          '.datanoa-ssh-trust-overlay, .panel-fp-backdrop, .datanoa-fp-overlay, .datanoa-logs-backdrop, .datanoa-bind-params-overlay'
+        )
+      ) {
+        return
+      }
+      const focusables = getModalFocusableElements()
+      if (focusables.length === 0) return
+      const first = focusables[0]
+      const last = focusables[focusables.length - 1]
+      const active = typeof document !== 'undefined' ? document.activeElement : null
+      const inside = Boolean(active && (active === card || card.contains(active)))
+      if (ev.shiftKey) {
+        if (!inside || active === first || active === card || !focusables.includes(active)) {
+          ev.preventDefault()
+          ev.stopImmediatePropagation()
+          last.focus?.()
+        }
+      } else if (!inside || active === last || !focusables.includes(active)) {
+        ev.preventDefault()
+        ev.stopImmediatePropagation()
+        first.focus?.()
+      }
+    }
+    window.addEventListener('keydown', windowTabHandler, true)
+  }
+  card.focus?.()
 }
 
 export async function saveOrcaSettingsPatch(patch, options) {

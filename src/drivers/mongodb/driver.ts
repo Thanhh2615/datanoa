@@ -2012,6 +2012,9 @@ export async function buildMongoConnectionConfig(
     } else if (tlsOverride.rejectUnauthorized === true) {
       options.tlsAllowInvalidCertificates = false
       options.rejectUnauthorized = true
+      if (profile.sslMode !== 'verify-ca') {
+        options.tlsAllowInvalidHostnames = false
+      }
     }
   } else if (profile.ssl === true) {
     options.tls = true
@@ -2022,6 +2025,10 @@ export async function buildMongoConnectionConfig(
     }
   } else if (profile.ssl === false) {
     options.tls = false
+  }
+
+  if (extraSecrets?.mcpMode) {
+    options.retryWrites = false
   }
 
   return { uri, dbName, options }
@@ -2195,6 +2202,13 @@ export class MongoSession implements IDatabaseSession {
     this.dbName = dbName
   }
 
+  getMcpDatabase(database: string): Db {
+    this.assertOpen()
+    const db = database === this.dbName ? realMongoDbMap.get(this.client.db(this.dbName)) : undefined
+    if (!db) throw new DatabaseDriverError('MCP database unavailable', 'INVALID_STATE', 'mongodb')
+    return db
+  }
+
   private assertOpen(): void {
     if (this.isClosed) {
       throw new DatabaseDriverError('Session is closed', 'SESSION_CLOSED', 'mongodb')
@@ -2356,6 +2370,17 @@ export class MongoSession implements IDatabaseSession {
     })
   }
 
+  async countRowsOutsideTransaction(
+    table: string,
+    schema: string | undefined,
+    timeoutMs: number,
+    signal: AbortSignal
+  ): Promise<number> {
+    this.assertOpen()
+    const collection = this.client.db(schema || this.dbName).collection(table)
+    return await collection.countDocuments({}, { maxTimeMS: timeoutMs, signal })
+  }
+
   async getTableDetails(table: string, schema?: string): Promise<TableDetails> {
     this.assertOpen()
     const targetDb = schema?.trim() || this.dbName
@@ -2483,12 +2508,19 @@ export class MongoSession implements IDatabaseSession {
         sessionOpts?: Record<string, unknown>
       ): Promise<{ totalRows: number; rawDocs: Record<string, unknown>[] }> => {
         const coll = this.client.db(targetDb).collection(params.table)
-        const totalRows = await coll.countDocuments(filter, sessionOpts)
         let cursor = coll.find(filter, sessionOpts)
         if (Object.keys(sort).length > 0) {
           cursor = cursor.sort(sort)
         }
-        const rawDocs = await cursor.skip(skip).limit(pageSize).toArray()
+        if (sessionOpts) {
+          const totalRows = await coll.countDocuments(filter, sessionOpts)
+          const rawDocs = await cursor.skip(skip).limit(pageSize).toArray()
+          return { totalRows, rawDocs }
+        }
+        const [totalRows, rawDocs] = await Promise.all([
+          coll.countDocuments(filter),
+          cursor.skip(skip).limit(pageSize).toArray(),
+        ])
         return { totalRows, rawDocs }
       }
       const useTxLock =
@@ -2597,17 +2629,6 @@ export class MongoSession implements IDatabaseSession {
     this.statementCount = 0
     this.txStartedAt = Date.now()
     return this.getTransactionState()
-  }
-
-  private async ensureTxSessionOptionsIfManual(): Promise<Record<string, unknown> | undefined> {
-    if (!this.autoCommit && this.activeTxSession === null) {
-      await this.runExclusiveTxOp(async () => {
-        if (!this.autoCommit && this.activeTxSession === null) {
-          await this.beginTransactionLocked()
-        }
-      })
-    }
-    return this.activeTxSession ? { session: this.activeTxSession } : undefined
   }
 
   private validateDottedFieldPath(fieldPath: string): void {
@@ -4448,6 +4469,7 @@ export class MongoSession implements IDatabaseSession {
 }
 
 const realMongoSessionMap = new WeakMap<object, ClientSession>()
+const realMongoDbMap = new WeakMap<MongoDbLike, Db>()
 
 function unwrapMongoOptions(
   options?: Record<string, unknown>,
@@ -4573,7 +4595,7 @@ function wrapMongoCollection(coll: Collection<Document>): MongoCollectionLike {
 
 function wrapMongoDb(db: Db): MongoDbLike {
   const admin = db.admin()
-  return {
+  const wrapped: MongoDbLike = {
     databaseName: db.databaseName,
     admin: () => ({
       listDatabases: () => admin.listDatabases(),
@@ -4586,6 +4608,8 @@ function wrapMongoDb(db: Db): MongoDbLike {
     createCollection: (name, options) => db.createCollection(name, unwrapMongoOptions(options, true)),
     stats: (options) => db.stats(unwrapMongoOptions(options)),
   }
+  realMongoDbMap.set(wrapped, db)
+  return wrapped
 }
 
 function wrapMongoSession(session: ClientSession): MongoClientSessionLike {

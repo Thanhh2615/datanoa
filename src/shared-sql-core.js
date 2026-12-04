@@ -4,20 +4,20 @@
  * native-ESM Side Panel (.js) modules.
  */
 
-const BACKTICK_DIALECTS = new Set(['mysql', 'mariadb', 'clickhouse'])
+const BACKTICK_DIALECTS = new Set(['mysql', 'mariadb', 'clickhouse', 'bigquery', 'neo4j'])
 
 const MYSQL_FAMILY_DIALECTS = new Set(['mysql', 'mariadb'])
-
-const POSTGRES_FAMILY_DIALECTS = new Set(['postgres', 'cockroachdb'])
 
 const SQLITE_FAMILY_LEXER_RULE = Object.freeze({
   lineCommentDash: true,
   lineCommentHash: false,
   lineCommentSlash: false,
+  lineCommentStopsAtCr: false,
   nestedBlockComments: false,
   backslashEscapesSingleQuote: false,
   backslashEscapesDoubleQuote: false,
   dollarQuoting: false,
+  dollarQuotingMode: 'none',
   postgresEscapeString: false,
   oracleQQuote: false,
   mysqlExecComments: false,
@@ -32,10 +32,12 @@ const POSTGRES_FAMILY_LEXER_RULE = Object.freeze({
   lineCommentDash: true,
   lineCommentHash: false,
   lineCommentSlash: false,
+  lineCommentStopsAtCr: true,
   nestedBlockComments: true,
   backslashEscapesSingleQuote: false,
   backslashEscapesDoubleQuote: false,
   dollarQuoting: true,
+  dollarQuotingMode: 'tagged',
   postgresEscapeString: true,
   oracleQQuote: false,
   mysqlExecComments: false,
@@ -50,10 +52,12 @@ const MYSQL_FAMILY_LEXER_RULE = Object.freeze({
   lineCommentDash: true,
   lineCommentHash: true,
   lineCommentSlash: false,
+  lineCommentStopsAtCr: false,
   nestedBlockComments: false,
   backslashEscapesSingleQuote: true,
   backslashEscapesDoubleQuote: true,
   dollarQuoting: false,
+  dollarQuotingMode: 'none',
   postgresEscapeString: false,
   oracleQQuote: false,
   mysqlExecComments: true,
@@ -68,10 +72,12 @@ const DEFAULT_DIALECT_LEXER_RULES = Object.freeze({
   lineCommentDash: true,
   lineCommentHash: false,
   lineCommentSlash: false,
+  lineCommentStopsAtCr: false,
   nestedBlockComments: false,
   backslashEscapesSingleQuote: false,
   backslashEscapesDoubleQuote: false,
   dollarQuoting: false,
+  dollarQuotingMode: 'none',
   postgresEscapeString: false,
   oracleQQuote: false,
   mysqlExecComments: false,
@@ -98,10 +104,12 @@ export const DIALECT_LEXER_RULES = Object.freeze({
     lineCommentDash: true,
     lineCommentHash: true,
     lineCommentSlash: true,
+    lineCommentStopsAtCr: false,
     nestedBlockComments: true,
     backslashEscapesSingleQuote: true,
     backslashEscapesDoubleQuote: true,
-    dollarQuoting: false,
+    dollarQuoting: true,
+    dollarQuotingMode: 'tagged',
     postgresEscapeString: false,
     oracleQQuote: false,
     mysqlExecComments: false,
@@ -115,10 +123,12 @@ export const DIALECT_LEXER_RULES = Object.freeze({
     lineCommentDash: true,
     lineCommentHash: false,
     lineCommentSlash: false,
+    lineCommentStopsAtCr: true,
     nestedBlockComments: true,
     backslashEscapesSingleQuote: false,
     backslashEscapesDoubleQuote: false,
     dollarQuoting: false,
+    dollarQuotingMode: 'none',
     postgresEscapeString: false,
     oracleQQuote: false,
     mysqlExecComments: false,
@@ -132,10 +142,12 @@ export const DIALECT_LEXER_RULES = Object.freeze({
     lineCommentDash: true,
     lineCommentHash: false,
     lineCommentSlash: false,
+    lineCommentStopsAtCr: true,
     nestedBlockComments: false,
     backslashEscapesSingleQuote: false,
     backslashEscapesDoubleQuote: false,
     dollarQuoting: false,
+    dollarQuotingMode: 'none',
     postgresEscapeString: false,
     oracleQQuote: true,
     mysqlExecComments: false,
@@ -149,10 +161,12 @@ export const DIALECT_LEXER_RULES = Object.freeze({
     lineCommentDash: false,
     lineCommentHash: false,
     lineCommentSlash: true,
+    lineCommentStopsAtCr: false,
     nestedBlockComments: false,
     backslashEscapesSingleQuote: true,
     backslashEscapesDoubleQuote: true,
     dollarQuoting: false,
+    dollarQuotingMode: 'none',
     postgresEscapeString: false,
     oracleQQuote: false,
     mysqlExecComments: false,
@@ -166,11 +180,89 @@ export const DIALECT_LEXER_RULES = Object.freeze({
     lineCommentDash: false,
     lineCommentHash: true,
     lineCommentSlash: false,
+    lineCommentStopsAtCr: false,
     nestedBlockComments: false,
     backslashEscapesSingleQuote: true,
     backslashEscapesDoubleQuote: true,
     dollarQuoting: false,
+    dollarQuotingMode: 'none',
     postgresEscapeString: false,
+    oracleQQuote: false,
+    mysqlExecComments: false,
+    mysqlDelimiter: false,
+    bracketIdentifiers: 'none',
+    backtickIdentifiers: false,
+    doubleQuoteIdentifiers: true,
+    compoundRoutineBegin: false,
+  }),
+  snowflake: Object.freeze({
+    lineCommentDash: true,
+    lineCommentHash: false,
+    lineCommentSlash: true,
+    lineCommentStopsAtCr: false,
+    nestedBlockComments: false,
+    backslashEscapesSingleQuote: true,
+    backslashEscapesDoubleQuote: false,
+    dollarQuoting: true,
+    dollarQuotingMode: 'double-only',
+    postgresEscapeString: false,
+    oracleQQuote: false,
+    mysqlExecComments: false,
+    mysqlDelimiter: false,
+    bracketIdentifiers: 'none',
+    backtickIdentifiers: false,
+    doubleQuoteIdentifiers: true,
+    compoundRoutineBegin: false,
+  }),
+  bigquery: Object.freeze({
+    lineCommentDash: true,
+    lineCommentHash: true,
+    lineCommentSlash: false,
+    lineCommentStopsAtCr: false,
+    nestedBlockComments: false,
+    backslashEscapesSingleQuote: true,
+    backslashEscapesDoubleQuote: true,
+    dollarQuoting: false,
+    dollarQuotingMode: 'none',
+    postgresEscapeString: false,
+    oracleQQuote: false,
+    mysqlExecComments: false,
+    mysqlDelimiter: false,
+    bracketIdentifiers: 'none',
+    backtickIdentifiers: true,
+    doubleQuoteIdentifiers: true,
+    compoundRoutineBegin: false,
+  }),
+  cassandra: Object.freeze({
+    lineCommentDash: true,
+    lineCommentHash: false,
+    lineCommentSlash: true,
+    lineCommentStopsAtCr: false,
+    nestedBlockComments: false,
+    backslashEscapesSingleQuote: false,
+    backslashEscapesDoubleQuote: false,
+    dollarQuoting: true,
+    dollarQuotingMode: 'double-only',
+    postgresEscapeString: false,
+    oracleQQuote: false,
+    mysqlExecComments: false,
+    mysqlDelimiter: false,
+    bracketIdentifiers: 'none',
+    backtickIdentifiers: false,
+    doubleQuoteIdentifiers: true,
+    compoundRoutineBegin: false,
+  }),
+  duckdb: Object.freeze({
+    lineCommentDash: true,
+    lineCommentHash: false,
+    lineCommentSlash: false,
+    lineCommentStopsAtCr: false,
+    nestedBlockComments: true,
+    backslashEscapesSingleQuote: false,
+    backslashEscapesDoubleQuote: false,
+    dollarQuoting: true,
+    dollarQuotingMode: 'tagged',
+    postgresEscapeString: true,
     oracleQQuote: false,
     mysqlExecComments: false,
     mysqlDelimiter: false,
@@ -240,6 +332,20 @@ export function isPostgresEscapeStringStart(sql, index, dialect) {
   if (ch !== 'E' && ch !== 'e') return false
   if (index + 1 >= sql.length || sql[index + 1] !== "'") return false
   return index === 0 || !isIdentContChar(sql.charCodeAt(index - 1))
+}
+
+export function isDashLineCommentStart(sql, index, dialect) {
+  const rules = getDialectLexerRules(dialect)
+  if (!rules.lineCommentDash) return false
+  if (sql[index] !== '-' || index + 1 >= sql.length || sql[index + 1] !== '-') {
+    return false
+  }
+  if (MYSQL_FAMILY_DIALECTS.has(dialect)) {
+    if (index + 2 >= sql.length) return true
+    const nextCode = sql.charCodeAt(index + 2)
+    return nextCode <= 0x20 || nextCode === 0x7f
+  }
+  return true
 }
 
 /**
@@ -452,15 +558,24 @@ export function isIdentContChar(code) {
   return isIdentStartChar(code) || (code >= 48 && code <= 57)
 }
 
-export function matchDollarQuoteTag(sql, index) {
+function isDollarQuoteStartChar(code) {
+  return isIdentStartChar(code) || code >= 0x80
+}
+
+function isDollarQuoteContChar(code) {
+  return isIdentContChar(code) || code >= 0x80
+}
+
+export function matchDollarQuoteTag(sql, index, allowTagged = true) {
   if (sql.charCodeAt(index) !== 36 /* $ */) return null
-  if (index > 0 && isIdentContChar(sql.charCodeAt(index - 1))) return null
+  if (index > 0 && isDollarQuoteContChar(sql.charCodeAt(index - 1))) return null
   const len = sql.length
   if (index + 1 >= len) return null
   if (sql.charCodeAt(index + 1) === 36) return '$$'
-  if (!isIdentStartChar(sql.charCodeAt(index + 1))) return null
+  if (!allowTagged) return null
+  if (!isDollarQuoteStartChar(sql.charCodeAt(index + 1))) return null
   let cursor = index + 2
-  while (cursor < len && isIdentContChar(sql.charCodeAt(cursor))) {
+  while (cursor < len && isDollarQuoteContChar(sql.charCodeAt(cursor))) {
     cursor++
   }
   if (cursor < len && sql.charCodeAt(cursor) === 36) {
@@ -526,16 +641,122 @@ export function scanQuotedSegmentEnd(sql, start, quoteChar, allowBackslashEscape
   return { end: len, closed: false }
 }
 
-export function scanLineCommentEnd(sql, start) {
+export function scanLineCommentEnd(sql, start, stopAtCr = false) {
   let i = start + 2
   const len = sql.length
+  if (stopAtCr) {
+    while (i < len && sql[i] !== '\n' && sql[i] !== '\r') {
+      i++
+    }
+    if (i < len) {
+      if (sql[i] === '\r' && i + 1 < len && sql[i + 1] === '\n') {
+        return i + 2
+      }
+      return i + 1
+    }
+    return len
+  }
   while (i < len && sql[i] !== '\n') {
     i++
   }
   return i < len ? i + 1 : len
 }
 
-function scanBlockCommentWithState(sql, start, nested = true) {
+/**
+ * Returns true if `sql` contains any bare carriage return (`\r` not followed by `\n`)
+ * inside a `--`, `//`, or `#` line comment. Used by security/MCP/read-only gates to
+ * fail closed against cross-dialect CR comment termination desyncs.
+ */
+export function hasBareCrInLineComment(sql, dialect) {
+  if (!sql || typeof sql !== 'string' || !sql.includes('\r')) {
+    return false
+  }
+  const rules = getDialectLexerRules(dialect)
+  const checkSlash = rules.lineCommentSlash || !dialect
+  const checkHash = rules.lineCommentHash || !dialect
+  const len = sql.length
+  let i = 0
+  let execDepth = 0
+
+  const lineCommentHasBareCr = (bodyStart) => {
+    let k = bodyStart
+    while (k < len && sql[k] !== '\n') {
+      if (sql[k] === '\r' && (k + 1 >= len || sql[k + 1] !== '\n')) {
+        return true
+      }
+      k++
+    }
+    return false
+  }
+
+  while (i < len) {
+    const ch = sql[i]
+    if (isDashLineCommentStart(sql, i, dialect)) {
+      if (lineCommentHasBareCr(i + 2)) return true
+      i = scanLineCommentEnd(sql, i, false)
+      continue
+    }
+    if (checkSlash && ch === '/' && i + 1 < len && sql[i + 1] === '/') {
+      if (lineCommentHasBareCr(i + 2)) return true
+      i = scanLineCommentEnd(sql, i, false)
+      continue
+    }
+    if (checkHash && ch === '#') {
+      if (lineCommentHasBareCr(i + 1)) return true
+      i = scanLineCommentEnd(sql, i - 1, false)
+      continue
+    }
+    if (execDepth > 0 && ch === '*' && i + 1 < len && sql[i + 1] === '/') {
+      execDepth--
+      i += 2
+      continue
+    }
+    if (ch === '/' && i + 1 < len && sql[i + 1] === '*') {
+      const execLen = matchMysqlExecCommentPrefix(sql, i, dialect)
+      if (execLen > 0) {
+        execDepth++
+        i += execLen
+        continue
+      }
+      i = scanBlockCommentEnd(sql, i, rules.nestedBlockComments)
+      continue
+    }
+    if (isPostgresEscapeStringStart(sql, i, dialect)) {
+      i = scanQuotedSegmentEnd(sql, i + 1, "'", true).end
+      continue
+    }
+    const oracleQuote = scanOracleQuoteEnd(sql, i, dialect)
+    if (oracleQuote) {
+      i = oracleQuote.end
+      continue
+    }
+    if (ch === "'") {
+      i = scanQuotedSegmentEnd(sql, i, "'", rules.backslashEscapesSingleQuote).end
+      continue
+    }
+    if (ch === '"' || (ch === '`' && rules.backtickIdentifiers)) {
+      const allowBs = ch === '"' && rules.backslashEscapesDoubleQuote
+      i = scanQuotedSegmentEnd(sql, i, ch, allowBs).end
+      continue
+    }
+    if (rules.bracketIdentifiers !== 'none' && ch === '[') {
+      i = scanBracketIdentEnd(sql, i, rules.bracketIdentifiers === 'doubling').end
+      continue
+    }
+    if (rules.dollarQuoting && ch === '$') {
+      const tag = matchDollarQuoteTag(sql, i, rules.dollarQuotingMode === 'tagged')
+      if (tag !== null) {
+        const closeIdx = sql.indexOf(tag, i + tag.length)
+        i = closeIdx >= 0 ? closeIdx + tag.length : len
+        continue
+      }
+    }
+    i++
+  }
+  return false
+}
+
+export function scanBlockCommentWithState(sql, start, nested = true) {
   let i = start + 2
   let depth = 1
   const len = sql.length
@@ -903,16 +1124,16 @@ export function splitSqlStatements(script, dialect) {
     }
 
     const ch = script[i]
-    if (rules.lineCommentDash && ch === '-' && i + 1 < len && script[i + 1] === '-') {
-      i = scanLineCommentEnd(script, i)
+    if (isDashLineCommentStart(script, i, dialect)) {
+      i = scanLineCommentEnd(script, i, rules.lineCommentStopsAtCr)
       continue
     }
     if (rules.lineCommentSlash && ch === '/' && i + 1 < len && script[i + 1] === '/') {
-      i = scanLineCommentEnd(script, i)
+      i = scanLineCommentEnd(script, i, rules.lineCommentStopsAtCr)
       continue
     }
     if (rules.lineCommentHash && ch === '#') {
-      i = scanLineCommentEnd(script, i - 1)
+      i = scanLineCommentEnd(script, i - 1, rules.lineCommentStopsAtCr)
       continue
     }
     if (execCommentDepth > 0 && ch === '*' && i + 1 < len && script[i + 1] === '/') {
@@ -960,7 +1181,7 @@ export function splitSqlStatements(script, dialect) {
       continue
     }
     if (rules.dollarQuoting && ch === '$') {
-      const tag = matchDollarQuoteTag(script, i)
+      const tag = matchDollarQuoteTag(script, i, rules.dollarQuotingMode === 'tagged')
       if (tag !== null) {
         hasExecutableToken = true
         const closeIdx = script.indexOf(tag, i + tag.length)
@@ -1289,21 +1510,21 @@ function splitUnterminatedSqlStatements(script, dialect) {
       i++
       continue
     }
-    if (rules.lineCommentDash && ch === '-' && i + 1 < len && script[i + 1] === '-') {
-      const end = scanLineCommentEnd(script, i)
-      if (script.slice(i, end).includes('\n')) sawNewline = true
+    if (isDashLineCommentStart(script, i, dialect)) {
+      const end = scanLineCommentEnd(script, i, rules.lineCommentStopsAtCr)
+      if (/[\r\n]/.test(script.slice(i, end))) sawNewline = true
       i = end
       continue
     }
     if (rules.lineCommentSlash && ch === '/' && i + 1 < len && script[i + 1] === '/') {
-      const end = scanLineCommentEnd(script, i)
-      if (script.slice(i, end).includes('\n')) sawNewline = true
+      const end = scanLineCommentEnd(script, i, rules.lineCommentStopsAtCr)
+      if (/[\r\n]/.test(script.slice(i, end))) sawNewline = true
       i = end
       continue
     }
     if (rules.lineCommentHash && ch === '#') {
-      const end = scanLineCommentEnd(script, i - 1)
-      if (script.slice(i, end).includes('\n')) sawNewline = true
+      const end = scanLineCommentEnd(script, i - 1, rules.lineCommentStopsAtCr)
+      if (/[\r\n]/.test(script.slice(i, end))) sawNewline = true
       i = end
       continue
     }
@@ -1379,7 +1600,7 @@ function splitUnterminatedSqlStatements(script, dialect) {
       continue
     }
     if (rules.dollarQuoting && ch === '$') {
-      const tag = matchDollarQuoteTag(script, i)
+      const tag = matchDollarQuoteTag(script, i, rules.dollarQuotingMode === 'tagged')
       if (tag !== null) {
         if (!hasToken) segStart = i
         hasToken = true
@@ -1564,16 +1785,16 @@ function extractSqlStatementSignature(stmtSql, dialect) {
       i++
       continue
     }
-    if (rules.lineCommentDash && ch === '-' && i + 1 < len && sql[i + 1] === '-') {
-      i = scanLineCommentEnd(sql, i)
+    if (isDashLineCommentStart(sql, i, dialect)) {
+      i = scanLineCommentEnd(sql, i, rules.lineCommentStopsAtCr)
       continue
     }
     if (rules.lineCommentSlash && ch === '/' && i + 1 < len && sql[i + 1] === '/') {
-      i = scanLineCommentEnd(sql, i)
+      i = scanLineCommentEnd(sql, i, rules.lineCommentStopsAtCr)
       continue
     }
     if (rules.lineCommentHash && ch === '#') {
-      i = scanLineCommentEnd(sql, i - 1)
+      i = scanLineCommentEnd(sql, i - 1, rules.lineCommentStopsAtCr)
       continue
     }
     if (ch === '/' && i + 1 < len && sql[i + 1] === '*') {
@@ -1594,7 +1815,7 @@ function extractSqlStatementSignature(stmtSql, dialect) {
       continue
     }
     if (rules.dollarQuoting && ch === '$') {
-      const tag = matchDollarQuoteTag(sql, i)
+      const tag = matchDollarQuoteTag(sql, i, rules.dollarQuotingMode === 'tagged')
       if (tag !== null) {
         const closeIdx = sql.indexOf(tag, i + tag.length)
         i = closeIdx >= 0 ? closeIdx + tag.length : len
@@ -2039,16 +2260,16 @@ export function stripLeadingSqlComments(sql, dialect) {
   while (i < len) {
     while (i < len && /\s/.test(sql[i])) i++
     if (i >= len) break
-    if (rules.lineCommentDash && sql[i] === '-' && i + 1 < len && sql[i + 1] === '-') {
-      i = scanLineCommentEnd(sql, i)
+    if (isDashLineCommentStart(sql, i, dialect)) {
+      i = scanLineCommentEnd(sql, i, rules.lineCommentStopsAtCr)
       continue
     }
     if (rules.lineCommentSlash && sql[i] === '/' && i + 1 < len && sql[i + 1] === '/') {
-      i = scanLineCommentEnd(sql, i)
+      i = scanLineCommentEnd(sql, i, rules.lineCommentStopsAtCr)
       continue
     }
     if (rules.lineCommentHash && sql[i] === '#') {
-      i = scanLineCommentEnd(sql, i - 1)
+      i = scanLineCommentEnd(sql, i - 1, rules.lineCommentStopsAtCr)
       continue
     }
     if (sql[i] === '/' && i + 1 < len && sql[i + 1] === '*') {
@@ -2088,26 +2309,26 @@ export function stripCommentsAndLiteralsDetailed(sql, dialect, options = {}) {
 
   while (i < len) {
     const ch = sql[i]
-    if (rules.lineCommentDash && ch === '-' && i + 1 < len && sql[i + 1] === '-') {
+    if (isDashLineCommentStart(sql, i, dialect)) {
       out += ' '
-      i = scanLineCommentEnd(sql, i)
-      if (i >= len && (len === 0 || sql[len - 1] !== '\n')) {
+      i = scanLineCommentEnd(sql, i, rules.lineCommentStopsAtCr)
+      if (i >= len && (len === 0 || (sql[len - 1] !== '\n' && !(rules.lineCommentStopsAtCr && sql[len - 1] === '\r')))) {
         endsInLineComment = true
       }
       continue
     }
     if (rules.lineCommentSlash && ch === '/' && i + 1 < len && sql[i + 1] === '/') {
       out += ' '
-      i = scanLineCommentEnd(sql, i)
-      if (i >= len && (len === 0 || sql[len - 1] !== '\n')) {
+      i = scanLineCommentEnd(sql, i, rules.lineCommentStopsAtCr)
+      if (i >= len && (len === 0 || (sql[len - 1] !== '\n' && !(rules.lineCommentStopsAtCr && sql[len - 1] === '\r')))) {
         endsInLineComment = true
       }
       continue
     }
     if (rules.lineCommentHash && ch === '#') {
       out += ' '
-      i = scanLineCommentEnd(sql, i - 1)
-      if (i >= len && (len === 0 || sql[len - 1] !== '\n')) {
+      i = scanLineCommentEnd(sql, i - 1, rules.lineCommentStopsAtCr)
+      if (i >= len && (len === 0 || (sql[len - 1] !== '\n' && !(rules.lineCommentStopsAtCr && sql[len - 1] === '\r')))) {
         endsInLineComment = true
       }
       continue
@@ -2168,7 +2389,7 @@ export function stripCommentsAndLiteralsDetailed(sql, dialect, options = {}) {
       continue
     }
     if (rules.dollarQuoting && ch === '$') {
-      const tag = matchDollarQuoteTag(sql, i)
+      const tag = matchDollarQuoteTag(sql, i, rules.dollarQuotingMode === 'tagged')
       if (tag !== null) {
         const closeIdx = sql.indexOf(tag, i + tag.length)
         if (closeIdx < 0) hasUnclosedQuote = true
@@ -2386,6 +2607,15 @@ function hasBalancedParensBothModes(input, singleOuterGroupOnly = false) {
         if (!seg.closed) return false
         i = seg.end
         continue
+      }
+      if (ch === '$') {
+        const tag = matchDollarQuoteTag(input, i)
+        if (tag !== null) {
+          const closeIdx = input.indexOf(tag, i + tag.length)
+          if (closeIdx < 0) return false
+          i = closeIdx + tag.length
+          continue
+        }
       }
       if (ch === '(') {
         depth++
@@ -2606,6 +2836,230 @@ export function normalizeSqlDefaultExpression(rawDefault, dataType = 'TEXT') {
     throw new Error(`Invalid SQL default expression: ${trimmed}`)
   }
   return wrapped
+}
+
+const SQLITE_NON_CONSTANT_DEFAULT_RE =
+  /^(?:CURRENT_TIMESTAMP|CURRENT_DATE|CURRENT_TIME)\b|\bON\s+UPDATE\b/i
+
+const SQLITE_BARE_NUMBER_DEFAULT_RE =
+  /^[+-]?\s*(?:0x[0-9a-f]+|(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)$/i
+
+const SQLITE_BARE_KEYWORD_DEFAULT_RE =
+  /^(?:NULL|TRUE|FALSE|CURRENT_TIME|CURRENT_DATE|CURRENT_TIMESTAMP)$/i
+
+function inspectDialectDefaultTokens(input, dialect = 'sqlite') {
+  const rules = getDialectLexerRules(dialect)
+  const unquotedTexts = []
+  let singleOuterGroup = input.startsWith('(') && input.endsWith(')')
+  for (const allowBs of [false, true]) {
+    let i = 0
+    const len = input.length
+    let depth = 0
+    const parts = []
+    while (i < len) {
+      const ch = input[i]
+      if (isPostgresEscapeStringStart(input, i, dialect)) {
+        const seg = scanQuotedSegmentEnd(input, i + 1, "'", true)
+        if (!seg.closed) {
+          return { ok: false, unquotedTexts: [], singleOuterGroup: false }
+        }
+        parts.push(' ')
+        i = seg.end
+        continue
+      }
+      if (rules.dollarQuoting && ch === '$') {
+        const tag = matchDollarQuoteTag(input, i, rules.dollarQuotingMode === 'tagged')
+        if (tag !== null) {
+          const closeIdx = input.indexOf(tag, i + tag.length)
+          if (closeIdx < 0) {
+            return { ok: false, unquotedTexts: [], singleOuterGroup: false }
+          }
+          parts.push(' ')
+          i = closeIdx + tag.length
+          continue
+        }
+      }
+      if (ch === "'" || ch === '"' || (ch === '`' && rules.backtickIdentifiers)) {
+        const seg = scanQuotedSegmentEnd(
+          input,
+          i,
+          ch,
+          ch === "'" ? allowBs : ch === '"' ? allowBs && rules.backslashEscapesDoubleQuote : false
+        )
+        if (!seg.closed) {
+          return { ok: false, unquotedTexts: [], singleOuterGroup: false }
+        }
+        parts.push(' ')
+        i = seg.end
+        continue
+      }
+      if (ch === '[' && rules.bracketIdentifiers !== 'none') {
+        const seg = scanBracketIdentEnd(input, i, rules.bracketIdentifiers === 'doubling')
+        if (!seg.closed) {
+          return { ok: false, unquotedTexts: [], singleOuterGroup: false }
+        }
+        parts.push(' ')
+        i = seg.end
+        continue
+      }
+      if (ch === ';' || ch === '#' || ch === '\r' || ch === '\n' || ch === '\0') {
+        return { ok: false, unquotedTexts: [], singleOuterGroup: false }
+      }
+      if (ch === '-' && i + 1 < len && input[i + 1] === '-') {
+        return { ok: false, unquotedTexts: [], singleOuterGroup: false }
+      }
+      if (ch === '/' && i + 1 < len && (input[i + 1] === '*' || input[i + 1] === '/')) {
+        return { ok: false, unquotedTexts: [], singleOuterGroup: false }
+      }
+      if (ch === '*' && i + 1 < len && input[i + 1] === '/') {
+        return { ok: false, unquotedTexts: [], singleOuterGroup: false }
+      }
+      if (ch === '(') {
+        depth++
+      } else if (ch === ')') {
+        depth--
+        if (depth < 0) {
+          return { ok: false, unquotedTexts: [], singleOuterGroup: false }
+        }
+        if (singleOuterGroup && depth === 0 && i < len - 1) {
+          singleOuterGroup = false
+        }
+      }
+      parts.push(ch)
+      i++
+    }
+    if (depth !== 0) {
+      return { ok: false, unquotedTexts: [], singleOuterGroup: false }
+    }
+    unquotedTexts.push(parts.join(''))
+  }
+  return { ok: true, unquotedTexts, singleOuterGroup }
+}
+
+function inspectSqliteDefaultTokens(input) {
+  return inspectDialectDefaultTokens(input, 'sqlite')
+}
+
+export function isSqliteNonConstantDefault(rawDefault) {
+  const trimmed = (rawDefault ?? '').trim()
+  if (!trimmed) return false
+  if (isPureSqlStringLiteral(trimmed)) return false
+  if (SQLITE_NON_CONSTANT_DEFAULT_RE.test(trimmed)) return true
+  if (trimmed.startsWith('(') && trimmed.endsWith(')')) return true
+  if (/[A-Za-z_][A-Za-z0-9_]*\s*\(/.test(trimmed)) return true
+  if (
+    /^CASE\b/i.test(trimmed) ||
+    trimmed.includes('||') ||
+    /^[+-]?\s*\(/.test(trimmed) ||
+    /^[+-]?(?:\d+\.?\d*|\.\d+)\s*[+\-*/%]\s*[+-]?(?:\d+\.?\d*|\.\d+)/.test(trimmed)
+  ) {
+    return true
+  }
+  return false
+}
+
+export function formatSqliteDefaultExpression(rawExpr) {
+  const trimmed = (rawExpr ?? '').trim()
+  if (!trimmed) return ''
+  if (trimmed.includes('\0') || trimmed.includes('\r') || trimmed.includes('\n')) {
+    throw new Error(`Invalid SQLite default expression: ${trimmed}`)
+  }
+  if (isPureSqlStringLiteral(trimmed)) {
+    return trimmed
+  }
+  const scan = inspectSqliteDefaultTokens(trimmed)
+  if (!scan.ok) {
+    throw new Error(`Invalid SQLite default expression: ${trimmed}`)
+  }
+  if (scan.unquotedTexts.some((txt) => FORBIDDEN_SUBQUERY_VERBS.test(txt))) {
+    throw new Error('Default expression cannot contain SQL queries or DDL/DML statements.')
+  }
+  if (
+    /^X'[0-9A-Fa-f]*'$/i.test(trimmed) ||
+    SQLITE_BARE_NUMBER_DEFAULT_RE.test(trimmed) ||
+    SQLITE_BARE_KEYWORD_DEFAULT_RE.test(trimmed) ||
+    scan.singleOuterGroup
+  ) {
+    return trimmed
+  }
+  return `(${trimmed})`
+}
+
+const MYSQL_TIMESTAMP_ON_UPDATE_DEFAULT_RE =
+  /^CURRENT_TIMESTAMP(?:\(\d*\))?(?:\s+ON\s+UPDATE\s+CURRENT_TIMESTAMP(?:\(\d*\))?)?$/i
+const MYSQL_BIT_LITERAL_DEFAULT_RE = /^b'[01]+'$/i
+const MSSQL_NATIVE_DEFAULT_FUNC_RE =
+  /^(?:GETDATE|GETUTCDATE|SYSDATETIME|SYSUTCDATETIME|SYSDATETIMEOFFSET|NEWID|NEWSEQUENTIALID|SUSER_SNAME|USER_NAME)\(\)$/i
+const ORACLE_NATIVE_DEFAULT_EXPR_RE = /^(?:SYSDATE|SYSTIMESTAMP|SYS_GUID\(\)|USER)$/i
+const PG_NATIVE_DEFAULT_FUNC_RE =
+  /^(?:CLOCK_TIMESTAMP|STATEMENT_TIMESTAMP|TRANSACTION_TIMESTAMP|UNIQUE_ROWID)\(\)$/i
+const PG_PARAM_DEFAULT_FUNC_RE = /^TIMEZONE\([^;]+\)$/i
+const CLICKHOUSE_ZERO_ARG_DEFAULT_FUNC_RE =
+  /^(?:TODAY|YESTERDAY|GENERATEUUIDV4|GENERATEUUIDV7)\(\)$/i
+const CLICKHOUSE_PARAM_DEFAULT_FUNC_RE = /^(?:NOW|NOW64)\([^;]*\)$/i
+
+function assertSafeDialectFunctionExpression(trimmed, dialect) {
+  const openIdx = trimmed.indexOf('(')
+  if (openIdx < 0 || !trimmed.endsWith(')')) {
+    throw new Error(`Invalid SQL default function expression: ${trimmed}`)
+  }
+  const argsSlice = trimmed.slice(openIdx)
+  const scan = inspectDialectDefaultTokens(argsSlice, dialect)
+  if (!scan.ok || !scan.singleOuterGroup) {
+    throw new Error(`Invalid SQL default function expression: ${trimmed}`)
+  }
+  if (scan.unquotedTexts.some((txt) => FORBIDDEN_SUBQUERY_VERBS.test(txt))) {
+    throw new Error('Default expression cannot contain SQL queries or DDL/DML statements.')
+  }
+  return trimmed
+}
+
+export function normalizeDialectDefaultExpression(rawDefault, dataType = 'TEXT', dialect) {
+  const trimmed = (rawDefault ?? '').trim()
+  if (!trimmed) return ''
+  if (FORBIDDEN_DEFAULT_TOKENS.test(trimmed) || trimmed.includes('\0')) {
+    throw new Error('Default value contains invalid SQL tokens (semicolons or comments).')
+  }
+  if (dialect === 'mysql' || dialect === 'mariadb') {
+    if (MYSQL_TIMESTAMP_ON_UPDATE_DEFAULT_RE.test(trimmed) || MYSQL_BIT_LITERAL_DEFAULT_RE.test(trimmed)) {
+      return trimmed
+    }
+  }
+  if (dialect === 'mssql') {
+    if (MSSQL_NATIVE_DEFAULT_FUNC_RE.test(trimmed)) {
+      return trimmed
+    }
+    if (/^N'/i.test(trimmed) && isPureSqlStringLiteral(trimmed.slice(1))) {
+      if (isNumericOrBooleanTypeName(dataType)) {
+        throw new Error(`Invalid default ${trimmed} for numeric/boolean type "${dataType}".`)
+      }
+      return trimmed
+    }
+  }
+  if (dialect === 'oracle' && ORACLE_NATIVE_DEFAULT_EXPR_RE.test(trimmed)) {
+    return trimmed
+  }
+  if (dialect === 'postgres' || dialect === 'cockroachdb') {
+    if (PG_NATIVE_DEFAULT_FUNC_RE.test(trimmed)) {
+      return trimmed
+    }
+    if (PG_PARAM_DEFAULT_FUNC_RE.test(trimmed)) {
+      return assertSafeDialectFunctionExpression(trimmed, dialect)
+    }
+  }
+  if (dialect === 'clickhouse') {
+    if (CLICKHOUSE_ZERO_ARG_DEFAULT_FUNC_RE.test(trimmed)) {
+      return trimmed
+    }
+    if (CLICKHOUSE_PARAM_DEFAULT_FUNC_RE.test(trimmed)) {
+      return assertSafeDialectFunctionExpression(trimmed, dialect)
+    }
+  }
+  const normalized = normalizeSqlDefaultExpression(trimmed, dataType)
+  if (dialect === 'sqlite' || dialect === 'libsql' || dialect === 'd1') {
+    return formatSqliteDefaultExpression(normalized)
+  }
+  return normalized
 }
 
 export function validateColumnTypeSpec(rawType) {
@@ -3029,27 +3483,27 @@ function tokenizeSqlForFormat(sql, dialect, options = {}) {
       i++
       continue
     }
-    if (rules.lineCommentDash && ch === '-' && i + 1 < len && sql[i + 1] === '-') {
-      const end = scanLineCommentEnd(sql, i)
+    if (isDashLineCommentStart(sql, i, dialect)) {
+      const end = scanLineCommentEnd(sql, i, rules.lineCommentStopsAtCr)
       const text = sql.slice(i, end).replace(/[\r\n]+$/, '')
       pushTok({ kind: 'line_comment', text, upper: '' })
-      if (end < len || sql.slice(i, end).includes('\n')) sawNewlineBefore = true
+      if (end < len || /[\r\n]/.test(sql.slice(i, end))) sawNewlineBefore = true
       i = end
       continue
     }
     if (rules.lineCommentSlash && ch === '/' && i + 1 < len && sql[i + 1] === '/') {
-      const end = scanLineCommentEnd(sql, i)
+      const end = scanLineCommentEnd(sql, i, rules.lineCommentStopsAtCr)
       const text = sql.slice(i, end).replace(/[\r\n]+$/, '')
       pushTok({ kind: 'line_comment', text, upper: '' })
-      if (end < len || sql.slice(i, end).includes('\n')) sawNewlineBefore = true
+      if (end < len || /[\r\n]/.test(sql.slice(i, end))) sawNewlineBefore = true
       i = end
       continue
     }
     if (rules.lineCommentHash && ch === '#') {
-      const end = scanLineCommentEnd(sql, i - 1)
+      const end = scanLineCommentEnd(sql, i - 1, rules.lineCommentStopsAtCr)
       const text = sql.slice(i, end).replace(/[\r\n]+$/, '')
       pushTok({ kind: 'line_comment', text, upper: '' })
-      if (end < len || sql.slice(i, end).includes('\n')) sawNewlineBefore = true
+      if (end < len || /[\r\n]/.test(sql.slice(i, end))) sawNewlineBefore = true
       i = end
       continue
     }
@@ -3109,7 +3563,7 @@ function tokenizeSqlForFormat(sql, dialect, options = {}) {
     }
     if (ch === '$') {
       if (rules.dollarQuoting) {
-        const tag = matchDollarQuoteTag(sql, i)
+        const tag = matchDollarQuoteTag(sql, i, rules.dollarQuotingMode === 'tagged')
         if (tag !== null) {
           const closeIdx = sql.indexOf(tag, i + tag.length)
           const end = closeIdx >= 0 ? closeIdx + tag.length : len
@@ -3493,8 +3947,21 @@ function createFormatFrame(kind, baseIndent, indent, isCteBody = false) {
 export function formatSql(sql, dialect = 'postgres') {
   if (!sql || !sql.trim()) return ''
   const trimmedSql = sql.trim()
-  if (dialect === 'redis' || dialect === 'mongodb') {
+  const normDialect = typeof dialect === 'string' ? dialect.trim().toLowerCase() : 'postgres'
+  if (
+    normDialect === 'redis' ||
+    normDialect === 'mongodb' ||
+    normDialect === 'neo4j' ||
+    normDialect === 'custom'
+  ) {
     return trimmedSql
+  }
+  if (normDialect === 'elasticsearch' && trimmedSql.startsWith('{')) {
+    try {
+      return JSON.stringify(JSON.parse(trimmedSql), null, 2)
+    } catch {
+      return trimmedSql
+    }
   }
   const inputScan = stripCommentsAndLiteralsDetailed(trimmedSql, dialect)
   if (inputScan.hasUnclosedQuote || inputScan.hasUnclosedComment) {
@@ -4464,16 +4931,16 @@ function skipWsAndSqlComments(text, start, dialect) {
       i++
       continue
     }
-    if (rules.lineCommentDash && ch === '-' && i + 1 < len && text[i + 1] === '-') {
-      i = scanLineCommentEnd(text, i)
+    if (isDashLineCommentStart(text, i, dialect)) {
+      i = scanLineCommentEnd(text, i, rules.lineCommentStopsAtCr)
       continue
     }
     if (rules.lineCommentSlash && ch === '/' && i + 1 < len && text[i + 1] === '/') {
-      i = scanLineCommentEnd(text, i)
+      i = scanLineCommentEnd(text, i, rules.lineCommentStopsAtCr)
       continue
     }
     if (rules.lineCommentHash && ch === '#') {
-      i = scanLineCommentEnd(text, i - 1)
+      i = scanLineCommentEnd(text, i - 1, rules.lineCommentStopsAtCr)
       continue
     }
     if (ch === '/' && i + 1 < len && text[i + 1] === '*') {
@@ -4642,16 +5109,16 @@ function findAbandonedSqlRecoveryStart(prefix, suffix, dialect) {
 
   while (i < len) {
     const ch = prefix[i]
-    if (rules.lineCommentDash && ch === '-' && i + 1 < len && prefix[i + 1] === '-') {
-      i = scanLineCommentEnd(prefix, i)
+    if (isDashLineCommentStart(prefix, i, dialect)) {
+      i = scanLineCommentEnd(prefix, i, rules.lineCommentStopsAtCr)
       continue
     }
     if (rules.lineCommentSlash && ch === '/' && i + 1 < len && prefix[i + 1] === '/') {
-      i = scanLineCommentEnd(prefix, i)
+      i = scanLineCommentEnd(prefix, i, rules.lineCommentStopsAtCr)
       continue
     }
     if (rules.lineCommentHash && ch === '#') {
-      i = scanLineCommentEnd(prefix, i - 1)
+      i = scanLineCommentEnd(prefix, i - 1, rules.lineCommentStopsAtCr)
       continue
     }
     if (ch === '/' && i + 1 < len && prefix[i + 1] === '*') {
@@ -4699,7 +5166,7 @@ function findAbandonedSqlRecoveryStart(prefix, suffix, dialect) {
       continue
     }
     if (rules.dollarQuoting && ch === '$') {
-      const tag = matchDollarQuoteTag(prefix, i)
+      const tag = matchDollarQuoteTag(prefix, i, rules.dollarQuotingMode === 'tagged')
       if (tag !== null) {
         const closeIdx = prefix.indexOf(tag, i + tag.length)
         i = closeIdx >= 0 ? closeIdx + tag.length : len
@@ -4906,19 +5373,19 @@ function splitAiSqlSegments(script, dialect, baseStart = 0) {
       }
     }
 
-    if (rules.lineCommentDash && ch === '-' && i + 1 < len && script[i + 1] === '-') {
-      i = scanLineCommentEnd(script, i)
-      if (i > 0 && script[i - 1] === '\n') i--
+    if (isDashLineCommentStart(script, i, dialect)) {
+      i = scanLineCommentEnd(script, i, rules.lineCommentStopsAtCr)
+      if (i > 0 && (script[i - 1] === '\n' || (rules.lineCommentStopsAtCr && script[i - 1] === '\r'))) i--
       continue
     }
     if (rules.lineCommentSlash && ch === '/' && i + 1 < len && script[i + 1] === '/') {
-      i = scanLineCommentEnd(script, i)
-      if (i > 0 && script[i - 1] === '\n') i--
+      i = scanLineCommentEnd(script, i, rules.lineCommentStopsAtCr)
+      if (i > 0 && (script[i - 1] === '\n' || (rules.lineCommentStopsAtCr && script[i - 1] === '\r'))) i--
       continue
     }
     if (rules.lineCommentHash && ch === '#') {
-      i = scanLineCommentEnd(script, i - 1)
-      if (i > 0 && script[i - 1] === '\n') i--
+      i = scanLineCommentEnd(script, i - 1, rules.lineCommentStopsAtCr)
+      if (i > 0 && (script[i - 1] === '\n' || (rules.lineCommentStopsAtCr && script[i - 1] === '\r'))) i--
       continue
     }
     if (execCommentDepth > 0 && ch === '*' && i + 1 < len && script[i + 1] === '/') {
@@ -4974,7 +5441,7 @@ function splitAiSqlSegments(script, dialect, baseStart = 0) {
       continue
     }
     if (rules.dollarQuoting && ch === '$') {
-      const tag = matchDollarQuoteTag(script, i)
+      const tag = matchDollarQuoteTag(script, i, rules.dollarQuotingMode === 'tagged')
       if (tag !== null) {
         hasExecutableToken = true
         const closeIdx = script.indexOf(tag, i + tag.length)
@@ -5473,4 +5940,289 @@ export function isSqlClauseColumnContext(before, dialect) {
     lastWord === 'NOT' &&
     (prevWord === 'WHERE' || prevWord === 'AND' || prevWord === 'OR' || prevWord === 'ON' || prevWord === 'HAVING')
   )
+}
+
+const DIALECT_SCHEMA_OMIT_SET = new Set(['elasticsearch', 'neo4j', 'mongodb', 'redis'])
+const DIALECT_SQLITE_MAIN_SET = new Set(['sqlite', 'libsql', 'd1'])
+const TEMPLATE_NUMERIC_TYPE_RE =
+  /INT|REAL|FLOAT|DOUBLE|NUMERIC|DECIMAL|NUMBER|LONG|SHORT|BYTE|COUNTER|VARINT|MONEY|SERIAL/i
+const TEMPLATE_BOOL_TYPE_RE = /BOOL|BIT/i
+
+function normalizeSharedDialect(dialect, fallback = 'postgres') {
+  return typeof dialect === 'string' && dialect.trim() ? dialect.trim().toLowerCase() : fallback
+}
+
+function getSqlPlaceholderForTemplateColumn(col, dialect) {
+  const typeStr = String(col?.type || col?.nativeType || '')
+  if (TEMPLATE_NUMERIC_TYPE_RE.test(typeStr)) return '0'
+  if (TEMPLATE_BOOL_TYPE_RE.test(typeStr)) {
+    return dialect === 'mssql' || dialect === 'oracle' ? '0' : 'false'
+  }
+  return "''"
+}
+
+function getJsSampleValueForTemplateColumn(col) {
+  const typeStr = String(col?.type || col?.nativeType || '')
+  if (TEMPLATE_NUMERIC_TYPE_RE.test(typeStr)) return 0
+  if (TEMPLATE_BOOL_TYPE_RE.test(typeStr)) return false
+  return ''
+}
+
+function formatRedisScanPattern(table) {
+  const rawName = String(table || '').trim()
+  if (!rawName || rawName === '(root)' || rawName === '*') return '*'
+  return rawName.endsWith('*') ? rawName : `${rawName}*`
+}
+
+function formatRedisWriteKey(table) {
+  const rawName = String(table || '').trim()
+  if (!rawName || rawName === '(root)' || rawName === '*') return 'key_name'
+  if (rawName.endsWith(':*')) return `${rawName.slice(0, -1)}id`
+  if (rawName.endsWith('*')) return `${rawName.slice(0, -1)}key`
+  if (rawName.endsWith(':')) return `${rawName}id`
+  return `${rawName}:key`
+}
+
+/**
+ * Formats a dialect-appropriate qualified table/index/label reference, omitting schema
+ * prefixes for schemaless/special engines (elasticsearch, neo4j, mongodb, redis),
+ * `_all`, empty schema, or SQLite/LibSQL/D1 `main`.
+ */
+export function buildDialectTableRef(dialect, schema, table) {
+  const d = normalizeSharedDialect(dialect, 'postgres')
+  const tbl = String(table || '').trim()
+  const sch = String(schema || '').trim()
+  const quotedTable = quoteIdentForDialect(tbl, d)
+  const omitSchema =
+    !sch ||
+    DIALECT_SCHEMA_OMIT_SET.has(d) ||
+    sch.toLowerCase() === '_all' ||
+    (DIALECT_SQLITE_MAIN_SET.has(d) && sch.toLowerCase() === 'main')
+  return omitSchema ? quotedTable : `${quoteIdentForDialect(sch, d)}.${quotedTable}`
+}
+
+/**
+ * Builds a dialect-correct preview query (SELECT / Cypher MATCH / MQL find / Redis SCAN)
+ * shared by Fullscreen Studio and Side Panel.
+ */
+export function buildDialectSelectPreview(dialect, schema, table, limit = 100, whereClause = '') {
+  const d = normalizeSharedDialect(dialect, 'sqlite')
+  const parsedLimit = Number(limit)
+  const safeLimit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.floor(parsedLimit) : 100
+  const where = String(whereClause || '').trim()
+
+  if (d === 'mongodb') {
+    const filter = where.startsWith('{') ? where : '{}'
+    return `db.getCollection(${JSON.stringify(String(table || ''))}).find(${filter}).limit(${safeLimit});`
+  }
+  if (d === 'redis') {
+    const pattern = formatRedisScanPattern(table)
+    return `SCAN 0 MATCH ${pattern} COUNT ${Math.min(safeLimit, 50)}`
+  }
+  if (d === 'neo4j') {
+    const qLabel = quoteIdentForDialect(String(table || '').trim(), 'neo4j')
+    return where
+      ? `MATCH (n:${qLabel}) WHERE ${where} RETURN n LIMIT ${safeLimit};`
+      : `MATCH (n:${qLabel}) RETURN n LIMIT ${safeLimit};`
+  }
+
+  const ref = buildDialectTableRef(d, schema, table)
+  if (d === 'mssql') {
+    return where
+      ? `SELECT TOP ${safeLimit} * FROM ${ref} WHERE ${where};`
+      : `SELECT TOP ${safeLimit} * FROM ${ref};`
+  }
+  if (d === 'oracle') {
+    return where
+      ? `SELECT * FROM ${ref} WHERE ${where} FETCH FIRST ${safeLimit} ROWS ONLY;`
+      : `SELECT * FROM ${ref} FETCH FIRST ${safeLimit} ROWS ONLY;`
+  }
+  return where
+    ? `SELECT * FROM ${ref} WHERE ${where} LIMIT ${safeLimit};`
+    : `SELECT * FROM ${ref} LIMIT ${safeLimit};`
+}
+
+/**
+ * Builds a dialect-correct row/document/node/key count query shared by Studio and Side Panel.
+ */
+export function buildDialectCountQuery(dialect, schema, table) {
+  const d = normalizeSharedDialect(dialect, 'sqlite')
+  if (d === 'mongodb') {
+    return `db.getCollection(${JSON.stringify(String(table || ''))}).countDocuments({});`
+  }
+  if (d === 'redis') {
+    return 'DBSIZE'
+  }
+  if (d === 'neo4j') {
+    const qLabel = quoteIdentForDialect(String(table || '').trim(), 'neo4j')
+    return `MATCH (n:${qLabel}) RETURN COUNT(n) AS row_count;`
+  }
+  const ref = buildDialectTableRef(d, schema, table)
+  return `SELECT COUNT(*) AS row_count FROM ${ref};`
+}
+
+/**
+ * Builds a dialect-correct SELECT, INSERT, or UPDATE template with column deduplication,
+ * special-DB handling (Elasticsearch, Neo4j, ClickHouse, Redis, MongoDB, BigQuery, MSSQL, Oracle),
+ * and safe type-aware placeholders.
+ */
+export function buildDialectQueryTemplate(
+  kind,
+  dialect,
+  schema,
+  table,
+  columns = [],
+  primaryKey = []
+) {
+  const d = normalizeSharedDialect(dialect, 'sqlite')
+  const k = typeof kind === 'string' ? kind.trim().toLowerCase() : 'select'
+
+  const rawCols = Array.isArray(columns) ? columns : []
+  const dedupCols = []
+  const seenNames = new Set()
+  for (const col of rawCols) {
+    if (!col || typeof col.name !== 'string' || !col.name) continue
+    if (seenNames.has(col.name)) continue
+    seenNames.add(col.name)
+    dedupCols.push(col)
+  }
+
+  const pkList = []
+  const seenPk = new Set()
+  const rawPk =
+    Array.isArray(primaryKey) && primaryKey.length > 0
+      ? primaryKey
+      : dedupCols.filter((c) => c.isPrimaryKey).map((c) => c.name)
+  for (const pk of rawPk) {
+    if (typeof pk !== 'string' || !pk || seenPk.has(pk)) continue
+    seenPk.add(pk)
+    pkList.push(pk)
+  }
+
+  if (d === 'redis') {
+    if (k === 'select') {
+      return buildDialectSelectPreview('redis', schema, table, 50)
+    }
+    const keyName = formatRedisWriteKey(table)
+    if (k === 'insert') return `SET ${keyName} "value"`
+    if (k === 'update') return `SET ${keyName} "updated_value" KEEPTTL`
+    return 'INFO keyspace'
+  }
+
+  if (d === 'mongodb') {
+    const colCall = `db.getCollection(${JSON.stringify(String(table || ''))})`
+    if (k === 'select') {
+      return `${colCall}.find({}).limit(100);`
+    }
+    const sampleDoc = {}
+    const writableCols = dedupCols.filter((c) => c.name !== '_id' && !c.isAutoIncrement)
+    const docCols = writableCols.length > 0 ? writableCols : [{ name: 'name', type: 'String' }]
+    for (const c of docCols) {
+      sampleDoc[c.name] = getJsSampleValueForTemplateColumn(c)
+    }
+    if (k === 'insert') {
+      return `${colCall}.insertOne(${JSON.stringify(sampleDoc, null, 2)});`
+    }
+    if (k === 'update') {
+      return `${colCall}.updateOne({ _id: "" }, { $set: ${JSON.stringify(sampleDoc, null, 2)} });`
+    }
+    return `${colCall}.find({}).limit(100);`
+  }
+
+  if (d === 'elasticsearch') {
+    if (k === 'insert' || k === 'update') {
+      return '-- Elasticsearch SQL is read-only; use Elasticsearch REST API / JSON DSL for writes.'
+    }
+    const ref = buildDialectTableRef('elasticsearch', schema, table)
+    const leafCols = dedupCols.filter(
+      (c) =>
+        c.name !== '_id' &&
+        !/^object$/i.test(String(c.type || '').trim()) &&
+        !/^object$/i.test(String(c.nativeType || '').trim())
+    )
+    const colList =
+      leafCols.length > 0
+        ? leafCols.map((c) => quoteIdentForDialect(c.name, 'elasticsearch')).join(', ')
+        : '*'
+    return `SELECT ${colList}\nFROM ${ref}\nLIMIT 100;`
+  }
+
+  if (d === 'neo4j') {
+    const qLabel = quoteIdentForDialect(String(table || '').trim(), 'neo4j')
+    const props = dedupCols.filter((c) => c.name !== '_id')
+    if (k === 'insert') {
+      const targetProps = props.length > 0 ? props : [{ name: 'name', type: 'String' }]
+      const entries = targetProps
+        .map(
+          (c) =>
+            `${quoteIdentForDialect(c.name, 'neo4j')}: ${JSON.stringify(getJsSampleValueForTemplateColumn(c))}`
+        )
+        .join(', ')
+      return `CREATE (n:${qLabel} { ${entries} })\nRETURN n;`
+    }
+    if (k === 'update') {
+      const targetProps = props.length > 0 ? props : [{ name: 'name', type: 'String' }]
+      const sets = targetProps
+        .map(
+          (c) =>
+            `n.${quoteIdentForDialect(c.name, 'neo4j')} = ${JSON.stringify(getJsSampleValueForTemplateColumn(c))}`
+        )
+        .join(',\n  ')
+      return `MATCH (n:${qLabel})\nWHERE elementId(n) = ''\nSET ${sets}\nRETURN n;`
+    }
+    if (props.length > 0) {
+      const returnCols = props.map((c) => `n.${quoteIdentForDialect(c.name, 'neo4j')}`).join(', ')
+      return `MATCH (n:${qLabel})\nRETURN elementId(n) AS _id, ${returnCols}\nLIMIT 100;`
+    }
+    return `MATCH (n:${qLabel})\nRETURN elementId(n) AS _id, properties(n) AS props\nLIMIT 100;`
+  }
+
+  const tableRef = buildDialectTableRef(d, schema, table)
+  const colNames = dedupCols.map((c) => c.name)
+
+  if (k === 'insert') {
+    const editableCols = dedupCols.filter((c) => !c.isAutoIncrement)
+    const targetCols = editableCols.length > 0 ? editableCols : dedupCols
+    if (targetCols.length > 0) {
+      const colsSql = targetCols.map((c) => quoteIdentForDialect(c.name, d)).join(', ')
+      const valsSql = targetCols
+        .map((c) => getSqlPlaceholderForTemplateColumn(c, d))
+        .join(', ')
+      return `INSERT INTO ${tableRef} (${colsSql})\nVALUES (${valsSql});`
+    }
+    return `INSERT INTO ${tableRef} ()\nVALUES ();`
+  }
+
+  if (k === 'update') {
+    const pkSet = new Set(pkList)
+    const setCols = dedupCols.filter((c) => !pkSet.has(c.name) && !c.isAutoIncrement)
+    const effectiveSetCols = setCols.length > 0 ? setCols : dedupCols
+    const setSql =
+      effectiveSetCols.length > 0
+        ? effectiveSetCols
+            .map((c) => `${quoteIdentForDialect(c.name, d)} = ${getSqlPlaceholderForTemplateColumn(c, d)}`)
+            .join(',\n  ')
+        : `${quoteIdentForDialect('column_name', d)} = ''`
+    const whereCols = pkList.length > 0 ? pkList : colNames.slice(0, 1)
+    const whereSql =
+      whereCols.length > 0
+        ? whereCols.map((c) => `${quoteIdentForDialect(c, d)} = ''`).join(' AND ')
+        : '1 = 0'
+    if (d === 'clickhouse') {
+      return `ALTER TABLE ${tableRef}\nUPDATE ${setSql}\nWHERE ${whereSql};`
+    }
+    return `UPDATE ${tableRef}\nSET ${setSql}\nWHERE ${whereSql};`
+  }
+
+  const colList =
+    colNames.length > 0
+      ? colNames.map((name) => quoteIdentForDialect(name, d)).join(', ')
+      : '*'
+  if (d === 'mssql') {
+    return `SELECT TOP 100 ${colList}\nFROM ${tableRef};`
+  }
+  if (d === 'oracle') {
+    return `SELECT ${colList}\nFROM ${tableRef}\nFETCH FIRST 100 ROWS ONLY;`
+  }
+  return `SELECT ${colList}\nFROM ${tableRef}\nLIMIT 100;`
 }

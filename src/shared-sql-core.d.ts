@@ -32,10 +32,12 @@ export interface DialectLexerRule {
   readonly lineCommentDash: boolean
   readonly lineCommentHash: boolean
   readonly lineCommentSlash: boolean
+  readonly lineCommentStopsAtCr: boolean
   readonly nestedBlockComments: boolean
   readonly backslashEscapesSingleQuote: boolean
   readonly backslashEscapesDoubleQuote: boolean
   readonly dollarQuoting: boolean
+  readonly dollarQuotingMode: 'none' | 'double-only' | 'tagged'
   readonly postgresEscapeString: boolean
   readonly oracleQQuote: boolean
   readonly mysqlExecComments: boolean
@@ -46,8 +48,10 @@ export interface DialectLexerRule {
   readonly compoundRoutineBegin: boolean
 }
 
-export declare const DIALECT_LEXER_RULES: Readonly<Record<DatabaseDriverType, DialectLexerRule>>
-export declare function getDialectLexerRules(dialect?: DatabaseDriverType): DialectLexerRule
+export type DialectLexerKey = DatabaseDriverType | 'snowflake' | 'bigquery' | 'cassandra' | 'duckdb'
+
+export declare const DIALECT_LEXER_RULES: Readonly<Record<DialectLexerKey, DialectLexerRule>>
+export declare function getDialectLexerRules(dialect?: DatabaseDriverType | (string & {})): DialectLexerRule
 export declare function usesBackslashAndHash(dialect?: DatabaseDriverType): boolean
 export declare function supportsNestedBlockComments(dialect?: DatabaseDriverType): boolean
 export declare function supportsDollarQuoting(dialect?: DatabaseDriverType): boolean
@@ -72,12 +76,17 @@ export declare function advanceMongoJsToken(
 export declare function matchMysqlExecCommentPrefix(
   sql: string,
   index: number,
-  dialect?: DatabaseDriverType
+  dialect?: DialectLexerKey
 ): number
 export declare function isPostgresEscapeStringStart(
   sql: string,
   index: number,
-  dialect?: DatabaseDriverType
+  dialect?: DialectLexerKey
+): boolean
+export declare function isDashLineCommentStart(
+  sql: string,
+  index: number,
+  dialect?: DialectLexerKey
 ): boolean
 export declare function quoteIdentForDialect(ident: string, dialect: DatabaseDriverType): string
 export declare function quoteTableReference(tableName: string, dialect: DatabaseDriverType): string
@@ -86,11 +95,15 @@ export declare function formatSqlBinaryLiteral(hex: string, dialect: DatabaseDri
 export declare function formatSqlLiteral(value: unknown, dialect: DatabaseDriverType): string
 export declare function isIdentStartChar(code: number): boolean
 export declare function isIdentContChar(code: number): boolean
-export declare function matchDollarQuoteTag(sql: string, index: number): string | null
+export declare function matchDollarQuoteTag(
+  sql: string,
+  index: number,
+  allowTagged?: boolean
+): string | null
 export declare function scanOracleQuoteEnd(
   sql: string,
   index: number,
-  dialect?: DatabaseDriverType
+  dialect?: DialectLexerKey
 ): { end: number; closed: boolean } | null
 export declare function scanQuotedSegmentEnd(
   sql: string,
@@ -98,7 +111,20 @@ export declare function scanQuotedSegmentEnd(
   quoteChar: string,
   allowBackslashEscape: boolean
 ): { end: number; closed: boolean }
-export declare function scanLineCommentEnd(sql: string, start: number): number
+export declare function scanLineCommentEnd(
+  sql: string,
+  start: number,
+  stopAtCr?: boolean
+): number
+export declare function hasBareCrInLineComment(
+  sql: string,
+  dialect?: DialectLexerKey
+): boolean
+export declare function scanBlockCommentWithState(
+  sql: string,
+  start: number,
+  nested?: boolean
+): { end: number; closed: boolean }
 export declare function scanBlockCommentEnd(sql: string, start: number, nested?: boolean): number
 export declare function splitMssqlBatches(script: string): string[]
 export declare function matchMssqlShowplanDirective(
@@ -113,7 +139,7 @@ export declare function splitExplainTargetStatements(
 export declare function splitOracleSlashChunks(script: string): string[]
 export declare function splitSqlStatements(
   script: string,
-  dialect?: DatabaseDriverType
+  dialect?: DialectLexerKey
 ): SqlStatementSlice[]
 export declare function findStatementAtOffset(
   script: string,
@@ -185,7 +211,7 @@ export declare function remapSqlTargetRange<T extends { from: number; to: number
 ): T
 export declare function stripLeadingSqlComments(
   sql: string,
-  dialect?: DatabaseDriverType
+  dialect?: DialectLexerKey
 ): string
 export interface StripCommentsDetailedOptions {
   preserveMysqlExecComments?: boolean
@@ -202,12 +228,12 @@ export interface StripCommentsDetailedResult {
 }
 export declare function stripCommentsAndLiteralsDetailed(
   sql: string,
-  dialect?: DatabaseDriverType,
+  dialect?: DialectLexerKey,
   options?: StripCommentsDetailedOptions
 ): StripCommentsDetailedResult
 export declare function stripCommentsAndLiterals(
   sql: string,
-  dialect?: DatabaseDriverType,
+  dialect?: DialectLexerKey,
   preserveMysqlExecComments?: boolean
 ): string
 export declare function stripSqlCommentsOnly(
@@ -230,6 +256,13 @@ export declare function normalizeSqlDefaultExpression(
   rawDefault: string,
   dataType?: string
 ): string
+export declare function isSqliteNonConstantDefault(rawDefault: string): boolean
+export declare function formatSqliteDefaultExpression(rawExpr: string): string
+export declare function normalizeDialectDefaultExpression(
+  rawDefault: string,
+  dataType?: string,
+  dialect?: DatabaseDriverType
+): string
 export declare function validateColumnTypeSpec(rawType: string): string
 export declare function formatSql(sql: string, dialect?: DatabaseDriverType): string
 
@@ -245,3 +278,40 @@ export declare function analyzeSqliteTriggerReferences(
   origTable: string,
   identCandidates?: readonly string[]
 ): SqliteTriggerReferenceAnalysis
+
+export interface DialectTemplateColumn {
+  name: string
+  type?: string
+  nativeType?: string
+  isPrimaryKey?: boolean
+  isAutoIncrement?: boolean
+}
+
+export declare function buildDialectTableRef(
+  dialect: DatabaseDriverType | (string & {}) | undefined,
+  schema: string | undefined,
+  table: string
+): string
+
+export declare function buildDialectSelectPreview(
+  dialect: DatabaseDriverType | (string & {}) | undefined,
+  schema: string | undefined,
+  table: string,
+  limit?: number,
+  whereClause?: string
+): string
+
+export declare function buildDialectCountQuery(
+  dialect: DatabaseDriverType | (string & {}) | undefined,
+  schema: string | undefined,
+  table: string
+): string
+
+export declare function buildDialectQueryTemplate(
+  kind: 'select' | 'insert' | 'update' | (string & {}),
+  dialect: DatabaseDriverType | (string & {}) | undefined,
+  schema: string | undefined,
+  table: string,
+  columns?: readonly DialectTemplateColumn[],
+  primaryKey?: readonly string[]
+): string

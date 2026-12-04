@@ -17,16 +17,23 @@ import {
   FORBIDDEN_SUBQUERY_VERBS,
   KNOWN_SQL_DEFAULT_KEYWORDS,
   analyzeSqliteTriggerReferences as sharedAnalyzeSqliteTriggerReferences,
+  buildDialectCountQuery as sharedBuildDialectCountQuery,
+  buildDialectQueryTemplate as sharedBuildDialectQueryTemplate,
+  buildDialectSelectPreview as sharedBuildDialectSelectPreview,
+  buildDialectTableRef as sharedBuildDialectTableRef,
   containsDdlStatement as sharedContainsDdlStatement,
   findStatementAtOffset as sharedFindStatementAtOffset,
   findTopLevelPostgresCastIndex as sharedFindTopLevelPostgresCastIndex,
   formatSql as sharedFormatSql,
   formatSqlLiteral as sharedFormatSqlLiteral,
+  formatSqliteDefaultExpression as sharedFormatSqliteDefaultExpression,
   hasBalancedParens as sharedHasBalancedParens,
   isIdentContChar as sharedIsIdentContChar,
   isIdentStartChar as sharedIsIdentStartChar,
   isNumericOrBooleanTypeName as sharedIsNumericOrBooleanTypeName,
+  isSqliteNonConstantDefault as sharedIsSqliteNonConstantDefault,
   matchDollarQuoteTag as sharedMatchDollarQuoteTag,
+  normalizeDialectDefaultExpression as sharedNormalizeDialectDefaultExpression,
   normalizeSqlDefaultExpression as sharedNormalizeSqlDefaultExpression,
   quoteIdentForDialect as sharedQuoteIdentForDialect,
   scanQuotedSegmentEnd as sharedScanQuotedSegmentEnd,
@@ -40,10 +47,12 @@ import {
   scrubSensitiveText,
 } from '../shared-sql-safety.js'
 import { formatRelativeTime as sharedFormatRelativeTime, t } from '../shared-i18n.js'
+import { isStructureEditableDriver } from '../shared-driver-capabilities.js'
+import { estimateColumnTypeBadgeChars } from '../shared-table-display.js'
 
 export { analyzeDangerousSql, maskConnectionUriSecret }
 
-export const DATANOA_VERSION = '1.3.0'
+export const DATANOA_VERSION = '1.4.0'
 export const DATANOA_GITHUB_ISSUES_URL = 'https://github.com/Thanhh2615/datanoa/issues/new'
 
 export const ENGINES = [
@@ -70,7 +79,7 @@ export const ENGINES = [
 
 export const ENGINE_BY_ID = Object.fromEntries(ENGINES.map((e) => [e.id, e]))
 
-export const BACKTICK_DRIVERS = new Set(['mysql', 'mariadb', 'clickhouse'])
+export const BACKTICK_DRIVERS = new Set(['mysql', 'mariadb', 'clickhouse', 'bigquery', 'neo4j'])
 export const MYSQL_EXEC_DRIVERS = new Set(['mysql', 'mariadb'])
 export const BACKSLASH_ESCAPE_DRIVERS = new Set(['mysql', 'mariadb', 'clickhouse'])
 export const HASH_COMMENT_DRIVERS = new Set(['mysql', 'mariadb', 'clickhouse'])
@@ -433,11 +442,7 @@ export function quoteIdent(ident, driver) {
 }
 
 export function quoteTableRef(tableName, schemaName, driver) {
-  const s = String(schemaName || '').trim()
-  const omit =
-    !s ||
-    ((driver === 'sqlite' || driver === 'libsql' || driver === 'd1') && s.toLowerCase() === 'main')
-  return omit ? quoteIdent(tableName, driver) : `${quoteIdent(s, driver)}.${quoteIdent(tableName, driver)}`
+  return sharedBuildDialectTableRef(driver || 'postgres', schemaName, tableName)
 }
 
 export const isIdentStart = sharedIsIdentStartChar
@@ -544,7 +549,9 @@ export function buildPanelExportData({
               : `${quoteIdent(pk, driver)} = ${formatSqlLiteral(v, driver)}`
           })
           .join(' AND ')
-        return `UPDATE ${qTable} SET ${sets} WHERE ${wheres};`
+        return String(driver || '').trim().toLowerCase() === 'clickhouse'
+          ? `ALTER TABLE ${qTable} UPDATE ${sets} WHERE ${wheres};`
+          : `UPDATE ${qTable} SET ${sets} WHERE ${wheres};`
       })
       .join('\n')
     if (!hasExplicitPk) {
@@ -724,8 +731,11 @@ export function formatSelectionAsOutput(
 }
 
 export function formatPanelSql(sql, driver) {
-  if (driver === 'redis' || driver === 'mongodb') return String(sql || '')
-  return sharedFormatSql(String(sql || ''), driver || 'postgres')
+  const d = typeof driver === 'string' ? driver.trim().toLowerCase() : 'postgres'
+  if (d === 'redis' || d === 'mongodb' || d === 'neo4j' || d === 'custom') {
+    return String(sql || '')
+  }
+  return sharedFormatSql(String(sql || ''), d || 'postgres')
 }
 
 export const parsePanelDelimitedText = sharedParseDelimitedClipboard
@@ -822,7 +832,8 @@ export function coerceTypedCellInput(typed, originalValue, colType, nullable = t
 export function computeInitialColumnWidths(columns, rows) {
   const sample = rows.slice(0, 25)
   return columns.map((col) => {
-    const headerLen = col.name.length + (col.isPrimaryKey ? 5 : 0) + 2
+    const typeChars = estimateColumnTypeBadgeChars(col.type)
+    const headerLen = col.name.length + (col.isPrimaryKey ? 5 : 0) + typeChars + 2
     let maxLen = headerLen
     for (const entry of sample) {
       const val = entry.data[col.name]
@@ -860,7 +871,15 @@ export function buildDdlFallback(details, driver) {
     const parts = [quoteIdent(c.name, driver), t]
     if (!c.nullable) parts.push('NOT NULL')
     if (c.defaultValue !== null && c.defaultValue !== undefined && c.defaultValue !== '') {
-      parts.push(`DEFAULT ${c.defaultValue}`)
+      let defStr = String(c.defaultValue).trim()
+      if (defStr && (driver === 'sqlite' || driver === 'libsql' || driver === 'd1')) {
+        try {
+          defStr = sharedFormatSqliteDefaultExpression(defStr)
+        } catch {
+          // Keep raw introspected expression if fallback DDL contains non-standard tokens
+        }
+      }
+      if (defStr) parts.push(`DEFAULT ${defStr}`)
     }
     return `  ${parts.join(' ')}`
   })
@@ -974,7 +993,8 @@ export function buildCreateTableSql(tableName, cols, driver, schema) {
     if (col.isPrimaryKey) pkCols.push(cn)
     let line = `${quoteIdent(cn, driver)} ${ct}`
     const defVal = String(col.defaultValue || '').trim()
-    const defClause = defVal ? ` DEFAULT ${normalizePanelDefaultExpr(defVal, ct)}` : ''
+    const normalizedCreateDef = defVal ? normalizePanelDefaultExpr(defVal, ct, driver) : ''
+    const defClause = normalizedCreateDef ? ` DEFAULT ${normalizedCreateDef}` : ''
     if (driver === 'oracle') {
       if (defClause) line += defClause
       if (!col.nullable && !col.isPrimaryKey) line += ' NOT NULL'
@@ -1035,7 +1055,11 @@ export const findPanelTopLevelCastIdx = sharedFindTopLevelPostgresCastIndex
 export const panelHasBalancedParens = sharedHasBalancedParens
 export const isPanelNumericOrBoolType = sharedIsNumericOrBooleanTypeName
 export const validatePanelTypeSpec = sharedValidateColumnTypeSpec
-export const normalizePanelDefaultExpr = sharedNormalizeSqlDefaultExpression
+export function normalizePanelDefaultExpr(rawDefault, dataType = 'TEXT', driver) {
+  return driver
+    ? sharedNormalizeDialectDefaultExpression(rawDefault, dataType, driver)
+    : sharedNormalizeSqlDefaultExpression(rawDefault, dataType)
+}
 
 export function createPanelStructDraft(details) {
   const columns = (details.columns || []).map((c, idx) => {
@@ -1326,16 +1350,28 @@ export function getFkColName(draft, fk) {
   return String(fk.column || '').trim()
 }
 
-export function isPanelColDirty(col) {
+function arePanelDefaultsEquivalent(origDef, curDef, curType, driver) {
+  const cleanOrig = String(origDef || '').trim()
+  const cleanCur = String(curDef || '').trim()
+  if (cleanOrig === cleanCur) return true
+  if (!cleanCur) return false
+  try {
+    const normCur = normalizePanelDefaultExpr(cleanCur, curType, driver)
+    if (normCur === cleanOrig) return true
+    if (cleanOrig) {
+      return normCur === normalizePanelDefaultExpr(cleanOrig, curType, driver)
+    }
+  } catch {}
+  return false
+}
+
+export function isPanelColDirty(col, driver) {
   if (col.status !== 'existing') return true
   const origType = (col.originalDataType || 'TEXT').trim().toUpperCase()
   const curType = (col.dataType || 'TEXT').trim().toUpperCase()
   const origDef = (col.originalDefaultValue || '').trim()
   const curDef = (col.defaultValue || '').trim()
-  let defEq = origDef === curDef
-  if (!defEq && curDef) {
-    try { defEq = normalizePanelDefaultExpr(curDef, curType) === origDef } catch {}
-  }
+  const defEq = arePanelDefaultsEquivalent(origDef, curDef, curType, driver)
   return (
     col.name.trim() !== (col.originalName || '').trim() ||
     origType !== curType ||
@@ -1345,7 +1381,7 @@ export function isPanelColDirty(col) {
   )
 }
 
-export function countPanelStructChanges(draft) {
+export function countPanelStructChanges(draft, driver) {
   if (!draft) return 0
   let count = 0
   if (draft.tableName.trim() && draft.tableName.trim() !== draft.originalTableName.trim()) {
@@ -1358,10 +1394,7 @@ export function countPanelStructChanges(draft) {
       const origType = String(c.originalDataType || 'TEXT').trim().toUpperCase()
       const curType = String(c.dataType || 'TEXT').trim().toUpperCase()
       const isUntouchedExistingDef = curDef === origDef && curType === origType
-      let defEq = curDef === origDef
-      if (!defEq && curDef) {
-        try { defEq = normalizePanelDefaultExpr(curDef, curType) === origDef } catch {}
-      }
+      const defEq = arePanelDefaultsEquivalent(origDef, curDef, curType, driver)
       let isDirty = false
       try {
         const origSpec = validatePanelTypeSpec(c.originalDataType || 'TEXT').toUpperCase()
@@ -1734,7 +1767,14 @@ export function requiresPanelSqliteRebuild(draft) {
       .map((c) => (c.originalName || c.name).trim())
       .filter(Boolean)
   )
-  const hasNewPk = draft.columns.some((c) => c.status === 'new' && c.isPrimaryKey)
+  const hasNewPk = draft.columns.some(
+    (c) =>
+      c.status === 'new' &&
+      (c.isPrimaryKey ||
+        c.isAutoIncrement ||
+        c.isGenerated ||
+        sharedIsSqliteNonConstantDefault(c.defaultValue || ''))
+  )
   const hasDropPk = draft.columns.some((c) => c.status === 'deleted' && c.originalIsPrimaryKey)
   const hasDropIdxCol = draft.indexes.some((i) => {
     if (i.status === 'deleted') return false
@@ -1751,8 +1791,8 @@ export function requiresPanelSqliteRebuild(draft) {
 }
 
 export function buildPanelMigrationSql(draft, driver) {
-  if (!draft || driver === 'redis' || driver === 'mongodb') return []
-  const count = countPanelStructChanges(draft)
+  if (!draft || !isStructureEditableDriver(driver || 'sqlite')) return []
+  const count = countPanelStructChanges(draft, driver)
   if (count === 0) return []
   const origTable = draft.originalTableName.trim()
   const finalTable = (draft.tableName || origTable).trim()
@@ -1807,8 +1847,13 @@ export function buildPanelMigrationSql(draft, driver) {
       const isUntouchedExistingDef =
         col.status === 'existing' &&
         defVal === origDef &&
-        String(col.dataType || '').trim().toUpperCase() === String(col.originalDataType || '').trim().toUpperCase()
-      if (defVal) line += ` DEFAULT ${isUntouchedExistingDef ? defVal : normalizePanelDefaultExpr(defVal, ct)}`
+        (!sharedIsNumericOrBooleanTypeName(ct) || !/^'.*'$/.test(defVal))
+      if (defVal) {
+        const resolvedDef = isUntouchedExistingDef
+          ? sharedFormatSqliteDefaultExpression(defVal)
+          : sharedFormatSqliteDefaultExpression(normalizePanelDefaultExpr(defVal, ct))
+        line += ` DEFAULT ${resolvedDef}`
+      }
       const colCollate = sanitizeSqliteCollate(col.collate)
       if (colCollate) line += ` COLLATE ${colCollate}`
       colDefs.push(line)
@@ -1897,7 +1942,13 @@ export function buildPanelMigrationSql(draft, driver) {
           const qOld = quoteIdent(c.originalName.trim(), driver)
           const defVal = String(c.defaultValue || '').trim()
           if (!c.nullable && c.originalNullable && defVal) {
-            return `COALESCE(${qOld}, ${normalizePanelDefaultExpr(defVal, c.dataType)})`
+            const isUntouchedCoalesceDef =
+              defVal === String(c.originalDefaultValue || '').trim() &&
+              (!sharedIsNumericOrBooleanTypeName(c.dataType) || !/^'.*'$/.test(defVal))
+            const coalesceDef = isUntouchedCoalesceDef
+              ? sharedFormatSqliteDefaultExpression(defVal)
+              : sharedFormatSqliteDefaultExpression(normalizePanelDefaultExpr(defVal, c.dataType))
+            return `COALESCE(${qOld}, ${coalesceDef})`
           }
           return qOld
         })
@@ -1973,17 +2024,63 @@ export function buildPanelMigrationSql(draft, driver) {
     }
   }
 
-  for (const col of draft.columns) {
-    if (col.status === 'deleted' && (col.originalName || col.name)) {
-      stmts.push(`ALTER TABLE ${qCur()} DROP COLUMN ${quoteIdent(col.originalName || col.name, driver)};`)
+  const emitMssqlDropDefault = (colName, constraintName) => {
+    const cleanConstraint = typeof constraintName === 'string' ? constraintName.trim() : ''
+    if (cleanConstraint) {
+      stmts.push(`ALTER TABLE ${qCur()} DROP CONSTRAINT ${quoteIdent(cleanConstraint, driver)};`)
+      return
+    }
+    const dfVar = `@df_${++mssqlDfVarSeq}`
+    const objRef = escapeSqlLit(qCur())
+    const colLit = escapeSqlLit(colName)
+    stmts.push(
+      `DECLARE ${dfVar} NVARCHAR(258); SELECT ${dfVar} = QUOTENAME(dc.name) FROM sys.default_constraints AS dc INNER JOIN sys.columns AS c ON c.object_id = dc.parent_object_id AND c.column_id = dc.parent_column_id WHERE dc.parent_object_id = OBJECT_ID(N'${objRef}') AND c.name = N'${colLit}'; IF ${dfVar} IS NOT NULL EXEC(N'ALTER TABLE ${objRef} DROP CONSTRAINT ' + ${dfVar} + N';');`
+    )
+  }
+
+  const pkMembershipChanged = draft.columns.some(
+    (col) =>
+      (col.status === 'new' && col.isPrimaryKey) ||
+      (col.status === 'deleted' && col.originalIsPrimaryKey) ||
+      (col.status === 'existing' && Boolean(col.isPrimaryKey) !== Boolean(col.originalIsPrimaryKey))
+  )
+  const hadOrigPk = draft.columns.some((c) => c.status !== 'new' && c.originalIsPrimaryKey)
+
+  if (pkMembershipChanged && driver === 'clickhouse') {
+    throw new Error(t('panel.core.errClickHousePkModify'))
+  }
+
+  // Drop existing Primary Key BEFORE dropping columns (avoids MSSQL Msg 5074 / Oracle ORA-12991)
+  if (pkMembershipChanged && hadOrigPk) {
+    if (driver === 'postgres' || driver === 'cockroachdb') {
+      const pkConstraint = draft.indexes.find((i) => i.isPrimary)?.name || `${curTbl}_pkey`
+      stmts.push(`ALTER TABLE ${qCur()} DROP CONSTRAINT IF EXISTS ${quoteIdent(pkConstraint, driver)};`)
+    } else if (driver === 'mysql' || driver === 'mariadb') {
+      stmts.push(`ALTER TABLE ${qCur()} DROP PRIMARY KEY;`)
+    } else if (driver === 'mssql') {
+      const pkConstraint = draft.indexes.find((i) => i.isPrimary)?.name || `PK_${curTbl}`
+      stmts.push(`ALTER TABLE ${qCur()} DROP CONSTRAINT ${quoteIdent(pkConstraint, driver)};`)
+    } else if (driver === 'oracle') {
+      const pkConstraint = draft.indexes.find((i) => i.isPrimary)?.name
+      stmts.push(
+        pkConstraint
+          ? `ALTER TABLE ${qCur()} DROP CONSTRAINT ${quoteIdent(pkConstraint, driver)};`
+          : `ALTER TABLE ${qCur()} DROP PRIMARY KEY;`
+      )
     }
   }
 
-  let pkMembershipChanged = false
   for (const col of draft.columns) {
-    if (col.status === 'new' && col.isPrimaryKey) pkMembershipChanged = true
-    if (col.status === 'deleted' && col.originalIsPrimaryKey) pkMembershipChanged = true
-    if (col.status === 'existing' && Boolean(col.isPrimaryKey) !== Boolean(col.originalIsPrimaryKey)) pkMembershipChanged = true
+    if (col.status === 'deleted' && (col.originalName || col.name)) {
+      const droppedColName = (col.originalName || col.name).trim()
+      if (driver === 'mssql' && String(col.originalDefaultValue || '').trim()) {
+        emitMssqlDropDefault(droppedColName, col.defaultConstraintName)
+      }
+      stmts.push(`ALTER TABLE ${qCur()} DROP COLUMN ${quoteIdent(droppedColName, driver)};`)
+    }
+  }
+
+  for (const col of draft.columns) {
     if (col.status !== 'existing') continue
     const oldName = (col.originalName || col.name).trim()
     const newName = col.name.trim()
@@ -2004,10 +2101,7 @@ export function buildPanelMigrationSql(draft, driver) {
     const curType = validatePanelTypeSpec(col.dataType).toUpperCase()
     const origDef = (col.originalDefaultValue || '').trim()
     const curDef = (col.defaultValue || '').trim()
-    let defEq = origDef === curDef
-    if (!defEq && curDef) {
-      try { defEq = normalizePanelDefaultExpr(curDef, curType) === origDef } catch {}
-    }
+    const defEq = arePanelDefaultsEquivalent(origDef, curDef, curType, driver)
     if (origType !== curType || Boolean(col.nullable) !== Boolean(col.originalNullable) || !defEq) {
       const qCol = quoteIdent(newName, driver)
       if (driver === 'postgres' || driver === 'cockroachdb') {
@@ -2019,51 +2113,44 @@ export function buildPanelMigrationSql(draft, driver) {
         if (!defEq) {
           cls.push(
             curDef
-              ? `ALTER COLUMN ${qCol} SET DEFAULT ${normalizePanelDefaultExpr(curDef, curType)}`
+              ? `ALTER COLUMN ${qCol} SET DEFAULT ${normalizePanelDefaultExpr(curDef, curType, driver)}`
               : `ALTER COLUMN ${qCol} DROP DEFAULT`
           )
         }
         if (cls.length) stmts.push(`ALTER TABLE ${qCur()} ${cls.join(', ')};`)
       } else if (driver === 'mysql' || driver === 'mariadb') {
-        const nullCls = col.nullable === false ? ' NOT NULL' : ' NULL'
-        const isUntouchedExistingDef = col.status === 'existing' && curDef === origDef && origType === curType
-        const defCls = curDef
-          ? ` DEFAULT ${isUntouchedExistingDef ? curDef : normalizePanelDefaultExpr(curDef, curType)}`
-          : col.nullable !== false
-            ? ' DEFAULT NULL'
-            : ''
-        stmts.push(`ALTER TABLE ${qCur()} MODIFY COLUMN ${qCol} ${validatePanelTypeSpec(col.dataType)}${nullCls}${defCls};`)
+        const isAutoInc = Boolean(col.isAutoIncrement)
+        const nullCls = col.nullable === false || isAutoInc ? ' NOT NULL' : ' NULL'
+        const defCls = isAutoInc
+          ? ''
+          : curDef
+            ? ` DEFAULT ${normalizePanelDefaultExpr(curDef, curType, driver)}`
+            : col.nullable !== false
+              ? ' DEFAULT NULL'
+              : ''
+        const autoIncCls = isAutoInc ? ' AUTO_INCREMENT' : ''
+        stmts.push(`ALTER TABLE ${qCur()} MODIFY COLUMN ${qCol} ${validatePanelTypeSpec(col.dataType)}${nullCls}${defCls}${autoIncCls};`)
       } else if (driver === 'mssql') {
-        if (origType !== curType || Boolean(col.nullable) !== Boolean(col.originalNullable)) {
+        const altersColDef = origType !== curType || Boolean(col.nullable) !== Boolean(col.originalNullable)
+        const shouldDropDefault = Boolean(origDef) && (!defEq || altersColDef)
+        const defaultToAdd = !defEq ? curDef : altersColDef && origDef ? origDef : ''
+        if (shouldDropDefault) {
+          emitMssqlDropDefault(newName, col.defaultConstraintName)
+        }
+        if (altersColDef) {
           const nullCls = col.nullable === false ? ' NOT NULL' : ' NULL'
           stmts.push(`ALTER TABLE ${qCur()} ALTER COLUMN ${qCol} ${validatePanelTypeSpec(col.dataType)}${nullCls};`)
         }
-        if (!defEq) {
-          if (origDef) {
-            const constraintName =
-              typeof col.defaultConstraintName === 'string' ? col.defaultConstraintName.trim() : ''
-            if (constraintName) {
-              stmts.push(`ALTER TABLE ${qCur()} DROP CONSTRAINT ${quoteIdent(constraintName, driver)};`)
-            } else {
-              const dfVar = `@df_${++mssqlDfVarSeq}`
-              const objRef = escapeSqlLit(qCur())
-              const colLit = escapeSqlLit(newName)
-              stmts.push(
-                `DECLARE ${dfVar} NVARCHAR(256); SELECT ${dfVar} = QUOTENAME(dc.name) FROM sys.default_constraints AS dc INNER JOIN sys.columns AS c ON c.object_id = dc.parent_object_id AND c.column_id = dc.parent_column_id WHERE dc.parent_object_id = OBJECT_ID(N'${objRef}') AND c.name = N'${colLit}'; IF ${dfVar} IS NOT NULL EXEC(N'ALTER TABLE ${objRef} DROP CONSTRAINT ' + ${dfVar} + N';');`
-              )
-            }
-          }
-          if (curDef) {
-            stmts.push(`ALTER TABLE ${qCur()} ADD DEFAULT ${normalizePanelDefaultExpr(curDef, curType)} FOR ${qCol};`)
-          }
+        if (defaultToAdd) {
+          stmts.push(`ALTER TABLE ${qCur()} ADD DEFAULT ${normalizePanelDefaultExpr(defaultToAdd, curType, driver)} FOR ${qCol};`)
         }
       } else if (driver === 'oracle') {
-        const parts = [`${qCol} ${validatePanelTypeSpec(col.dataType)}`]
+        const parts = [qCol]
+        if (origType !== curType) parts.push(validatePanelTypeSpec(col.dataType))
         if (!defEq) {
-          const isUntouchedExistingDef = col.status === 'existing' && curDef === origDef && origType === curType
           parts.push(
             curDef
-              ? `DEFAULT ${isUntouchedExistingDef ? curDef : normalizePanelDefaultExpr(curDef, curType)}`
+              ? `DEFAULT ${normalizePanelDefaultExpr(curDef, curType, driver)}`
               : 'DEFAULT NULL'
           )
         }
@@ -2072,11 +2159,17 @@ export function buildPanelMigrationSql(draft, driver) {
         }
         stmts.push(`ALTER TABLE ${qCur()} MODIFY (${parts.join(' ')});`)
       } else if (driver === 'clickhouse') {
-        const isUntouchedExistingDef = col.status === 'existing' && curDef === origDef && origType === curType
-        const defCls = curDef
-          ? ` DEFAULT ${isUntouchedExistingDef ? curDef : normalizePanelDefaultExpr(curDef, curType)}`
-          : ''
-        stmts.push(`ALTER TABLE ${qCur()} MODIFY COLUMN ${qCol} ${validatePanelTypeSpec(col.dataType)}${defCls};`)
+        if (!defEq && !curDef && origDef) {
+          if (origType !== curType) {
+            stmts.push(`ALTER TABLE ${qCur()} MODIFY COLUMN ${qCol} ${validatePanelTypeSpec(col.dataType)};`)
+          }
+          stmts.push(`ALTER TABLE ${qCur()} MODIFY COLUMN ${qCol} REMOVE DEFAULT;`)
+        } else {
+          const defCls = curDef
+            ? ` DEFAULT ${normalizePanelDefaultExpr(curDef, curType, driver)}`
+            : ''
+          stmts.push(`ALTER TABLE ${qCur()} MODIFY COLUMN ${qCol} ${validatePanelTypeSpec(col.dataType)}${defCls};`)
+        }
       }
     }
   }
@@ -2087,8 +2180,9 @@ export function buildPanelMigrationSql(draft, driver) {
     const ct = validatePanelTypeSpec(col.dataType)
     const qCol = quoteIdent(cn, driver)
     const defVal = String(col.defaultValue || '').trim()
-    let defCls = defVal ? ` DEFAULT ${normalizePanelDefaultExpr(defVal, ct)}` : ''
-    if (!defCls && col.nullable === false && (driver === 'sqlite' || driver === 'libsql' || driver === 'd1')) {
+    const normalizedAddDef = defVal ? normalizePanelDefaultExpr(defVal, ct, driver) : ''
+    let defCls = normalizedAddDef ? ` DEFAULT ${normalizedAddDef}` : ''
+    if (!defCls && col.nullable === false && isSqliteFamily) {
       defCls = /INT|REAL|FLOAT|NUMERIC|DECIMAL|BOOL/i.test(ct) ? ' DEFAULT 0' : " DEFAULT ''"
     }
     if (driver === 'mssql') {
@@ -2101,34 +2195,9 @@ export function buildPanelMigrationSql(draft, driver) {
   }
 
   if (pkMembershipChanged) {
-    if (driver === 'clickhouse') throw new Error(t('panel.core.errClickHousePkModify'))
     const nextPkCols = activeColsCheck.filter((c) => c.isPrimaryKey).map((c) => quoteIdent(c.name.trim(), driver))
-    const hadOrigPk = draft.columns.some((c) => c.status !== 'new' && c.originalIsPrimaryKey)
-    if (driver === 'postgres' || driver === 'cockroachdb') {
-      if (hadOrigPk) {
-        const pkConstraint = draft.indexes.find((i) => i.isPrimary)?.name || `${curTbl}_pkey`
-        stmts.push(`ALTER TABLE ${qCur()} DROP CONSTRAINT IF EXISTS ${quoteIdent(pkConstraint, driver)};`)
-      }
-      if (nextPkCols.length) stmts.push(`ALTER TABLE ${qCur()} ADD PRIMARY KEY (${nextPkCols.join(', ')});`)
-    } else if (driver === 'mysql' || driver === 'mariadb') {
-      if (hadOrigPk) stmts.push(`ALTER TABLE ${qCur()} DROP PRIMARY KEY;`)
-      if (nextPkCols.length) stmts.push(`ALTER TABLE ${qCur()} ADD PRIMARY KEY (${nextPkCols.join(', ')});`)
-    } else if (driver === 'mssql') {
-      if (hadOrigPk) {
-        const pkConstraint = draft.indexes.find((i) => i.isPrimary)?.name || `PK_${curTbl}`
-        stmts.push(`ALTER TABLE ${qCur()} DROP CONSTRAINT ${quoteIdent(pkConstraint, driver)};`)
-      }
-      if (nextPkCols.length) stmts.push(`ALTER TABLE ${qCur()} ADD PRIMARY KEY (${nextPkCols.join(', ')});`)
-    } else if (driver === 'oracle') {
-      if (hadOrigPk) {
-        const pkConstraint = draft.indexes.find((i) => i.isPrimary)?.name
-        stmts.push(
-          pkConstraint
-            ? `ALTER TABLE ${qCur()} DROP CONSTRAINT ${quoteIdent(pkConstraint, driver)};`
-            : `ALTER TABLE ${qCur()} DROP PRIMARY KEY;`
-        )
-      }
-      if (nextPkCols.length) stmts.push(`ALTER TABLE ${qCur()} ADD PRIMARY KEY (${nextPkCols.join(', ')});`)
+    if (nextPkCols.length) {
+      stmts.push(`ALTER TABLE ${qCur()} ADD PRIMARY KEY (${nextPkCols.join(', ')});`)
     }
   }
 
@@ -2202,7 +2271,7 @@ export function validatePanelStructDraft(draft, driver, knownTableNames = []) {
   const warnings = []
   const diffs = []
   if (!draft) return { valid: false, errors: [], warnings: [], diffs: [], statements: [] }
-  if (driver === 'redis' || driver === 'mongodb') {
+  if (!isStructureEditableDriver(driver || 'sqlite')) {
     return {
       valid: false,
       errors: [t('panel.core.errMigrationUnsupported', { driver })],
@@ -2250,7 +2319,7 @@ export function validatePanelStructDraft(draft, driver, knownTableNames = []) {
       rawDef === origDef &&
       String(col.dataType || '').trim().toUpperCase() === String(col.originalDataType || '').trim().toUpperCase()
     if (rawDef && !isUntouchedExistingDef) {
-      try { normalizePanelDefaultExpr(rawDef, col.dataType) } catch (err) { errors.push(err?.message || t('panel.core.errInvalidDefault')) }
+      try { normalizePanelDefaultExpr(rawDef, col.dataType, driver) } catch (err) { errors.push(err?.message || t('panel.core.errInvalidDefault')) }
     }
     if (col.status === 'new') {
       diffs.push(
@@ -2261,7 +2330,7 @@ export function validatePanelStructDraft(draft, driver, knownTableNames = []) {
           defaultExpr: rawDef ? ` DEFAULT ${rawDef}` : '',
         })
       )
-    } else if (isPanelColDirty(col)) {
+    } else if (isPanelColDirty(col, driver)) {
       diffs.push(t('panel.core.diffModifyCol', { col: cn || col.originalName }))
     }
   }
@@ -2342,7 +2411,7 @@ export function validatePanelStructDraft(draft, driver, knownTableNames = []) {
   }
 
   const isSqliteFamily = driver === 'sqlite' || driver === 'libsql' || driver === 'd1'
-  const hasStructChanges = countPanelStructChanges(draft) > 0
+  const hasStructChanges = countPanelStructChanges(draft, driver) > 0
   const isSqliteRebuild = isSqliteFamily && hasStructChanges && requiresPanelSqliteRebuild(draft)
 
   if (isSqliteFamily && hasStructChanges) {
@@ -2457,29 +2526,15 @@ export function buildGithubIssueUrl({ kind = 'bug', title = '', markdownBody = '
 }
 
 export function buildSelectPreviewQuery(driver, tableName, schemaName, whereClause = '') {
-  const effectiveDriver = driver || 'sqlite'
-  if (effectiveDriver === 'redis') {
-    return tableName === '(root)' ? 'SCAN 0 MATCH * COUNT 50' : `SCAN 0 MATCH ${tableName} COUNT 50`
-  }
-  const where = String(whereClause || '').trim()
-  if (effectiveDriver === 'mongodb') {
-    const filter = where.startsWith('{') ? where : '{}'
-    return `db.getCollection(${JSON.stringify(tableName)}).find(${filter}).limit(100);`
-  }
-  const qTable = quoteTableRef(tableName, schemaName, effectiveDriver)
-  if (effectiveDriver === 'mssql') {
-    return where
-      ? `SELECT TOP 100 * FROM ${qTable} WHERE ${where};`
-      : `SELECT TOP 100 * FROM ${qTable};`
-  }
-  if (effectiveDriver === 'oracle') {
-    return where
-      ? `SELECT * FROM ${qTable} WHERE ${where} FETCH FIRST 100 ROWS ONLY;`
-      : `SELECT * FROM ${qTable} FETCH FIRST 100 ROWS ONLY;`
-  }
-  return where
-    ? `SELECT * FROM ${qTable} WHERE ${where} LIMIT 100;`
-    : `SELECT * FROM ${qTable} LIMIT 100;`
+  return sharedBuildDialectSelectPreview(driver || 'sqlite', schemaName, tableName, 100, whereClause)
+}
+
+export function buildCountQueryForDialect(driver, schemaName, tableName) {
+  return sharedBuildDialectCountQuery(driver || 'sqlite', schemaName, tableName)
+}
+
+export function buildQueryTemplateForDialect(kind, driver, schemaName, tableName, columns, primaryKey) {
+  return sharedBuildDialectQueryTemplate(kind, driver || 'sqlite', schemaName, tableName, columns, primaryKey)
 }
 
 export function buildInitialCreateTableDraftColumns(driver) {
@@ -2496,7 +2551,7 @@ export function scrubClientUrlCredentials(raw) {
   const trimmed = String(raw || '').trim()
   if (!trimmed) return ''
   return scrubSensitiveText(trimmed, {
-    stripOpaqueFragment: false,
+    stripOpaqueFragment: true,
     stripAllFragments: false,
   })
 }

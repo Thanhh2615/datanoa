@@ -19,20 +19,16 @@ import {
   FORBIDDEN_DEFAULT_TOKENS,
   FORBIDDEN_SUBQUERY_VERBS,
   analyzeSqliteTriggerReferences,
+  formatSqliteDefaultExpression,
+  isNumericOrBooleanTypeName,
+  isSqliteNonConstantDefault,
+  normalizeDialectDefaultExpression,
   normalizeSqlDefaultExpression,
   validateColumnTypeSpec,
 } from '../../shared-sql-core.js'
+import { isStructureEditableDriver } from '../../shared-driver-capabilities.js'
 
 export { normalizeSqlDefaultExpression, validateColumnTypeSpec }
-
-const MYSQL_TIMESTAMP_ON_UPDATE_DEFAULT_RE =
-  /^CURRENT_TIMESTAMP(?:\(\d*\))?(?:\s+ON\s+UPDATE\s+CURRENT_TIMESTAMP(?:\(\d*\))?)?$/i
-const MYSQL_BIT_LITERAL_DEFAULT_RE = /^b'[01]+'$/i
-const MSSQL_NATIVE_DEFAULT_FUNC_RE =
-  /^(?:GETDATE|GETUTCDATE|SYSDATETIME|SYSUTCDATETIME|SYSDATETIMEOFFSET|NEWSEQUENTIALID)\(\)$/i
-const ORACLE_NATIVE_DEFAULT_EXPR_RE = /^(?:SYSDATE|SYSTIMESTAMP|SYS_GUID\(\))$/i
-const SQLITE_NON_CONSTANT_DEFAULT_RE =
-  /^(?:CURRENT_TIMESTAMP|CURRENT_DATE|CURRENT_TIME)\b|\bON\s+UPDATE\b/i
 
 function isSafeDdlIdentifierValue(raw: string): boolean {
   return !FORBIDDEN_DEFAULT_TOKENS.test(raw) && !raw.includes('\0')
@@ -148,23 +144,7 @@ function normalizeMigrationDefaultExpression(
   dataType = 'TEXT',
   dialect?: DatabaseDriverType
 ): string {
-  const trimmed = (rawDefault ?? '').trim()
-  if (!trimmed) return ''
-  if (FORBIDDEN_DEFAULT_TOKENS.test(trimmed) || trimmed.includes('\0')) {
-    throw new Error('Default value contains invalid SQL tokens (semicolons or comments).')
-  }
-  if (dialect === 'mysql' || dialect === 'mariadb') {
-    if (MYSQL_TIMESTAMP_ON_UPDATE_DEFAULT_RE.test(trimmed) || MYSQL_BIT_LITERAL_DEFAULT_RE.test(trimmed)) {
-      return trimmed
-    }
-  }
-  if (dialect === 'mssql' && MSSQL_NATIVE_DEFAULT_FUNC_RE.test(trimmed)) {
-    return trimmed
-  }
-  if (dialect === 'oracle' && ORACLE_NATIVE_DEFAULT_EXPR_RE.test(trimmed)) {
-    return trimmed
-  }
-  return normalizeSqlDefaultExpression(trimmed, dataType)
+  return normalizeDialectDefaultExpression(rawDefault, dataType, dialect)
 }
 
 function areDefaultsEquivalent(
@@ -187,15 +167,6 @@ function areDefaultsEquivalent(
   } catch {
     return false
   }
-  return false
-}
-
-function isSqliteNonConstantDefault(rawDefault: string): boolean {
-  const trimmed = (rawDefault ?? '').trim()
-  if (!trimmed) return false
-  if (SQLITE_NON_CONSTANT_DEFAULT_RE.test(trimmed)) return true
-  if (trimmed.startsWith('(') && trimmed.endsWith(')')) return true
-  if (/^[A-Za-z_][A-Za-z0-9_]*\s*\(/.test(trimmed)) return true
   return false
 }
 
@@ -441,9 +412,16 @@ export function reconstructTableDdl(details: TableDetails, dialect: DatabaseDriv
       col.defaultValue !== undefined &&
       col.defaultValue !== ''
         ? (() => {
+            if (isSqliteDialect) {
+              try {
+                return formatSqliteDefaultExpression(col.defaultValue)
+              } catch {
+                return col.defaultValue
+              }
+            }
             if (!isMysqlDialect) return col.defaultValue
             try {
-              return normalizeSqlDefaultExpression(col.defaultValue, colType)
+              return normalizeDialectDefaultExpression(col.defaultValue, colType, dialect)
             } catch {
               return col.defaultValue
             }
@@ -888,10 +866,11 @@ export function buildAlterTableSql(
       const isNullable = action.nullable !== false
       const rawDef = (action.defaultValue ?? '').trim()
       let defaultClause = ''
+      const isSqliteAddCol = dialect === 'sqlite' || dialect === 'libsql' || dialect === 'd1'
       if (rawDef.length > 0) {
         const normalizedDef = normalizeMigrationDefaultExpression(rawDef, rawType, dialect)
-        defaultClause = ` DEFAULT ${normalizedDef}`
-      } else if (!isNullable && (dialect === 'sqlite' || dialect === 'libsql' || dialect === 'd1')) {
+        defaultClause = ` DEFAULT ${isSqliteAddCol ? formatSqliteDefaultExpression(normalizedDef) : normalizedDef}`
+      } else if (!isNullable && isSqliteAddCol) {
         // SQLite requires a DEFAULT value when adding a NOT NULL column to an existing table
         defaultClause = /INT|REAL|FLOAT|NUMERIC|DECIMAL|BOOL/i.test(rawType)
           ? ' DEFAULT 0'
@@ -1907,8 +1886,16 @@ function buildSqliteTableRebuildStatements(
       def += ' NOT NULL'
     }
     const rawDef = (col.defaultValue ?? '').trim()
+    const origDef = (col.originalDefaultValue ?? '').trim()
+    const isUntouchedExistingDef =
+      col.status === 'existing' &&
+      rawDef === origDef &&
+      (!isNumericOrBooleanTypeName(effectiveType) || !/^'.*'$/.test(rawDef))
     if (rawDef.length > 0) {
-      def += ` DEFAULT ${normalizeMigrationDefaultExpression(rawDef, effectiveType, dialect)}`
+      const resolvedDef = isUntouchedExistingDef
+        ? formatSqliteDefaultExpression(rawDef)
+        : formatSqliteDefaultExpression(normalizeMigrationDefaultExpression(rawDef, effectiveType, dialect))
+      def += ` DEFAULT ${resolvedDef}`
     } else if (col.status === 'new' && !col.nullable && !useSqliteAutoInc) {
       def += /INT|REAL|FLOAT|NUMERIC|DECIMAL|BOOL/i.test(effectiveType)
         ? ' DEFAULT 0'
@@ -2070,7 +2057,12 @@ function buildSqliteTableRebuildStatements(
         const rawDef = (c.defaultValue ?? '').trim()
         // If column became NOT NULL and has a default value, coalesce existing NULLs
         if (!c.nullable && c.originalNullable && rawDef.length > 0) {
-          const normDef = normalizeSqlDefaultExpression(rawDef, c.dataType || 'TEXT')
+          const isUntouchedDef =
+            rawDef === (c.originalDefaultValue ?? '').trim() &&
+            (!isNumericOrBooleanTypeName(c.dataType || 'TEXT') || !/^'.*'$/.test(rawDef))
+          const normDef = isUntouchedDef
+            ? formatSqliteDefaultExpression(rawDef)
+            : formatSqliteDefaultExpression(normalizeMigrationDefaultExpression(rawDef, c.dataType || 'TEXT', dialect))
           return `COALESCE(${quotedOld}, ${normDef}) AS ${quoteIdentForDialect(c.name.trim(), dialect)}`
         }
         return quotedOld
@@ -2161,6 +2153,9 @@ export function buildTableMigrationSql(
 ): string[] {
   if (dialect === 'redis') {
     throw new Error('Table schema migration is not supported on Redis keyspaces.')
+  }
+  if (!isStructureEditableDriver(dialect)) {
+    throw new Error(`Visual SQL table structure migration is not supported on ${dialect}.`)
   }
 
   const origTable = (draft.originalTableName || '').trim()
@@ -2532,6 +2527,21 @@ export function validateTableStructureDraft(
   dialect: DatabaseDriverType = 'sqlite',
   availableTables: string[] = []
 ): TableMigrationPlan {
+  if (!isStructureEditableDriver(dialect)) {
+    return {
+      valid: false,
+      errors: [
+        dialect === 'redis'
+          ? 'Table schema migration is not supported on Redis keyspaces.'
+          : `Visual SQL table structure migration is not supported on ${dialect}.`,
+      ],
+      warnings: [],
+      changeSummaries: [],
+      statements: [],
+      isRebuild: false,
+    }
+  }
+
   const errors: string[] = []
   const warnings: string[] = []
   const changeSummaries: string[] = []
@@ -2848,6 +2858,13 @@ export function buildCreateTableSql(
     throw new Error('Table must have at least one column.')
   }
 
+  const isSqlite = dialect === 'sqlite' || dialect === 'libsql' || dialect === 'd1'
+  const isMysql = dialect === 'mysql' || dialect === 'mariadb'
+  const isPg = dialect === 'postgres' || dialect === 'cockroachdb'
+  const isMssql = dialect === 'mssql'
+  const isOracle = dialect === 'oracle'
+  const isClickHouse = dialect === 'clickhouse'
+
   const seenNames = new Set<string>()
   const normalizedCols = draft.columns.map((col) => {
     const cleanName = (col.name ?? '').trim()
@@ -2865,23 +2882,17 @@ export function buildCreateTableSql(
 
     const cleanType = validateColumnTypeSpec(col.dataType)
     const rawDef = (col.defaultValue ?? '').trim()
-    const normalizedDef = rawDef.length > 0 ? normalizeSqlDefaultExpression(rawDef, cleanType) : ''
+    const effectiveDef =
+      rawDef.length > 0 ? normalizeDialectDefaultExpression(rawDef, cleanType, dialect) : ''
     return {
       name: cleanName,
       dataType: cleanType,
       nullable: col.nullable !== false,
-      defaultValue: normalizedDef,
+      defaultValue: effectiveDef,
       isPrimaryKey: Boolean(col.isPrimaryKey),
       isAutoIncrement: Boolean(col.isAutoIncrement),
     }
   })
-
-  const isSqlite = dialect === 'sqlite' || dialect === 'libsql' || dialect === 'd1'
-  const isMysql = dialect === 'mysql' || dialect === 'mariadb'
-  const isPg = dialect === 'postgres' || dialect === 'cockroachdb'
-  const isMssql = dialect === 'mssql'
-  const isOracle = dialect === 'oracle'
-  const isClickHouse = dialect === 'clickhouse'
 
   const pkCols = normalizedCols.filter((c) => c.isPrimaryKey)
   let inlinePkHandled = false

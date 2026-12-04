@@ -22,6 +22,7 @@ import {
 } from './panel-sql-tabs.js'
 import { createPanelCodeMirrorEditor } from './panel-cm.js'
 import { isActiveSqlStatementSensitive } from '../shared-cm-inline-ai.js'
+import { estimateColumnTypeBadgeChars, resolveColumnTypeBadge } from '../shared-table-display.js'
 import {
   renderAiStatusButtonContent,
   renderSharedAiFixPanel,
@@ -39,8 +40,13 @@ import {
   openSharedBindParamsModal,
 } from '../shared-bind-params-modal.js'
 import { resolveExecutionErrorFixTarget } from '../shared-sql-diagnostics.js'
-import { containsSensitiveSqlText } from '../shared-sql-safety.js'
+import {
+  analyzeReadOnlyAdvisorySql,
+  containsSensitiveSqlText,
+  isSqlReadOnlyHardBlocked,
+} from '../shared-sql-safety.js'
 import { getLocale, formatNumber, t, tp } from '../shared-i18n.js'
+import { getDriverCapabilities } from '../shared-driver-capabilities.js'
 import {
   getEffectiveResultSets,
   getDefaultResultSetIndex,
@@ -70,6 +76,12 @@ export function getPanelEditorPlaceholder(driver) {
 }
 
 export function getPanelDangerFindingBadgeLabel(kind, driver) {
+  if (kind === 'readonly_function_call') {
+    return t('shared.safety.readOnlyBadgeFunction')
+  }
+  if (kind === 'readonly_non_select') {
+    return t('shared.safety.readOnlyBadgeNonSelect')
+  }
   if (driver === 'mongodb') {
     switch (kind) {
       case 'delete_without_where':
@@ -94,6 +106,19 @@ export function getPanelDangerFindingBadgeLabel(kind, driver) {
     default:
       return t('panel.dangerSql.badge.sqlOther')
   }
+}
+
+export function isHardBlockedReadOnlyMutatingSql(sql, driver) {
+  if (!sql || typeof sql !== 'string') return false
+  const dialect = String(driver || '').trim().toLowerCase()
+  if (dialect === 'redis' || dialect === 'mongodb' || dialect === 'elasticsearch' || dialect === 'neo4j') {
+    return false
+  }
+  return (
+    isSqlReadOnlyHardBlocked(sql, dialect) ||
+    panelContainsDdlStatement(sql, driver) ||
+    analyzeDangerousSql(sql, driver).length > 0
+  )
 }
 
 export function findMongoStatementAtOffset(script, offset) {
@@ -132,13 +157,16 @@ export function createPanelSqlController(ctx) {
     getAiStatus,
     openAiSettingsModal,
     onRefreshAiStatus,
+    onSqlBusyChange,
+    onAfterSqlRun,
   } = ctx
 
   let sqlRunSeq = 0
   let cancelledSqlRunSeq = 0
   let historySeq = 0
   let sqlStopTimer = null
-  let sortedSqlRowsCache = { res: null, colIdx: null, dir: 'ASC', rows: [] }
+  let sortedSqlRowsCache = { res: null, colIdx: null, dir: 'ASC', filter: '', rows: [] }
+  let inspectedSqlCell = null
   let dismissedSqlBannerKey = null
   let explainAiAbort = null
   let explainAiSeq = 0
@@ -802,6 +830,20 @@ export function createPanelSqlController(ctx) {
     cmEditor?.focus?.()
   }
 
+  function insertSqlAtCursor(snippet) {
+    const clean = String(snippet || '')
+    if (!clean) return false
+    if (cmEditor && typeof cmEditor.insertTextAtCursor === 'function') {
+      const inserted = cmEditor.insertTextAtCursor(clean)
+      if (inserted) {
+        consoleTabs.updateActiveSql(cmEditor.getValue())
+        savePanelViewState?.()
+        return true
+      }
+    }
+    return false
+  }
+
   function setSqlDialect(driver) {
     cmEditor?.setDialect?.(driver || 'sqlite')
   }
@@ -878,6 +920,45 @@ export function createPanelSqlController(ctx) {
     if (banner) banner.hidden = true
   }
 
+  function syncSqlToolbarCapabilities(busy = Boolean(state.activeQueryId)) {
+    const conn = getActiveConn()
+    const caps = conn
+      ? getDriverCapabilities(conn.driver, { readOnly: Boolean(conn.readOnly) })
+      : null
+    const explainBtn = $('explainSqlBtn')
+    if (explainBtn) {
+      const canExplain = Boolean(conn && caps?.canExplain)
+      explainBtn.disabled = Boolean(busy || !canExplain)
+      explainBtn.title = !conn
+        ? t('panel.conn.noActiveConn')
+        : !caps?.canExplain
+          ? t('panel.cap.explainUnsupported')
+          : t('panel.cap.explainTitle')
+    }
+    const formatBtn = $('formatSqlBtn')
+    if (formatBtn) {
+      const canFormat = Boolean(conn && caps?.canFormatSql)
+      formatBtn.disabled = Boolean(busy || !canFormat)
+      formatBtn.title = !conn
+        ? t('panel.conn.noActiveConn')
+        : !caps?.canFormatSql
+          ? t('panel.cap.formatUnsupported')
+          : t('panel.sql.formatTitle')
+    }
+    const sqlExportSel = $('sqlExportFormatSelect')
+    if (sqlExportSel && sqlExportSel.options) {
+      const allowSqlWrite = !conn || Boolean(caps?.supportsSqlWriteExport)
+      for (const opt of Array.from(sqlExportSel.options)) {
+        if (opt.value === 'sql-insert' || opt.value === 'sql-update') {
+          opt.disabled = !allowSqlWrite
+        }
+      }
+      if (!allowSqlWrite && (sqlExportSel.value === 'sql-insert' || sqlExportSel.value === 'sql-update')) {
+        sqlExportSel.value = 'csv'
+      }
+    }
+  }
+
   function renderSqlSafetyBanner() {
     const conn = getActiveConn()
     const banner = $('sqlProdBanner')
@@ -886,6 +967,7 @@ export function createPanelSqlController(ctx) {
       lastSqlBannerConnId = connId
       dismissedSqlBannerKey = null
     }
+    syncSqlToolbarCapabilities()
     if (!conn) {
       activeSqlBannerKey = null
       if (banner) banner.hidden = true
@@ -1043,6 +1125,7 @@ export function createPanelSqlController(ctx) {
     if (!curState) return
     curState.sortColIdx = state.sqlSortColIdx ?? null
     curState.sortDir = state.sqlSortDir || 'ASC'
+    curState.clientFilterText = state.sqlResultFilter || ''
     curState.colWidths = Array.isArray(state.sqlColWidths) ? [...state.sqlColWidths] : []
     curState.scrollTop = $('sqlResultWrap')?.scrollTop ?? curState.scrollTop ?? 0
     consoleTabs.setResultTabState(idx, curState, activeTab.id)
@@ -1066,8 +1149,9 @@ export function createPanelSqlController(ctx) {
     state.lastSqlResult = null
     state.sqlSortColIdx = null
     state.sqlSortDir = 'ASC'
+    state.sqlResultFilter = ''
     state.sqlColWidths = []
-    sortedSqlRowsCache = { res: null, colIdx: null, dir: 'ASC', rows: [] }
+    sortedSqlRowsCache = { res: null, colIdx: null, dir: 'ASC', filter: '', rows: [] }
     sqlVirt.active = false
     sqlVirt.sortedRows = []
     sqlVirt.columns = []
@@ -1083,6 +1167,11 @@ export function createPanelSqlController(ctx) {
     if ($('sqlErrorBanner')) $('sqlErrorBanner').hidden = true
     if ($('sqlFixAiBtn')) $('sqlFixAiBtn').hidden = true
     if ($('sqlMetaBadge')) $('sqlMetaBadge').hidden = true
+    if ($('sqlResultFilterBar')) $('sqlResultFilterBar').hidden = true
+    if ($('sqlResultFilterInput')) $('sqlResultFilterInput').value = ''
+    if ($('sqlResultFilterCount')) $('sqlResultFilterCount').hidden = true
+    if ($('sqlResultFilterClearBtn')) $('sqlResultFilterClearBtn').hidden = true
+    closeSqlCellInspector()
     if ($('sqlResultWrap')) $('sqlResultWrap').hidden = true
     if ($('sqlResultMeta')) $('sqlResultMeta').hidden = true
     clearAiGhost()
@@ -1118,7 +1207,11 @@ export function createPanelSqlController(ctx) {
     const btn = $('sqlAiBtn')
     if (!btn) return
     const badge = renderAiStatusButtonContent(btn, getAiStatus?.())
-    btn.className = `btn btn-ghost btn-sm datanoa-ai-toolbar-btn tone-${badge.tone}`
+    const isMenuItem =
+      btn.getAttribute('role') === 'menuitem' || Boolean(btn.closest?.('#headerMoreMenu'))
+    btn.className = isMenuItem
+      ? `ctx-item header-more-item datanoa-ai-toolbar-btn tone-${badge.tone}`
+      : `btn btn-ghost btn-sm datanoa-ai-toolbar-btn tone-${badge.tone}`
     syncPanelAiBusyState()
   }
 
@@ -2221,8 +2314,10 @@ export function createPanelSqlController(ctx) {
     state.lastSqlResult = singleRes?.isError ? null : singleRes
     state.sqlSortColIdx = rsState?.sortColIdx ?? null
     state.sqlSortDir = rsState?.sortDir || 'ASC'
+    state.sqlResultFilter = rsState?.clientFilterText || ''
     state.sqlColWidths = Array.isArray(rsState?.colWidths) ? [...rsState.colWidths] : []
-    sortedSqlRowsCache = { res: null, colIdx: null, dir: 'ASC', rows: [] }
+    sortedSqlRowsCache = { res: null, colIdx: null, dir: 'ASC', filter: '', rows: [] }
+    closeSqlCellInspector()
     getSqlGridSel()?.clear(true)
 
     renderResultSetsBar(tab)
@@ -2266,11 +2361,11 @@ export function createPanelSqlController(ctx) {
     savePanelViewState?.()
   }
 
-  function addConsoleTab() {
+  function addConsoleTab(initialSql = '', customTitle) {
     clearAiFixPanel()
     clearDbSyntaxError()
     saveActiveConsoleTabState()
-    consoleTabs.addTab('')
+    consoleTabs.addTab(initialSql, customTitle)
     loadActiveConsoleTabEditor()
     clearSqlResultDisplay()
     savePanelViewState?.()
@@ -2323,28 +2418,178 @@ export function createPanelSqlController(ctx) {
     clearAiFixPanel()
   }
 
+  function rowMatchesSqlFilter(row, queryLower) {
+    if (!Array.isArray(row)) return false
+    for (let i = 0; i < row.length; i++) {
+      const val = row[i]
+      if (val === null || val === undefined) {
+        if ('null'.includes(queryLower)) return true
+      } else if (typeof val === 'object') {
+        try {
+          if (JSON.stringify(val).toLowerCase().includes(queryLower)) return true
+        } catch {}
+      } else if (String(val).toLowerCase().includes(queryLower)) {
+        return true
+      }
+    }
+    return false
+  }
+
   function getSortedSqlRows() {
     const res = state.lastSqlResult
     if (!res || !Array.isArray(res.rows)) return []
+    const rawFilter = String(state.sqlResultFilter || '')
+    const filterKey = rawFilter.trim().toLowerCase()
     if (
       sortedSqlRowsCache.res === res &&
       sortedSqlRowsCache.colIdx === state.sqlSortColIdx &&
-      sortedSqlRowsCache.dir === state.sqlSortDir
+      sortedSqlRowsCache.dir === state.sqlSortDir &&
+      sortedSqlRowsCache.filter === filterKey
     ) {
       return sortedSqlRowsCache.rows
     }
-    const rows = state.sqlSortColIdx === null ? res.rows : [...res.rows]
+    let rows = filterKey
+      ? res.rows.filter((row) => rowMatchesSqlFilter(row, filterKey))
+      : state.sqlSortColIdx === null
+        ? res.rows
+        : [...res.rows]
     if (
       state.sqlSortColIdx !== null &&
       state.sqlSortColIdx >= 0 &&
       state.sqlSortColIdx < (res.columns?.length || 0)
     ) {
+      if (rows === res.rows) rows = [...res.rows]
       const idx = state.sqlSortColIdx
       const dir = state.sqlSortDir === 'DESC' ? -1 : 1
       rows.sort((a, b) => comparePanelCellValues(a[idx], b[idx], dir))
     }
-    sortedSqlRowsCache = { res, colIdx: state.sqlSortColIdx, dir: state.sqlSortDir, rows }
+    sortedSqlRowsCache = {
+      res,
+      colIdx: state.sqlSortColIdx,
+      dir: state.sqlSortDir,
+      filter: filterKey,
+      rows,
+    }
     return rows
+  }
+
+  function syncSqlResultFilterUi() {
+    const bar = $('sqlResultFilterBar')
+    const input = $('sqlResultFilterInput')
+    const countEl = $('sqlResultFilterCount')
+    const clearBtn = $('sqlResultFilterClearBtn')
+    const res = state.lastSqlResult
+    const totalRows = Array.isArray(res?.rows) ? res.rows.length : 0
+    const hasTabular = Boolean(res && Array.isArray(res.columns) && res.columns.length > 0 && totalRows > 0)
+    if (bar) bar.hidden = !hasTabular
+    if (!hasTabular) return
+    const currentFilter = String(state.sqlResultFilter || '')
+    if (input && input.value !== currentFilter) {
+      input.value = currentFilter
+    }
+    const trimmed = currentFilter.trim()
+    if (clearBtn) clearBtn.hidden = !trimmed
+    if (countEl) {
+      if (trimmed) {
+        const shown = getSortedSqlRows().length
+        countEl.textContent = `${formatNumber(shown)} / ${formatNumber(totalRows)}`
+        countEl.hidden = false
+      } else {
+        countEl.hidden = true
+      }
+    }
+  }
+
+  function setSqlResultFilter(nextFilter) {
+    state.sqlResultFilter = String(nextFilter || '')
+    sortedSqlRowsCache = { res: null, colIdx: null, dir: 'ASC', filter: '', rows: [] }
+    captureActiveResultTabState()
+    getSqlGridSel()?.clear(true)
+    closeSqlCellInspector()
+    renderSqlResultTableOnly()
+  }
+
+  function tryParseInspectorJson(rawText) {
+    if (typeof rawText !== 'string') return { ok: false, parsed: null }
+    const trimmed = rawText.trim()
+    if (!trimmed || (trimmed[0] !== '{' && trimmed[0] !== '[')) {
+      return { ok: false, parsed: null }
+    }
+    try {
+      return { ok: true, parsed: JSON.parse(trimmed) }
+    } catch {
+      return { ok: false, parsed: null }
+    }
+  }
+
+  function syncSqlInspectorMeta() {
+    const textEl = $('sqlInspectorText')
+    const metaEl = $('sqlInspectorMetaCount')
+    if (!textEl || !metaEl) return
+    const val = textEl.value || ''
+    const lines = val ? val.split('\n').length : 1
+    metaEl.textContent = t('panel.inspector.metaCount', {
+      chars: formatNumber(val.length),
+      charUnit: tp('panel.inspector.char', val.length),
+      lines: formatNumber(lines),
+      lineUnit: tp('panel.inspector.line', lines),
+    })
+  }
+
+  function closeSqlCellInspector() {
+    inspectedSqlCell = null
+    const drawer = $('sqlValueInspectorDrawer')
+    if (drawer) drawer.hidden = true
+  }
+
+  function openSqlCellInspector(rowIdx, colIdx) {
+    const res = state.lastSqlResult
+    const drawer = $('sqlValueInspectorDrawer')
+    const titleEl = $('sqlInspectorTitle')
+    const textEl = $('sqlInspectorText')
+    const nullBadge = $('sqlInspectorNullBadge')
+    const jsonBadge = $('sqlInspectorJsonBadge')
+    const fmtBtn = $('sqlInspectorFormatJsonBtn')
+    const minBtn = $('sqlInspectorMinifyJsonBtn')
+    if (!drawer || !textEl || !res || !Array.isArray(res.columns)) return
+    const rows = getSortedSqlRows()
+    const row = rows[rowIdx]
+    const col = res.columns[colIdx]
+    if (!row || !col) return
+
+    const val = row[colIdx]
+    const isNull = val === null || val === undefined
+    let rawText = ''
+    let isJson = false
+    if (!isNull) {
+      if (typeof val === 'object') {
+        try {
+          rawText = JSON.stringify(val, null, 2)
+          isJson = true
+        } catch {
+          rawText = String(val)
+        }
+      } else {
+        rawText = String(val)
+        const parsed = tryParseInspectorJson(rawText)
+        if (parsed.ok) isJson = true
+      }
+    }
+
+    inspectedSqlCell = { rowIdx, colIdx, colName: col.name, isNull, isJson }
+    if (titleEl) {
+      titleEl.textContent = t('panel.sql.inspectorColTitle', {
+        col: col.name,
+        row: formatNumber(rowIdx + 1),
+      })
+    }
+    if (nullBadge) nullBadge.hidden = !isNull
+    if (jsonBadge) jsonBadge.hidden = !isJson
+    if (fmtBtn) fmtBtn.hidden = !isJson
+    if (minBtn) minBtn.hidden = !isJson
+    textEl.value = rawText
+    syncSqlInspectorMeta()
+    drawer.hidden = false
   }
 
   function renderSqlSelectionStats() {
@@ -2597,14 +2842,17 @@ export function createPanelSqlController(ctx) {
       sqlVirt.end = -1
       wrap.hidden = true
       if (metaBar) metaBar.hidden = true
+      syncSqlResultFilterUi()
       return
     }
     wrap.hidden = false
     if (metaBar) metaBar.hidden = false
     const sortedRows = getSortedSqlRows()
+    syncSqlResultFilterUi()
     if (!Array.isArray(state.sqlColWidths) || state.sqlColWidths.length !== res.columns.length) {
       state.sqlColWidths = res.columns.map((col, idx) => {
-        let maxLen = col.name.length + 2
+        const typeChars = estimateColumnTypeBadgeChars(col.type)
+        let maxLen = col.name.length + 2 + typeChars
         const sampleLen = Math.min(25, sortedRows.length)
         for (let r = 0; r < sampleLen; r++) {
           const v = sortedRows[r][idx]
@@ -2677,11 +2925,24 @@ export function createPanelSqlController(ctx) {
       th.style.width = `${colWidths[colIdx]}px`
       const inner = document.createElement('div')
       inner.className = 'th-inner'
+      const titleGroup = document.createElement('div')
+      titleGroup.className = 'th-title-group'
       const lbl = document.createElement('span')
       lbl.className = 'th-label'
       lbl.textContent = col.name
-      lbl.title = `${col.name}${col.type ? ` (${col.type})` : ''}`
-      inner.appendChild(lbl)
+      const typeBadge = resolveColumnTypeBadge(col.type)
+      const fullTitle = `${col.name}${typeBadge ? ` (${typeBadge.label})` : ''}`
+      lbl.title = fullTitle
+      th.title = fullTitle
+      titleGroup.appendChild(lbl)
+      if (typeBadge) {
+        const typeEl = document.createElement('span')
+        typeEl.className = 'th-type'
+        typeEl.dataset.typeTone = typeBadge.tone
+        typeEl.textContent = typeBadge.label
+        titleGroup.appendChild(typeEl)
+      }
+      inner.appendChild(titleGroup)
       if (state.sqlSortColIdx === colIdx) {
         const ind = document.createElement('span')
         ind.className = 'th-sort'
@@ -2701,7 +2962,8 @@ export function createPanelSqlController(ctx) {
         syncSqlTableWidth,
         () => {
           const curRows = getSortedSqlRows()
-          let maxLen = col.name.length + 2
+          const typeChars = estimateColumnTypeBadgeChars(col.type)
+          let maxLen = col.name.length + 2 + typeChars
           const limit = Math.min(curRows.length, 500)
           for (let r = 0; r < limit; r++) {
             const v = curRows[r]?.[colIdx]
@@ -2731,6 +2993,7 @@ export function createPanelSqlController(ctx) {
         }
         captureActiveResultTabState()
         sqlGridSel?.clear(true)
+        closeSqlCellInspector()
         renderSqlResultTableOnly()
       })
       hr.appendChild(th)
@@ -2911,8 +3174,8 @@ export function createPanelSqlController(ctx) {
   function setSqlRunToolbarBusy(busy, cancelBtn) {
     $('runSqlBtn').disabled = busy
     $('runAllSqlBtn').disabled = busy
-    $('explainSqlBtn').disabled = busy
-    if ($('formatSqlBtn')) $('formatSqlBtn').disabled = busy
+    syncSqlToolbarCapabilities(busy)
+    onSqlBusyChange?.(busy)
     if (cancelBtn) {
       setButtonLoading(cancelBtn, false)
       cancelBtn.hidden = !busy
@@ -3148,7 +3411,7 @@ export function createPanelSqlController(ctx) {
       stopTimer()
       if (outcome.stale || runSeq !== sqlRunSeq || state.activeConnectionId !== runConnId) {
         if (panelContainsDdlStatement(sql, runDriver) && getConnById(runConnId)) {
-          void loadSchema(runConnId)
+          void loadSchema(runConnId, { force: true, forceRefresh: true })
         }
         return
       }
@@ -3167,6 +3430,9 @@ export function createPanelSqlController(ctx) {
           failedStatementIndex: outcome.res.executionError.failedStatementIndex,
           expectedStatementCount: outcome.res.executionError.statementCount,
         })
+        if (panelContainsDdlStatement(sql, runDriver) && getConnById(runConnId)) {
+          void loadSchema(runConnId, { force: true, forceRefresh: true })
+        }
         if (state.historyOpen) void loadQueryHistory()
         return
       }
@@ -3180,7 +3446,7 @@ export function createPanelSqlController(ctx) {
         overallSql: sql,
       })
       if (panelContainsDdlStatement(sql, runDriver)) {
-        void loadSchema(runConnId)
+        void loadSchema(runConnId, { force: true, forceRefresh: true })
       }
       if (state.historyOpen) void loadQueryHistory()
     } catch (err) {
@@ -3219,6 +3485,7 @@ export function createPanelSqlController(ctx) {
         state.activeQueryId = null
         state.activeWorkerQueryId = null
         setSqlRunToolbarBusy(false, cancelBtn)
+        onAfterSqlRun?.(runConnId)
       }
     }
   }
@@ -3227,8 +3494,17 @@ export function createPanelSqlController(ctx) {
 
   async function runResolvedSnapshotWithDangerGuard(snapshot, options = {}) {
     const conn = getConnById?.(snapshot.runConnId) || getActiveConn()
-    if (!options?.skipDangerGuard && !conn?.readOnly) {
-      const findings = analyzeDangerousSql(snapshot.sql, snapshot.runDriver)
+    if (!options?.skipDangerGuard) {
+      let findings = []
+      if (conn?.readOnly) {
+        if (!isHardBlockedReadOnlyMutatingSql(snapshot.sql, snapshot.runDriver)) {
+          findings = analyzeReadOnlyAdvisorySql(snapshot.sql, snapshot.runDriver, {
+            skipExplainNonSelect: snapshot.mode === 'explain',
+          })
+        }
+      } else {
+        findings = analyzeDangerousSql(snapshot.sql, snapshot.runDriver)
+      }
       if (findings.length > 0) {
         openPanelDangerSqlModal({
           conn,
@@ -3257,6 +3533,13 @@ export function createPanelSqlController(ctx) {
     const conn = getActiveConn()
     const runConnId = state.activeConnectionId
     const runDriver = conn?.driver || 'sqlite'
+    if (
+      mode === 'explain' &&
+      !getDriverCapabilities(runDriver, { readOnly: Boolean(conn?.readOnly) }).canExplain
+    ) {
+      showBanner?.(t('panel.cap.explainUnsupported'), 'warn')
+      return
+    }
     const executedActiveSchema = state.activeSchema || undefined
     const originTabId = consoleTabs.getActiveTabId()
     const resolved = resolveTargetSql(mode, getSqlText(), runDriver)
@@ -3417,13 +3700,23 @@ export function createPanelSqlController(ctx) {
       const acts = document.createElement('div')
       acts.className = 'input-group'
       acts.style.gap = '4px'
+      const repBtn = document.createElement('button')
+      repBtn.type = 'button'
+      repBtn.className = 'mini-btn'
+      repBtn.textContent = t('panel.sql.historyReplaceBtn')
+      repBtn.title = t('panel.sql.historyReplaceTitle')
+      repBtn.addEventListener('click', (e) => {
+        e.stopPropagation()
+        setSqlText(entry.sql, { focus: true })
+      })
       const insBtn = document.createElement('button')
       insBtn.type = 'button'
       insBtn.className = 'mini-btn'
       insBtn.textContent = t('panel.sql.historyInsertBtn')
+      insBtn.title = t('panel.sql.historyInsertTitle')
       insBtn.addEventListener('click', (e) => {
         e.stopPropagation()
-        setSqlText(entry.sql, { focus: true })
+        insertSqlAtCursor(entry.sql)
       })
       const cpyBtn = document.createElement('button')
       cpyBtn.type = 'button'
@@ -3433,7 +3726,7 @@ export function createPanelSqlController(ctx) {
         e.stopPropagation()
         void copyText(entry.sql, t('panel.sql.historyCopySuccess'), cpyBtn)
       })
-      acts.append(insBtn, cpyBtn)
+      acts.append(repBtn, insBtn, cpyBtn)
       foot.append(timeEl, acts)
 
       item.append(top, sub, foot)
@@ -3463,6 +3756,47 @@ export function createPanelSqlController(ctx) {
     boundFixAiBtn = fixAiBtnEl
     fixAiBtnEl.addEventListener('click', handleFixWithAiClick)
   }
+
+  $('sqlResultFilterInput')?.addEventListener('input', (e) => {
+    setSqlResultFilter(e.target.value || '')
+  })
+  $('sqlResultFilterClearBtn')?.addEventListener('click', () => {
+    setSqlResultFilter('')
+    $('sqlResultFilterInput')?.focus()
+  })
+  $('sqlInspectorCloseBtn')?.addEventListener('click', () => closeSqlCellInspector())
+  $('sqlInspectorFormatJsonBtn')?.addEventListener('click', () => {
+    const textEl = $('sqlInspectorText')
+    if (!textEl) return
+    const parsed = tryParseInspectorJson(textEl.value)
+    if (!parsed.ok) return
+    textEl.value = JSON.stringify(parsed.parsed, null, 2)
+    syncSqlInspectorMeta()
+  })
+  $('sqlInspectorMinifyJsonBtn')?.addEventListener('click', () => {
+    const textEl = $('sqlInspectorText')
+    if (!textEl) return
+    const parsed = tryParseInspectorJson(textEl.value)
+    if (!parsed.ok) return
+    textEl.value = JSON.stringify(parsed.parsed)
+    syncSqlInspectorMeta()
+  })
+  $('sqlInspectorCopyBtn')?.addEventListener('click', (e) => {
+    const textEl = $('sqlInspectorText')
+    if (!textEl) return
+    const valToCopy = inspectedSqlCell?.isNull ? 'NULL' : textEl.value
+    void copyText(valToCopy, t('panel.conn.cellCopied'), e.currentTarget)
+  })
+  $('sqlResultTable')?.addEventListener('dblclick', (e) => {
+    if (!(e.target instanceof Element)) return
+    const td = e.target.closest('td[data-row-idx][data-col-idx]')
+    if (!td) return
+    const r = Number(td.dataset.rowIdx)
+    const c = Number(td.dataset.colIdx)
+    if (Number.isInteger(r) && Number.isInteger(c)) {
+      openSqlCellInspector(r, c)
+    }
+  })
 
   function refreshLocale() {
     cmEditor?.refreshLocale?.()
@@ -3508,17 +3842,21 @@ export function createPanelSqlController(ctx) {
       )
     }
     renderSqlSelectionStats()
+    syncSqlResultFilterUi()
     renderExplainAiForActiveTab()
     renderQueryHistory()
   }
 
   renderConsoleTabs()
   syncPanelAiButton()
+  syncSqlToolbarCapabilities(false)
 
   return {
     sqlVirt,
+    syncSqlToolbarCapabilities,
     getSqlText,
     setSqlText,
+    insertSqlAtCursor,
     focusSqlEditor,
     setSqlDialect,
     setSqlSchema,
@@ -3529,6 +3867,7 @@ export function createPanelSqlController(ctx) {
     openSqlFindReplace,
     destroySqlEditor,
     renderConsoleTabs,
+    addConsoleTab,
     restoreConsoleTabsState,
     getConsoleTabsPersistedState,
     clearSqlResultDisplay,
@@ -3542,6 +3881,9 @@ export function createPanelSqlController(ctx) {
     dismissActiveSqlSuccessBanner,
     dismissActiveSqlErrorBanner,
     getSortedSqlRows,
+    setSqlResultFilter,
+    openSqlCellInspector,
+    closeSqlCellInspector,
     renderSqlSelectionStats,
     copySqlSelection,
     exportCurrentSqlResult,

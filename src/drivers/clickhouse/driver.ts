@@ -37,8 +37,13 @@ import {
   formatSqlValue,
   quoteQualifiedTable,
 } from '../common/update-builder'
-import { TableDetailsCache, collectAndAssembleSchemaDdl } from '../common/schema'
+import {
+  TableDetailsCache,
+  collectAndAssembleSchemaDdl,
+  parseOptionalRowEstimate,
+} from '../common/schema'
 import { scrubUrlCredentials } from '../common/connection-uri'
+import { validateReadOnlyProfileOptions } from '../../shared-sql-safety.js'
 import { scrubDriverErrorText } from '../common/sql-credentials'
 import { stripCommentsAndLiterals, isMutatingStatement } from '../common/sql-lexer'
 import { compactSql, quoteIdentForDialect, reconstructTableDdl, splitSqlStatements } from '../common/sql-tools'
@@ -114,13 +119,43 @@ function formatClickHouseErrorMessage(err: unknown, fallback: string): string {
   return scrubDriverErrorText(raw).trim() || fallback
 }
 
+const CLICKHOUSE_PRE_CONNECT_CODES = new Set([
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'SELF_SIGNED_CERT_IN_CHAIN',
+  'CERT_HAS_EXPIRED',
+  'CERT_NOT_YET_VALID',
+])
+
+function isClickHousePreConnectError(err: unknown): boolean {
+  const seen = new Set<unknown>()
+  let cur: unknown = err
+  while (cur && typeof cur === 'object' && !seen.has(cur)) {
+    seen.add(cur)
+    const code = (cur as { code?: unknown }).code
+    if (typeof code === 'string' && CLICKHOUSE_PRE_CONNECT_CODES.has(code)) {
+      return true
+    }
+    cur = (cur as { cause?: unknown }).cause
+  }
+  return false
+}
+
 function finishClickHouseHttp(
   text: string,
   ok: boolean,
   status: number,
   summaryHeader: string | null,
   expectJsonCompact: boolean,
-  allowPlainTextExplain = false
+  allowPlainTextExplain = false,
+  exceptionCodeHeader: string | null = null,
+  mcpWrite = false
 ): {
   json?: ClickHouseJsonCompactResponse
   summaryAffectedRows?: number
@@ -135,10 +170,18 @@ function finishClickHouseHttp(
     )
   }
   if (!ok) {
+    if (mcpWrite && (status === 408 || (status >= 500 && !exceptionCodeHeader))) {
+      throw new DatabaseDriverError(
+        `ClickHouse HTTP error ${status}`,
+        'commit_outcome_unknown',
+        'clickhouse'
+      )
+    }
     throw new DatabaseDriverError(
       scrubDriverErrorText(text).trim() || `ClickHouse HTTP error ${status}`,
       'CLICKHOUSE_ERROR',
-      'clickhouse'
+      'clickhouse',
+      exceptionCodeHeader ? { clickhouseExceptionCode: exceptionCodeHeader } : undefined
     )
   }
 
@@ -184,27 +227,38 @@ function sendHttpsRequest(
   headers: Record<string, string>,
   body: string,
   tlsOptions: tls.ConnectionOptions,
-  signal: AbortSignal
-): Promise<{ text: string; ok: boolean; status: number; summaryHeader: string | null }> {
+  signal: AbortSignal,
+  maxBytes = MAX_CLICKHOUSE_RESPONSE_BYTES,
+  onDispatch?: () => void
+): Promise<{
+  text: string
+  ok: boolean
+  status: number
+  summaryHeader: string | null
+  exceptionCodeHeader: string | null
+}> {
   return new Promise((resolve, reject) => {
+    let dispatched = false
+    let abortedForSize = false
     const req = https.request(
       url,
       { method: 'POST', headers, ...tlsOptions, agent: false, signal },
       (res) => {
+        markDispatched()
+        if (abortedForSize) return
         const chunks: Buffer[] = []
         let total = 0
-        let abortedForSize = false
         res.on('data', (chunk: Buffer | string) => {
           if (abortedForSize) return
           const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8')
           total += buf.byteLength
-          if (total > MAX_CLICKHOUSE_RESPONSE_BYTES) {
+          if (total > maxBytes) {
             abortedForSize = true
             res.destroy()
             req.destroy()
             reject(
               new DatabaseDriverError(
-                `ClickHouse response exceeded maximum size of ${MAX_CLICKHOUSE_RESPONSE_BYTES} bytes`,
+                `ClickHouse response exceeded maximum size of ${maxBytes} bytes`,
                 'CLICKHOUSE_RESPONSE_TOO_LARGE',
                 'clickhouse'
               )
@@ -219,28 +273,53 @@ function sendHttpsRequest(
         res.on('end', () => {
           if (abortedForSize) return
           const summary = res.headers['x-clickhouse-summary']
+          const exceptionCode = res.headers['x-clickhouse-exception-code']
           resolve({
             text: Buffer.concat(chunks, total).toString('utf8'),
             ok: (res.statusCode ?? 0) >= 200 && (res.statusCode ?? 0) < 300,
             status: res.statusCode ?? 0,
             summaryHeader: typeof summary === 'string' ? summary : null,
+            exceptionCodeHeader: typeof exceptionCode === 'string' ? exceptionCode : null,
           })
         })
       }
     )
-    req.on('error', reject)
+    const markDispatched = () => {
+      if (dispatched || abortedForSize) return
+      dispatched = true
+      try {
+        onDispatch?.()
+      } catch (err) {
+        abortedForSize = true
+        req.destroy()
+        reject(err)
+      }
+    }
+    if (typeof req.on === 'function') {
+      req.on('socket', (socket: NodeJS.EventEmitter) => {
+        if (typeof socket?.once === 'function') {
+          socket.once(url.protocol === 'https:' ? 'secureConnect' : 'connect', markDispatched)
+        }
+      })
+      req.on('error', (err) => {
+        if (!abortedForSize) reject(err)
+      })
+    }
     req.end(body)
   })
 }
 
 function stripClickHouseUrlCredentials(rawUrl: string): string {
   const scrubbed = scrubUrlCredentials(rawUrl)
-  if (scrubbed !== undefined) {
-    return scrubbed.replace(/\/+$/, '')
+  const base =
+    scrubbed !== undefined
+      ? scrubbed
+      : scrubDriverErrorText(rawUrl).replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^/@\s]+@/g, '$1')
+  const suffixIdx = base.search(/[?#]/)
+  if (suffixIdx >= 0) {
+    return `${base.slice(0, suffixIdx).replace(/\/+$/, '')}${base.slice(suffixIdx)}`
   }
-  return scrubDriverErrorText(rawUrl)
-    .replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^/@\s]+@/g, '$1')
-    .replace(/\/+$/, '')
+  return base.replace(/\/+$/, '')
 }
 
 export function normalizeClickHouseBaseUrl(
@@ -435,7 +514,7 @@ export class ClickHouseSession implements IDatabaseSession {
   }
 
   private getDatabase(): string {
-    return this.profile.database || 'default'
+    return (this.profile.database ?? '').trim() || 'default'
   }
 
   private buildHeaders(): Record<string, string> {
@@ -460,6 +539,18 @@ export class ClickHouseSession implements IDatabaseSession {
     }
   }
 
+  private mcpCatalogSignal: AbortSignal | undefined
+
+  async withMcpCatalogRead<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T> {
+    signal.throwIfAborted()
+    this.mcpCatalogSignal = signal
+    try {
+      return await run()
+    } finally {
+      this.mcpCatalogSignal = undefined
+    }
+  }
+
   private async executeHttp(
     sql: string,
     options?: {
@@ -469,6 +560,11 @@ export class ClickHouseSession implements IDatabaseSession {
       signal?: AbortSignal
       maxResultRows?: number
       timeoutMs?: number
+      forceReadOnly?: boolean
+      maxResponseBytes?: number
+      database?: string
+      onDispatch?: () => void
+      mcpWrite?: boolean
     },
     retryWithoutSettings = false
   ): Promise<{
@@ -483,27 +579,34 @@ export class ClickHouseSession implements IDatabaseSession {
 
     const qid =
       options?.queryId || `ch_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
-    const url = new URL(`${this.baseUrl}/`)
+    const url = new URL(this.baseUrl)
+    if (!url.pathname) url.pathname = '/'
     url.searchParams.set('query_id', qid)
-    const allowSettings = !this.serverReadOnlySettings
-    let sentSettings = false
-    if (this.profile.readOnly && allowSettings) {
+    const requestedDb = options?.database?.trim() || undefined
+    if (requestedDb) url.searchParams.set('database', requestedDb)
+    const enforceReadOnly = Boolean(
+      this.profile.readOnly || options?.forceReadOnly || this.mcpCatalogSignal
+    )
+    if (enforceReadOnly) {
+      url.searchParams.delete('allow_ddl')
       url.searchParams.set('readonly', '1')
-      sentSettings = true
     }
-    if (options?.expectJsonCompact && allowSettings) {
+    const allowOptionalSettings =
+      Boolean(options?.forceReadOnly || this.mcpCatalogSignal) || !this.serverReadOnlySettings
+    let sentOptionalSettings = false
+    if (options?.expectJsonCompact && allowOptionalSettings) {
       url.searchParams.set('output_format_json_quote_denormals', '1')
-      sentSettings = true
+      sentOptionalSettings = true
     }
     if (
-      allowSettings &&
+      allowOptionalSettings &&
       typeof options?.maxResultRows === 'number' &&
       Number.isFinite(options.maxResultRows) &&
       options.maxResultRows > 0
     ) {
       url.searchParams.set('max_result_rows', String(Math.floor(options.maxResultRows)))
       url.searchParams.set('result_overflow_mode', 'break')
-      sentSettings = true
+      sentOptionalSettings = true
     }
 
     const bodySql = prepareClickHouseSql(sql, Boolean(options?.expectJsonCompact))
@@ -512,10 +615,13 @@ export class ClickHouseSession implements IDatabaseSession {
       typeof options?.timeoutMs === 'number' && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
         ? options.timeoutMs
         : CLICKHOUSE_HTTP_TIMEOUT_MS
-    const combinedSignal = buildCombinedAbortSignal(effectiveTimeoutMs, options?.signal)
+    const combinedSignal = buildCombinedAbortSignal(effectiveTimeoutMs, options?.signal ?? this.mcpCatalogSignal)
     const headers = this.buildHeaders()
+    if (requestedDb) delete headers['X-ClickHouse-Database']
+    const maxBytes = options?.maxResponseBytes ?? (this.mcpCatalogSignal ? 1024 * 1024 : MAX_CLICKHOUSE_RESPONSE_BYTES)
     try {
       if (this.tlsOptions === undefined) {
+        options?.onDispatch?.()
         const response = await fetch(url.toString(), {
           method: 'POST',
           headers,
@@ -525,7 +631,7 @@ export class ClickHouseSession implements IDatabaseSession {
         })
         const text = await readBoundedClickHouseResponseText(
           response,
-          MAX_CLICKHOUSE_RESPONSE_BYTES
+          maxBytes
         )
         return finishClickHouseHttp(
           text,
@@ -533,29 +639,50 @@ export class ClickHouseSession implements IDatabaseSession {
           response.status,
           response.headers.get('x-clickhouse-summary'),
           Boolean(options?.expectJsonCompact),
-          Boolean(options?.allowPlainTextExplain)
+          Boolean(options?.allowPlainTextExplain),
+          response.headers.get('x-clickhouse-exception-code'),
+          Boolean(options?.mcpWrite)
         )
       }
       // Custom CA / client certs (mTLS) need node:https so tls.ConnectionOptions apply
-      const result = await sendHttpsRequest(url, headers, bodySql, this.tlsOptions, combinedSignal)
+      const result = await sendHttpsRequest(
+        url, headers, bodySql, this.tlsOptions, combinedSignal, maxBytes, options?.onDispatch
+      )
       return finishClickHouseHttp(
         result.text,
         result.ok,
         result.status,
         result.summaryHeader,
         Boolean(options?.expectJsonCompact),
-        Boolean(options?.allowPlainTextExplain)
+        Boolean(options?.allowPlainTextExplain),
+        result.exceptionCodeHeader,
+        Boolean(options?.mcpWrite)
       )
     } catch (err: unknown) {
+      const chExceptionCode =
+        err instanceof DatabaseDriverError && err.cause && typeof err.cause === 'object'
+          ? (err.cause as { clickhouseExceptionCode?: string | null }).clickhouseExceptionCode
+          : undefined
+      const isRealCode164 =
+        typeof chExceptionCode === 'string' && chExceptionCode.trim().length > 0
+          ? chExceptionCode.trim() === '164'
+          : err instanceof DatabaseDriverError && /^\s*Code:\s*164\b/i.test(err.message)
       if (
         !retryWithoutSettings &&
-        sentSettings &&
+        !options?.forceReadOnly &&
+        !options?.mcpWrite &&
+        !this.mcpCatalogSignal &&
+        sentOptionalSettings &&
+        isRealCode164 &&
         err instanceof DatabaseDriverError &&
         err.code === 'CLICKHOUSE_ERROR' &&
-        /Cannot modify\s+'[^']+'\s+setting in readonly mode/i.test(err.message)
+        /Cannot modify\s+'(?!readonly')[^']+'\s+setting in readonly mode/i.test(err.message)
       ) {
         this.serverReadOnlySettings = true
         return await this.executeHttp(sql, options, true)
+      }
+      if (err instanceof Error && (err.name === 'McpAccessError' || err.name === 'McpToolError')) {
+        throw err
       }
       const errName = (err as { name?: string })?.name
       if (options?.signal?.aborted) {
@@ -594,6 +721,92 @@ export class ClickHouseSession implements IDatabaseSession {
     }
   }
 
+  async executeMcpSql(
+    sql: string, maxRows: number, signal: AbortSignal, assertCurrent: () => void,
+    options: {
+      mode: 'read' | 'write'
+      formatJsonCompact?: boolean
+      allowPlainTextExplain?: boolean
+      database?: string
+      timeoutMs?: number
+      onDispatch?: () => void
+    },
+  ): Promise<import('../common/driver').McpDriverSqlResult> {
+    if (options.mode === 'write') this.assertWritable()
+    signal.throwIfAborted()
+    assertCurrent()
+    const read = options.mode === 'read'
+    const write = options.mode === 'write'
+    const boundedTimeoutMs =
+      typeof options.timeoutMs === 'number' && Number.isSafeInteger(options.timeoutMs) &&
+      options.timeoutMs >= 1 && options.timeoutMs <= 60_000
+        ? options.timeoutMs
+        : 5000
+    let dispatched = false
+    let result: Awaited<ReturnType<ClickHouseSession['executeHttp']>>
+    try {
+      result = await this.executeHttp(sql, {
+        signal,
+        forceReadOnly: read,
+        maxResultRows: read ? maxRows + 1 : undefined,
+        expectJsonCompact: options.formatJsonCompact ?? read,
+        allowPlainTextExplain: Boolean(options.allowPlainTextExplain),
+        maxResponseBytes: 2 * 1024 * 1024,
+        database: options.database,
+        timeoutMs: boundedTimeoutMs,
+        mcpWrite: write,
+        onDispatch: () => {
+          options.onDispatch?.()
+          dispatched = true
+        },
+      })
+    } catch (err: unknown) {
+      if (
+        write &&
+        dispatched &&
+        err instanceof DatabaseDriverError &&
+        (err.code === 'TIMEOUT' ||
+          err.code === 'cancelled' ||
+          err.code === 'CLICKHOUSE_RESPONSE_TOO_LARGE' ||
+          err.code === 'CLICKHOUSE_PARSE_ERROR' ||
+          (err.code === 'CONNECTION_FAILED' && !isClickHousePreConnectError(err.cause ?? err)))
+      ) {
+        throw new DatabaseDriverError(
+          'ClickHouse write outcome is unknown after dispatch',
+          'commit_outcome_unknown',
+          'clickhouse',
+          err
+        )
+      }
+      throw err
+    }
+    if (signal.aborted) {
+      if (write && dispatched) {
+        throw new DatabaseDriverError(
+          'ClickHouse write outcome is unknown after dispatch',
+          'commit_outcome_unknown',
+          'clickhouse'
+        )
+      }
+      signal.throwIfAborted()
+    }
+    assertCurrent()
+    if (result.isPlainTextExplain) {
+      const normalizedText = result.rawText.replace(/\r?\n$/, '')
+      const rawLines = normalizedText.length > 0 ? normalizedText.split(/\r?\n/) : []
+      return {
+        columns: ['explain'],
+        rows: rawLines.slice(0, maxRows + 1).map((line) => [line]),
+        affectedRows: 0,
+      }
+    }
+    return {
+      columns: result.json?.meta?.map(({ name }) => name) ?? [],
+      rows: result.json?.data ?? [],
+      affectedRows: result.summaryAffectedRows ?? 0,
+    }
+  }
+
   async test(): Promise<{ ok: boolean; message?: string }> {
     if (this.isClosed) {
       return { ok: false, message: 'Session is closed' }
@@ -626,7 +839,7 @@ export class ClickHouseSession implements IDatabaseSession {
     }
     const targetDb = schema || this.getDatabase()
     const sql = `
-      SELECT name, database AS schema, engine
+      SELECT name, database AS schema, engine, total_rows AS estimated_rows
       FROM system.tables
       WHERE database = '${escapeClickHouseLiteralText(targetDb)}'
       ORDER BY name ASC
@@ -642,10 +855,15 @@ export class ClickHouseSession implements IDatabaseSession {
           : /View$/i.test(engine)
             ? 'view'
             : 'table'
+      const estimatedRows =
+        kind === 'table' || kind === 'materialized_view'
+          ? parseOptionalRowEstimate(r.estimated_rows ?? r.estimatedRows)
+          : undefined
       return {
         name: String(r.name),
         schema: String(r.schema || targetDb),
         kind,
+        ...(estimatedRows !== undefined ? { estimatedRows } : {}),
       }
     })
   }
@@ -1426,14 +1644,20 @@ export class ClickHouseDriver implements IDatabaseDriver {
     secret?: string,
     extraSecrets?: DriverTlsOptions
   ): Promise<IDatabaseSession> {
+    const roValidation = validateReadOnlyProfileOptions(profile)
+    if (!roValidation.ok) {
+      throw new DatabaseDriverError(roValidation.message, 'READ_ONLY_CONFLICT', 'clickhouse')
+    }
     let tlsOverride = await resolveEffectiveTlsOptions(
       profile,
       extraSecrets,
       extraSecrets?.tlsServername
     )
+    const trimmedUrl = (profile.url || '').trim()
+    const urlIsExplicitHttp = /^(?:http|clickhouse):\/\//i.test(trimmedUrl)
     const wantsHttps =
-      profile.ssl === true ||
-      /^(?:https|clickhouses):\/\//i.test((profile.url || '').trim())
+      /^(?:https|clickhouses):\/\//i.test(trimmedUrl) ||
+      (profile.ssl === true && !urlIsExplicitHttp)
     if (tlsOverride === undefined && wantsHttps && extraSecrets?.tlsServername) {
       tlsOverride = buildDefaultTlsOptions(extraSecrets.tlsServername)
     }

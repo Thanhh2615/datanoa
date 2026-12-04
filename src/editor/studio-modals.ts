@@ -17,7 +17,9 @@ import type {
   StudioViewMode,
 } from '../protocol.js'
 import { fuzzyMatchScore, setButtonLoading } from './db-icons.js'
+import { createStudioComboController, getSuggestedColumnTypesForDialect } from './schema-inspector.js'
 import { DEFAULT_RPC_TIMEOUT_MS } from '../shared-constants.js'
+import { getDriverCapabilities } from '../shared-driver-capabilities.js'
 import { t } from '../shared-i18n.js'
 import { bindCtrlWheelHorizontalScroll } from '../shared-wheel-scroll.js'
 
@@ -100,6 +102,8 @@ export interface StudioCommandPaletteContext extends StudioModalMountContext {
   toggleQueryHistory: () => Promise<void>
   handleRefreshAction: () => Promise<void>
   openShortcutsModal: () => void
+  openMcpSettingsModal?: () => void
+  openLogsModal?: () => void
   openFeedbackModal: (initialKind?: 'bug' | 'feature') => void
   openLanguagePicker?: () => void
   openSavedQueriesModal?: () => void
@@ -108,12 +112,17 @@ export interface StudioCommandPaletteContext extends StudioModalMountContext {
 
 export function openStudioCreateTableModal(ctx: StudioCreateTableModalContext): void {
   const conn = ctx.activeConnection
-  if (!conn || conn.readOnly || conn.driver === 'redis') {
+  const caps = conn
+    ? getDriverCapabilities(conn.driver, { readOnly: Boolean(conn.readOnly) })
+    : null
+  if (!conn || !caps?.canCreateObject) {
     ctx.updateStatus(t('studio.createTable.cannotCreate'))
     return
   }
   const driver = conn.driver
   const isMongo = driver === 'mongodb'
+  const comboCtrl = createStudioComboController()
+  const suggestedColumnTypes = getSuggestedColumnTypesForDialect(driver)
   let isCreating = false
 
   const idType = driver === 'oracle' ? 'NUMBER(10)' : driver === 'mssql' ? 'INT' : 'INTEGER'
@@ -317,17 +326,18 @@ export function openStudioCreateTableModal(ctx: StudioCreateTableModalContext): 
       tdName.appendChild(nameInp)
 
       const tdType = document.createElement('td')
-      const typeInp = document.createElement('input')
-      typeInp.type = 'text'
-      typeInp.className = 'datanoa-struct-cell-input'
-      typeInp.value = col.dataType
-      typeInp.placeholder = t('studio.createTable.typePlaceholder')
-      typeInp.setAttribute('aria-label', t('studio.createTable.typeAria', { index: idx + 1 }))
-      typeInp.addEventListener('input', () => {
-        col.dataType = typeInp.value
-        updatePreview()
+      const { wrap: typeWrap, input: typeInp } = comboCtrl.createInput({
+        value: col.dataType,
+        items: suggestedColumnTypes,
+        className: 'datanoa-struct-cell-input',
+        placeholder: t('studio.createTable.typePlaceholder'),
+        onChange: (nextVal) => {
+          col.dataType = nextVal
+          updatePreview()
+        },
       })
-      tdType.appendChild(typeInp)
+      typeInp.setAttribute('aria-label', t('studio.createTable.typeAria', { index: idx + 1 }))
+      tdType.appendChild(typeWrap)
 
       const tdPk = document.createElement('td')
       const pkCb = document.createElement('input')
@@ -413,6 +423,7 @@ export function openStudioCreateTableModal(ctx: StudioCreateTableModalContext): 
       isPrimaryKey: false,
       isAutoIncrement: false,
     })
+    comboCtrl.close()
     renderCols()
     updatePreview()
   })
@@ -420,7 +431,10 @@ export function openStudioCreateTableModal(ctx: StudioCreateTableModalContext): 
   tableNameInput.addEventListener('input', updatePreview)
   schemaInput.addEventListener('input', updatePreview)
   cancelBtn.addEventListener('click', () => {
-    if (!isCreating) ctx.closeModal()
+    if (!isCreating) {
+      comboCtrl.close()
+      ctx.closeModal()
+    }
   })
 
   createBtn.addEventListener('click', () => {
@@ -465,6 +479,7 @@ export function openStudioCreateTableModal(ctx: StudioCreateTableModalContext): 
       if (created) {
         stopTimer()
         isCreating = false
+        comboCtrl.close()
         ctx.closeModal()
         try {
           await ctx.onTableCreated(connId, targetName, targetSchema, currentSql)
@@ -482,7 +497,7 @@ export function openStudioCreateTableModal(ctx: StudioCreateTableModalContext): 
   modal.appendChild(head)
   modal.appendChild(body)
   modal.appendChild(actions)
-  ctx.mountModal(modal, () => !isCreating)
+  ctx.mountModal(modal, () => !isCreating, () => comboCtrl.close())
   tableNameInput.focus?.()
   tableNameInput.select?.()
 }
@@ -513,8 +528,23 @@ export function openStudioDangerTableModal(
   item: SchemaObject
 ): void {
   const conn = ctx.activeConnection
-  if (!conn || conn.readOnly || conn.driver === 'redis') {
-    ctx.updateStatus(t('studio.dangerTable.readOnlyOrRedis'))
+  const caps = conn
+    ? getDriverCapabilities(conn.driver, {
+        readOnly: Boolean(conn.readOnly),
+        objectKind: item.kind,
+      })
+    : null
+  const isAllowed = action === 'truncate' ? Boolean(caps?.canTruncate) : Boolean(caps?.canDrop)
+  if (!conn || !isAllowed) {
+    if (!conn || conn.readOnly || conn.driver === 'redis') {
+      ctx.updateStatus(t('studio.dangerTable.readOnlyOrRedis'))
+    } else {
+      ctx.updateStatus(
+        action === 'truncate'
+          ? t('studio.cap.truncateUnsupported')
+          : t('studio.cap.dropUnsupported')
+      )
+    }
     return
   }
   const driver = conn.driver
@@ -850,6 +880,26 @@ export function openStudioCommandPalette(ctx: StudioCommandPaletteContext): void
       searchText: 'Keyboard Shortcuts keyboard shortcuts help cheatsheet',
       run: () => ctx.openShortcutsModal(),
     },
+    ...(ctx.openMcpSettingsModal
+      ? [
+          {
+            label: t('studio.palette.cmd.mcp'),
+            category: commandCategory,
+            searchText: `${t('studio.palette.cmd.mcpKeywords')} Local MCP Server Settings mcp server agent local tools token clients`, // i18n-ignore: Bilingual English fallback aliases for cross-locale Command Palette matching
+            run: () => ctx.openMcpSettingsModal?.(),
+          },
+        ]
+      : []),
+    ...(ctx.openLogsModal
+      ? [
+          {
+            label: t('studio.cmd.pluginLogs'),
+            category: commandCategory,
+            searchText: 'Plugin Logs logs console debug diagnostics worker error',
+            run: () => ctx.openLogsModal?.(),
+          },
+        ]
+      : []),
     {
       label: t('studio.cmd.toggleTheme'),
       category: commandCategory,

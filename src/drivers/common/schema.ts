@@ -145,10 +145,12 @@ const SCHEMA_OBJECT_KINDS: readonly SchemaObjectKind[] = [
   'type',
 ]
 
+function isSchemaObjectKind(value: unknown): value is SchemaObjectKind {
+  return typeof value === 'string' && SCHEMA_OBJECT_KINDS.some((kind) => kind === value)
+}
+
 function toSchemaObjectKind(value: unknown): SchemaObjectKind {
-  return typeof value === 'string' && (SCHEMA_OBJECT_KINDS as readonly string[]).includes(value)
-    ? (value as SchemaObjectKind)
-    : 'table'
+  return isSchemaObjectKind(value) ? value : 'table'
 }
 
 export interface SchemaDependencyEndpoint {
@@ -169,11 +171,47 @@ function toSchemaDependencyEndpoint(
   kindValue: unknown,
   nameValue: unknown
 ): SchemaDependencyEndpoint | null {
-  if (typeof kindValue !== 'string' || typeof nameValue !== 'string' || nameValue.length === 0) {
+  if (typeof nameValue !== 'string' || nameValue.length === 0) {
     return null
   }
-  if (!(SCHEMA_OBJECT_KINDS as readonly string[]).includes(kindValue)) return null
-  return { kind: kindValue as SchemaObjectKind, name: nameValue }
+  if (!isSchemaObjectKind(kindValue)) return null
+  return { kind: kindValue, name: nameValue }
+}
+
+/** Parses a non-negative integer row count estimate from database catalog metadata (ignoring sentinels like -1). */
+export function parseOptionalRowEstimate(raw: unknown): number | undefined {
+  if (raw === null || raw === undefined || typeof raw === 'boolean') return undefined
+  if (typeof raw === 'string' && raw.trim() === '') return undefined
+  const num = Number(raw)
+  if (!Number.isFinite(num) || num < 0) return undefined
+  return Math.round(num)
+}
+
+function mergeCatalogRowEstimates(
+  objects: SchemaObject[],
+  rows: ReadonlyArray<Record<string, unknown>>,
+  fallbackSchema: string
+): void {
+  const byFullKey = new Map<string, number>()
+  const byName = new Map<string, number>()
+  for (const row of rows) {
+    const name = typeof row.name === 'string' ? row.name : ''
+    if (!name) continue
+    const est = parseOptionalRowEstimate(row.estimated_rows ?? row.estimatedRows)
+    if (est === undefined) continue
+    const sch =
+      typeof row.schema === 'string' && row.schema.length > 0 ? row.schema : fallbackSchema
+    byFullKey.set(`${sch}:${name}`, est)
+    if (!byName.has(name)) byName.set(name, est)
+  }
+  if (byFullKey.size === 0) return
+  for (const obj of objects) {
+    if (obj.kind !== 'table' && obj.kind !== 'materialized_view') continue
+    const est = byFullKey.get(`${obj.schema}:${obj.name}`) ?? byName.get(obj.name)
+    if (est !== undefined) {
+      obj.estimatedRows = est
+    }
+  }
 }
 
 function pushSchemaObject(
@@ -189,10 +227,20 @@ function pushSchemaObject(
     typeof row.schema === 'string' && row.schema.length > 0 ? row.schema : fallbackSchema
   const detail =
     typeof row.detail === 'string' && row.detail.length > 0 ? row.detail : undefined
+  const estimatedRows =
+    kind === 'table' || kind === 'materialized_view'
+      ? parseOptionalRowEstimate(row.estimated_rows ?? row.estimatedRows)
+      : undefined
   const key = `${kind}:${schema}:${name}${kind === 'trigger' && detail ? `:${detail}` : ''}`
   if (seen.has(key)) return
   seen.add(key)
-  sink.push({ name, schema, kind, ...(detail ? { detail } : {}) })
+  sink.push({
+    name,
+    schema,
+    kind,
+    ...(detail ? { detail } : {}),
+    ...(estimatedRows !== undefined ? { estimatedRows } : {}),
+  })
 }
 
 async function collectSchemaObjects(
@@ -741,7 +789,7 @@ export async function introspectSqliteObjects(
 ): Promise<SchemaObject[]> {
   const targetSchema = (schema || 'main').trim() || 'main'
   const rows = await query(SQLITE_SCHEMA_QUERIES.listObjectsForSchema(targetSchema))
-  return rows.map((r) => {
+  const objects: SchemaObject[] = rows.map((r) => {
     const kind = toSchemaObjectKind(r.kind)
     const detail =
       kind === 'trigger' && typeof r.tbl_name === 'string' && r.tbl_name.length > 0
@@ -754,6 +802,26 @@ export async function introspectSqliteObjects(
       ...(detail ? { detail } : {}),
     }
   })
+  if (objects.some((o) => o.kind === 'table')) {
+    try {
+      const statRows = await query(
+        `SELECT tbl AS name, stat FROM ${sqliteSchemaPrefix(targetSchema)}sqlite_stat1;`
+      )
+      const estRows: Array<Record<string, unknown>> = []
+      for (const sr of statRows) {
+        const tbl = typeof sr.name === 'string' ? sr.name : ''
+        const statText = typeof sr.stat === 'string' ? sr.stat.trim() : ''
+        const leadingNum = statText ? statText.split(/\s+/)[0] : ''
+        if (tbl && leadingNum) {
+          estRows.push({ name: tbl, schema: targetSchema, estimated_rows: leadingNum })
+        }
+      }
+      mergeCatalogRowEstimates(objects, estRows, targetSchema)
+    } catch {
+      // sqlite_stat1 absent when ANALYZE has not been executed
+    }
+  }
+  return objects
 }
 
 export async function introspectSqliteSchemas(
@@ -1267,6 +1335,22 @@ export async function introspectPostgresObjects(
       [targetSchema],
       pushRow
     )
+  }
+
+  // Supplemental catalog row estimates from pg_class (never COUNT(*); fails closed on restricted catalogs)
+  if (objects.some((o) => o.kind === 'table' || o.kind === 'materialized_view')) {
+    try {
+      const estRows = await query(
+        `SELECT c.relname AS name, n.nspname AS schema, c.reltuples AS estimated_rows
+           FROM pg_catalog.pg_class c
+           JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = $1 AND c.relkind IN ('r', 'p', 'm') AND c.reltuples >= 0;`,
+        [targetSchema]
+      )
+      mergeCatalogRowEstimates(objects, estRows, targetSchema)
+    } catch {
+      // Ignored on restricted permissions or partial mocks
+    }
   }
 
   return objects.sort((a, b) => a.name.localeCompare(b.name))
@@ -1792,7 +1876,11 @@ export async function introspectMysqlObjects(
         CASE
           WHEN table_type = 'VIEW' THEN 'view'
           ELSE 'table'
-        END AS kind
+        END AS kind,
+        CASE
+          WHEN table_type = 'BASE TABLE' THEN table_rows
+          ELSE NULL
+        END AS estimated_rows
       FROM information_schema.tables
       WHERE table_schema NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys')
         AND table_type IN ('BASE TABLE', 'VIEW')
@@ -1831,7 +1919,11 @@ export async function introspectMysqlObjects(
         CASE
           WHEN table_type = 'VIEW' THEN 'view'
           ELSE 'table'
-        END AS kind
+        END AS kind,
+        CASE
+          WHEN table_type = 'BASE TABLE' THEN table_rows
+          ELSE NULL
+        END AS estimated_rows
       FROM information_schema.tables
       WHERE table_schema = ?
         AND table_type IN ('BASE TABLE', 'VIEW')
@@ -2234,6 +2326,28 @@ export async function introspectMssqlObjects(
     [targetSchema],
     pushRow
   )
+
+  if (objects.some((o) => o.kind === 'table')) {
+    try {
+      const estRows = await query(
+        `
+        SELECT
+          o.name AS name,
+          s.name AS [schema],
+          SUM(p.[rows]) AS estimated_rows
+        FROM sys.objects o
+        JOIN sys.schemas s ON s.schema_id = o.schema_id
+        JOIN sys.partitions p ON p.object_id = o.object_id AND p.index_id IN (0, 1)
+        WHERE o.is_ms_shipped = 0 AND o.type = 'U' AND s.name = @p1
+        GROUP BY o.name, s.name;
+      `,
+        [targetSchema]
+      )
+      mergeCatalogRowEstimates(objects, estRows, targetSchema)
+    } catch {
+      // Restricted DMV/partition metadata or mock omits sys.partitions
+    }
+  }
 
   return objects.sort((a, b) => a.name.localeCompare(b.name))
 }
@@ -2942,6 +3056,20 @@ export async function introspectOracleObjects(
     seen.add(key)
     objects.push({ name, schema: ownerName, kind })
   }
+  if (objects.some((o) => o.kind === 'table')) {
+    try {
+      const estRows = await query(
+        `SELECT table_name AS "name", owner AS "schema", num_rows AS "estimated_rows"
+           FROM all_tables
+          WHERE owner = :p1 AND num_rows IS NOT NULL`,
+        [targetOwner]
+      )
+      mergeCatalogRowEstimates(objects, estRows, targetOwner)
+    } catch {
+      // Restricted all_tables statistics or unanalyzed mocks
+    }
+  }
+
   return objects.sort((a, b) => a.name.localeCompare(b.name))
 }
 

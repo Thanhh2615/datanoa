@@ -221,3 +221,32 @@ export function resolveCellDisplayHighlight(params: {
 }): ResolvedCellDisplayHighlight
 
 export function createHighlightEvaluator(maxCachedRowsPerRuleset?: number): HighlightEvaluator
+
+export type ColumnTypeTone = 'string' | 'number' | 'date' | 'bool' | 'json' | 'binary' | 'other'
+
+export interface ColumnTypeBadge {
+  label: string
+  tone: ColumnTypeTone
+}
+
+export function resolveColumnTypeBadge(rawType: unknown): ColumnTypeBadge | null
+
+export function estimateColumnTypeBadgeChars(rawType: unknown): number
+
+export function formatCompactRowCountEstimate(rawCount: unknown): string | null
+
+export function buildInjectiveTableDisplayKey(
+  connectionId: string,
+  schema: string | undefined,
+  table: string
+): string
+
+export function canUseLegacyTableDisplayKeyFallback(
+  connectionId: string,
+  schema: string | undefined,
+  table: string
+): boolean
+
+export function normalizeTableDisplayKey(rawKey: string): string
+
+export function tableDisplayKeyMatchesConnection(key: string, connectionId: string): boolean

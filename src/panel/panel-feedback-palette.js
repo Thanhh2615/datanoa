@@ -33,12 +33,16 @@ export function createPanelFeedbackAndPaletteController(ctx) {
     openFullStudio,
     switchTab,
     formatSqlInEditor,
+    openSqlFindReplace,
+    openSavedQueriesModal,
     openCreateTableModal,
     refreshConnections,
     copyText,
     showBanner,
     onThemeToggled,
     openLanguagePicker,
+    openLogsModal,
+    openMcpModal,
   } = ctx
 
   let feedbackKind = 'bug'
@@ -223,6 +227,32 @@ export function createPanelFeedbackAndPaletteController(ctx) {
           formatSqlInEditor()
         },
       },
+      ...(typeof openSqlFindReplace === 'function'
+        ? [
+            {
+              label: t('panel.palette.cmd.findSql'),
+              kbd: 'Ctrl+F',
+              keywords: `${t('panel.palette.cmd.findSqlKeywords')} find search replace sql editor query`, // i18n-ignore: Bilingual English fallback aliases for cross-locale Command Palette matching
+              run: () => {
+                switchTab('sql')
+                openSqlFindReplace()
+              },
+            },
+          ]
+        : []),
+      ...(typeof openSavedQueriesModal === 'function'
+        ? [
+            {
+              label: t('panel.palette.cmd.savedQueries'),
+              kbd: t('panel.sql.savedBtn'),
+              keywords: `${t('panel.palette.cmd.savedQueriesKeywords')} saved queries snippets library favorites sql`, // i18n-ignore: Bilingual English fallback aliases for cross-locale Command Palette matching
+              run: () => {
+                switchTab('sql')
+                openSavedQueriesModal()
+              },
+            },
+          ]
+        : []),
       {
         label: t('panel.palette.cmd.createTable'),
         kbd: '+ Table', // i18n-ignore: Keyboard/action keycap badge
@@ -241,6 +271,26 @@ export function createPanelFeedbackAndPaletteController(ctx) {
         keywords: `${t('panel.palette.cmd.shortcutsKeywords')} keyboard shortcuts help cheatsheet`, // i18n-ignore: Bilingual English fallback aliases for cross-locale Command Palette matching
         run: () => openShortcutsModal(),
       },
+      ...(typeof openLogsModal === 'function'
+        ? [
+            {
+              label: t('panel.palette.cmd.logs'),
+              kbd: '',
+              keywords: `${t('panel.palette.cmd.logsKeywords')} logs console debug diagnostics worker error`, // i18n-ignore: Bilingual English fallback aliases for cross-locale Command Palette matching
+              run: () => openLogsModal(),
+            },
+          ]
+        : []),
+      ...(typeof openMcpModal === 'function'
+        ? [
+            {
+              label: t('panel.palette.cmd.mcp'),
+              kbd: 'MCP', // i18n-ignore: Protocol acronym badge
+              keywords: `${t('panel.palette.cmd.mcpKeywords')} mcp local server agent tools token clients`, // i18n-ignore: Bilingual English fallback aliases for cross-locale Command Palette matching
+              run: () => openMcpModal(),
+            },
+          ]
+        : []),
       {
         label: t('panel.palette.cmd.toggleTheme'),
         kbd: 'Theme', // i18n-ignore: Command badge token

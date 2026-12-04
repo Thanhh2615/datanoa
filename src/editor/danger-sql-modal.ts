@@ -3,7 +3,7 @@
 // Highlights unbounded mutations, drops, truncations, and enforces production confirmation gate
 
 import type { ConnectionColorTag } from '../protocol.js'
-import { t, tp } from '../shared-i18n.js'
+import { t, tp, type I18nKey } from '../shared-i18n.js'
 import type { StudioModalMountContext } from './studio-modals.js'
 import type { DangerousSqlFinding } from './sql-safety.js'
 
@@ -27,6 +27,20 @@ function getFindingKindBadgeText(kind: DangerousSqlFinding['kind']): string {
       return t('studio.danger.dropObject')
     case 'truncate':
       return t('studio.danger.truncateTable')
+    case 'readonly_function_call': {
+      const key = 'shared.safety.readOnlyBadgeFunction' as I18nKey
+      const translated = t(key)
+      return translated && translated !== key
+        ? translated
+        : 'READ-ONLY FUNCTION' // i18n-ignore: fallback when compiled locale omits key
+    }
+    case 'readonly_non_select': {
+      const key = 'shared.safety.readOnlyBadgeNonSelect' as I18nKey
+      const translated = t(key)
+      return translated && translated !== key
+        ? translated
+        : 'NON-SELECT' // i18n-ignore: fallback when compiled locale omits key
+    }
   }
 }
 
@@ -99,9 +113,13 @@ export function openStudioDangerSqlModal(ctx: StudioDangerSqlModalContext): void
 
     const msgEl = document.createElement('span')
     msgEl.style.fontSize = '12px'
-    msgEl.textContent = finding.messageKey
+    const translatedMsg = finding.messageKey
       ? t(finding.messageKey, finding.messageParams)
-      : finding.message
+      : ''
+    msgEl.textContent =
+      translatedMsg && translatedMsg !== finding.messageKey
+        ? translatedMsg
+        : finding.message
 
     itemEl.appendChild(badgeEl)
     itemEl.appendChild(msgEl)

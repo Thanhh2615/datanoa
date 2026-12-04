@@ -67,7 +67,6 @@ import {
   quoteIdentForDialect,
   splitSqlStatements,
   stripCommentsAndLiterals,
-  stripLeadingSqlComments,
 } from '../common/sql-tools'
 import { type DriverTlsOptions, resolveEffectiveTlsOptions } from '../common/tls-and-tunnel'
 import {
@@ -102,7 +101,11 @@ export interface OracleResultLike {
   rowsAffected?: number
 }
 
+const oracleMcpFetchType: ExecuteOptions['fetchTypeHandler'] = (metadata) =>
+  metadata.dbType === oracledb.DB_TYPE_NUMBER ? { type: oracledb.STRING } : undefined
+
 export interface OracleConnectionLike {
+  readonly thin?: boolean
   execute(
     sql: string,
     binds?: unknown,
@@ -126,7 +129,7 @@ export interface OracleBuiltConfig {
 }
 
 interface OracleLobLike {
-  getData(): Promise<string | Buffer>
+  getData(offset?: number, amount?: number): Promise<string | Buffer>
 }
 
 interface ActiveOracleQuery {
@@ -983,11 +986,13 @@ export class OracleSession implements IDatabaseSession {
   private readonly tableDetailsCache = new TableDetailsCache()
   private readonly activeQueries = new Map<string, ActiveOracleQuery>()
   private currentlyExecutingQueryId: string | null = null
+  private mcpActive = false
 
   private isClosed = false
   private isBroken = false
   private autoCommit = true
   private txActive = false
+  private readOnlyTxActive = false
   private statementCount = 0
   private txStartedAt: number | undefined
   private opChain: Promise<void> = Promise.resolve()
@@ -995,12 +1000,18 @@ export class OracleSession implements IDatabaseSession {
   constructor(
     conn: OracleConnectionLike,
     profile: ConnectionProfile,
-    options?: { defaultSchema?: string; currentSchema?: string; connectAttrs?: ConnectionAttributes }
+    options?: {
+      defaultSchema?: string
+      currentSchema?: string
+      connectAttrs?: ConnectionAttributes
+      readOnlyTxStarted?: boolean
+    }
   ) {
     this.conn = conn
     this.profile = profile
     this.connectAttrs = options?.connectAttrs
     this.currentSchema = options?.currentSchema
+    this.readOnlyTxActive = Boolean(profile.readOnly && options?.readOnlyTxStarted)
     this.defaultSchema = normalizeOracleSchemaIdentifier(
       options?.defaultSchema || profile.user,
       'SYSTEM'
@@ -1026,6 +1037,82 @@ export class OracleSession implements IDatabaseSession {
       .finally(() => {
         if (release) release()
       })
+  }
+
+  async withMcpTransaction<T>(
+    signal: AbortSignal,
+    assertCurrent: () => void,
+    run: (execute: (sql: string, parameters?: unknown[], maxRows?: number, exactNumbers?: boolean) =>
+      Promise<import('../common/driver').McpDriverSqlResult>) => Promise<T>,
+    options: { readOnly: boolean; timeoutMs?: number },
+  ): Promise<T> {
+    if (!options.readOnly) this.assertWritable()
+    return this.runExclusiveOp(async () => {
+      signal.throwIfAborted()
+      assertCurrent()
+      this.assertOpen()
+      if (typeof this.conn.isHealthy === 'function' && !this.conn.isHealthy()) {
+        throw new DatabaseDriverError('Oracle connection is not healthy', 'SESSION_BROKEN', 'oracle')
+      }
+      if (this.txActive || !this.autoCommit || this.conn.thin !== true) {
+        throw new DatabaseDriverError('Oracle MCP requires a fresh thin session', 'INVALID_STATE', 'oracle')
+      }
+      const boundedTimeoutMs =
+        typeof options.timeoutMs === 'number' && Number.isSafeInteger(options.timeoutMs) &&
+        options.timeoutMs >= 1 && options.timeoutMs <= 60_000 ? options.timeoutMs : 5000
+      this.conn.callTimeout = boundedTimeoutMs
+      const execute = async (sql: string, parameters?: unknown[], maxRows = 0, exactNumbers = false) => {
+        signal.throwIfAborted()
+        assertCurrent()
+        this.assertOpen()
+        const safeMaxRows = Number.isSafeInteger(maxRows) && maxRows >= 0 ? maxRows : 0
+        const cancel = () => { void this.breakConnectionExecution().catch(() => {}) }
+        signal.addEventListener('abort', cancel, { once: true })
+        try {
+          const result = await this.conn.execute(sql, toOracleBindObject(parameters), {
+            autoCommit: false, outFormat: getOracleOutFormatArray(), maxRows: safeMaxRows,
+            fetchArraySize: 50, prefetchRows: 20,
+            ...(exactNumbers ? { fetchTypeHandler: oracleMcpFetchType } : {}),
+          })
+          signal.throwIfAborted()
+          const rows: unknown[][] = []
+          for (const row of result.rows ?? []) {
+            if (!Array.isArray(row)) throw new DatabaseDriverError('Unexpected Oracle row shape', 'ORACLE_ERROR', 'oracle')
+            rows.push(await Promise.all(row.map((cell: unknown) =>
+              isOracleLobLike(cell) ? cell.getData(1, 65_537) : cell)))
+          }
+          return { columns: result.metaData?.map(({ name }) => name ?? '') ?? [], rows,
+            affectedRows: result.rowsAffected ?? 0 }
+        } finally {
+          signal.removeEventListener('abort', cancel)
+        }
+      }
+      // createSession's editor-oriented readOnly path is best effort. A fresh MCP
+      // session explicitly starts its own verified read-only transaction.
+      this.mcpActive = true
+      this.readOnlyTxActive = false
+      let settled = false
+      try {
+        await this.conn.rollback()
+        if (options.readOnly) await execute('SET TRANSACTION READ ONLY')
+        const value = await run(execute)
+        signal.throwIfAborted()
+        assertCurrent()
+        if (!options.readOnly) await this.conn.commit()
+        settled = true
+        return value
+      } finally {
+        this.mcpActive = false
+        try {
+          if (options.readOnly || !settled) await this.conn.rollback()
+        } catch (rbErr: unknown) {
+          this.isBroken = true
+          if (settled) {
+            throw rbErr
+          }
+        }
+      }
+    })
   }
 
   private async runScrubbed<T>(fn: () => Promise<T>): Promise<T> {
@@ -1059,15 +1146,32 @@ export class OracleSession implements IDatabaseSession {
     }
   }
 
+  private async ensureReadOnlyTransactionArmed(): Promise<void> {
+    if (!this.profile.readOnly || this.readOnlyTxActive) return
+    try {
+      await this.conn.execute('SET TRANSACTION READ ONLY', {}, { autoCommit: false })
+      this.readOnlyTxActive = true
+    } catch (err: unknown) {
+      if (!this.txActive && extractOracleErrorCode(err).errorNum === 1453) {
+        await this.conn.rollback()
+        await this.conn.execute('SET TRANSACTION READ ONLY', {}, { autoCommit: false })
+        this.readOnlyTxActive = true
+        return
+      }
+      throw err
+    }
+  }
+
   private readonly executeQueryUnlocked = async (
     sql: string,
     params?: unknown[]
   ): Promise<Record<string, unknown>[]> => {
     this.assertOpen()
+    await this.ensureReadOnlyTransactionArmed()
     const binds = toOracleBindObject(params)
     const res = await this.conn.execute(stripTrailingSemicolon(sql), binds, {
       outFormat: getOracleOutFormatObject(),
-      autoCommit: !this.txActive && this.autoCommit,
+      autoCommit: !this.profile.readOnly && !this.txActive && this.autoCommit,
     })
     const rows = Array.isArray(res.rows) ? (res.rows as Record<string, unknown>[]) : []
     const serialized: Record<string, unknown>[] = []
@@ -1090,7 +1194,11 @@ export class OracleSession implements IDatabaseSession {
     try {
       await this.runExclusiveOp(async () => {
         this.assertOpen()
-        await this.conn.execute('SELECT 1 AS ok FROM DUAL', {}, { outFormat: getOracleOutFormatObject() })
+        await this.ensureReadOnlyTransactionArmed()
+        await this.conn.execute('SELECT 1 AS ok FROM DUAL', {}, {
+          outFormat: getOracleOutFormatObject(),
+          autoCommit: false,
+        })
       })
       return { ok: true, message: 'Oracle connection valid' }
     } catch (err: unknown) {
@@ -1109,7 +1217,7 @@ export class OracleSession implements IDatabaseSession {
     for (const active of this.activeQueries.values()) {
       active.cancelled = true
     }
-    if (this.activeQueries.size > 0) {
+    if (this.activeQueries.size > 0 || this.mcpActive) {
       await this.breakConnectionExecution().catch(() => {})
     }
     this.activeQueries.clear()
@@ -1376,7 +1484,37 @@ export class OracleSession implements IDatabaseSession {
     if (signal?.aborted) {
       throw new DatabaseDriverError('Explain execution was cancelled', 'cancelled', 'oracle')
     }
+    const spec = this.prepareExplainSpec(sql)
+    return this.executePreparedExplain(spec, { signal })
+  }
 
+  async executeMcpExplain(
+    sql: string,
+    signal: AbortSignal,
+    assertCurrent: () => void,
+    timeoutMs = 5000,
+    onDispatch?: () => void,
+  ): Promise<ExplainResult> {
+    return this.runScrubbed(async () => {
+      signal.throwIfAborted()
+      assertCurrent()
+      this.assertOpen()
+      const spec = this.prepareExplainSpec(sql)
+      return this.executePreparedExplain(spec, {
+        signal,
+        mcpGuard: { assertCurrent, timeoutMs, onDispatch },
+      })
+    })
+  }
+
+  private prepareExplainSpec(sql: string): {
+    explainPlanSql: string
+    displayStmtId: string
+    hasUserStatementId: boolean
+    quotedPlanTableForDisplay: string | null
+    planTableSelectSql: string
+    maxPlanIdSelectSql: string
+  } {
     const rawTrimmed = sql.trim()
     if (!rawTrimmed) {
       throw new DatabaseDriverError('SQL statement cannot be empty', 'invalid_params', 'oracle')
@@ -1449,9 +1587,57 @@ export class OracleSession implements IDatabaseSession {
       explainPlanSql = `EXPLAIN PLAN SET STATEMENT_ID = '${statementId}' FOR ${singleSql}`
     }
 
+    return {
+      explainPlanSql,
+      displayStmtId,
+      hasUserStatementId,
+      quotedPlanTableForDisplay,
+      planTableSelectSql,
+      maxPlanIdSelectSql,
+    }
+  }
+
+  private async executePreparedExplain(
+    spec: {
+      explainPlanSql: string
+      displayStmtId: string
+      hasUserStatementId: boolean
+      quotedPlanTableForDisplay: string | null
+      planTableSelectSql: string
+      maxPlanIdSelectSql: string
+    },
+    options: { signal?: AbortSignal; mcpGuard?: { assertCurrent: () => void; timeoutMs: number; onDispatch?: () => void } },
+  ): Promise<ExplainResult> {
+    const { signal, mcpGuard } = options
+    const {
+      explainPlanSql,
+      displayStmtId,
+      hasUserStatementId,
+      quotedPlanTableForDisplay,
+      planTableSelectSql,
+      maxPlanIdSelectSql,
+    } = spec
+
     return this.runExclusiveOp(async () => {
       this.assertOpen()
-      if (signal?.aborted) {
+      if (mcpGuard) {
+        signal?.throwIfAborted()
+        mcpGuard.assertCurrent()
+        if (typeof this.conn.isHealthy === 'function' && !this.conn.isHealthy()) {
+          throw new DatabaseDriverError('Oracle connection is not healthy', 'SESSION_BROKEN', 'oracle')
+        }
+        if (this.txActive || !this.autoCommit || this.conn.thin !== true) {
+          throw new DatabaseDriverError('Oracle MCP requires a fresh thin session', 'INVALID_STATE', 'oracle')
+        }
+        const boundedTimeoutMs =
+          typeof mcpGuard.timeoutMs === 'number' &&
+          Number.isSafeInteger(mcpGuard.timeoutMs) &&
+          mcpGuard.timeoutMs >= 1 &&
+          mcpGuard.timeoutMs <= 60_000
+            ? mcpGuard.timeoutMs
+            : 5000
+        this.conn.callTimeout = boundedTimeoutMs
+      } else if (signal?.aborted) {
         throw new DatabaseDriverError('Explain execution was cancelled', 'cancelled', 'oracle')
       }
 
@@ -1462,7 +1648,7 @@ export class OracleSession implements IDatabaseSession {
 
       const startTime = performance.now()
       const isReadOnly = Boolean(this.profile.readOnly)
-      const inTx = this.txActive || !this.autoCommit
+      const inTx = !mcpGuard && (this.txActive || !this.autoCommit)
       let rawRes: OracleResultLike | null = null
 
       const executeExplainAndCapture = async (tryPlanTable: boolean): Promise<void> => {
@@ -1538,6 +1724,11 @@ export class OracleSession implements IDatabaseSession {
       }
 
       const runRollbackExplain = async (tryPlanTable: boolean): Promise<void> => {
+        if (mcpGuard || (isReadOnly && this.readOnlyTxActive)) {
+          await this.conn.rollback()
+          this.readOnlyTxActive = false
+          mcpGuard?.onDispatch?.()
+        }
         let mainErr: unknown = null
         let hasMainErr = false
         try {
@@ -1548,10 +1739,24 @@ export class OracleSession implements IDatabaseSession {
         }
         try {
           await this.conn.rollback()
+          this.readOnlyTxActive = false
         } catch (rbErr: unknown) {
           this.isBroken = true
+          this.readOnlyTxActive = false
           if (!hasMainErr) {
             throw rbErr
+          }
+        }
+        if (isReadOnly && !mcpGuard && !this.isBroken) {
+          try {
+            await this.conn.execute('SET TRANSACTION READ ONLY', {}, { autoCommit: false })
+            this.readOnlyTxActive = true
+          } catch (rearmErr: unknown) {
+            this.isBroken = true
+            this.readOnlyTxActive = false
+            if (!hasMainErr) {
+              throw rearmErr
+            }
           }
         }
         if (hasMainErr) {
@@ -1559,9 +1764,12 @@ export class OracleSession implements IDatabaseSession {
         }
       }
 
+      if (mcpGuard) {
+        this.mcpActive = true
+      }
       try {
-        if (inTx) {
-          await runSavepointExplain(!isReadOnly)
+        if (inTx && !isReadOnly) {
+          await runSavepointExplain(true)
         } else {
           await runRollbackExplain(!isReadOnly)
         }
@@ -1572,12 +1780,16 @@ export class OracleSession implements IDatabaseSession {
         }
         throw err
       } finally {
+        if (mcpGuard) {
+          this.mcpActive = false
+        }
         signal?.removeEventListener('abort', onAbort)
       }
 
       if (signal?.aborted) {
         throw new DatabaseDriverError('Explain execution was cancelled', 'cancelled', 'oracle')
       }
+      mcpGuard?.assertCurrent()
 
       const executionTimeMs = Math.round(performance.now() - startTime)
       const parsed = await extractOracleColumnsAndRows(rawRes ?? { metaData: [], rows: [] }, 1000)
@@ -2013,6 +2225,7 @@ export class OracleSession implements IDatabaseSession {
         | undefined
 
       try {
+        await this.ensureReadOnlyTransactionArmed()
         for (let chunkIndex = 0; chunkIndex < execChunks.length; chunkIndex++) {
           const chunk = execChunks[chunkIndex]
           if (activeEntry.cancelled || this.isClosed) {
@@ -2021,6 +2234,7 @@ export class OracleSession implements IDatabaseSession {
 
           if (!chunk.isPlSql && isStandaloneCommit(chunk.text)) {
             await this.conn.commit()
+            this.readOnlyTxActive = false
             this.txActive = false
             this.statementCount = 0
             this.txStartedAt = undefined
@@ -2041,6 +2255,7 @@ export class OracleSession implements IDatabaseSession {
 
           if (!chunk.isPlSql && isStandaloneRollback(chunk.text)) {
             await this.conn.rollback()
+            this.readOnlyTxActive = false
             this.txActive = false
             this.statementCount = 0
             this.txStartedAt = undefined
@@ -2059,12 +2274,14 @@ export class OracleSession implements IDatabaseSession {
             continue
           }
 
+          await this.ensureReadOnlyTransactionArmed()
+
           const stmtStart = performance.now()
           let res: OracleResultLike
           try {
             res = await this.conn.execute(chunk.text, {}, {
               outFormat: getOracleOutFormatArray(),
-              autoCommit: !this.txActive && this.autoCommit,
+              autoCommit: !this.profile.readOnly && !this.txActive && this.autoCommit,
               ...(maxRows > 0 ? { maxRows: maxRows + 1 } : {}),
             })
           } catch (err: unknown) {
@@ -2223,6 +2440,7 @@ export class OracleSession implements IDatabaseSession {
       }
       await this.conn.commit()
       this.txActive = false
+      this.readOnlyTxActive = false
       this.statementCount = 0
       this.txStartedAt = undefined
       return this.getTransactionState()
@@ -2237,6 +2455,7 @@ export class OracleSession implements IDatabaseSession {
       }
       await this.conn.rollback()
       this.txActive = false
+      this.readOnlyTxActive = false
       this.statementCount = 0
       this.txStartedAt = undefined
       return this.getTransactionState()
@@ -2300,13 +2519,19 @@ export class OracleDriver implements IDatabaseDriver {
       }
 
       if (profile.readOnly) {
-        await conn.execute('SET TRANSACTION READ ONLY', {}, { autoCommit: false }).catch(() => {})
+        try {
+          await conn.execute('SET TRANSACTION READ ONLY', {}, { autoCommit: false })
+        } catch (err: unknown) {
+          await conn.close().catch(() => {})
+          throw err
+        }
       }
 
       return new OracleSession(conn as unknown as OracleConnectionLike, profile, {
         defaultSchema: built.defaultSchema,
         currentSchema: built.currentSchema,
         connectAttrs: built.attrs,
+        readOnlyTxStarted: Boolean(profile.readOnly),
       })
     } catch (err: unknown) {
       throw scrubOracleError(err)

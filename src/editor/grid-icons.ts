@@ -1,6 +1,8 @@
 // src/editor/grid-icons.ts
 // Shared DOM traversal helpers, SVG icon builders, and fixed popup clamping for VirtualDataGrid
 
+import { updateLoadingButtonOriginalLabel } from './db-icons.js'
+
 export function isEditableInputTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false
   const tag = target.tagName.toUpperCase()
@@ -112,6 +114,138 @@ export function createFkJumpSvg(): Element {
   svg.appendChild(createSvgEl('path', { d: 'M3.5 8.5L8.5 3.5' }))
   svg.appendChild(createSvgEl('path', { d: 'M4.5 3.5h4v4' }))
   return svg
+}
+
+export type GridRailIconKind = 'table' | 'transpose' | 'inspect' | 'editTable' | 'railDock'
+export type GridActionIconKind =
+  | 'addRow'
+  | 'delRow'
+  | 'clone'
+  | 'dmlPreview'
+  | 'revert'
+  | 'columns'
+  | 'importData'
+
+function createRailBaseSvg(size: string, className = 'datanoa-grid-rail-icon'): Element {
+  return createSvgEl('svg', {
+    width: size,
+    height: size,
+    viewBox: '0 0 16 16',
+    fill: 'none',
+    stroke: 'currentColor',
+    'stroke-width': '1.5',
+    'stroke-linecap': 'round',
+    'stroke-linejoin': 'round',
+    class: className,
+    'aria-hidden': 'true',
+  })
+}
+
+export function createGridRailIconSvg(kind: GridRailIconKind): Element {
+  const svg = createRailBaseSvg('16')
+  if (kind === 'table') {
+    svg.appendChild(createSvgEl('rect', { x: '2', y: '2.5', width: '12', height: '11', rx: '1.75' }))
+    svg.appendChild(createSvgEl('path', { d: 'M2 6.25h12M6 6.25v7.25' }))
+    return svg
+  }
+  if (kind === 'transpose') {
+    svg.appendChild(createSvgEl('path', { d: 'M11 2.25 13.75 5 11 7.75' }))
+    svg.appendChild(createSvgEl('path', { d: 'M2.25 8V6.5A1.5 1.5 0 0 1 3.75 5h10' }))
+    svg.appendChild(createSvgEl('path', { d: 'M5 13.75 2.25 11 5 8.25' }))
+    svg.appendChild(createSvgEl('path', { d: 'M13.75 8v1.5A1.5 1.5 0 0 1 12.25 11h-10' }))
+    return svg
+  }
+  if (kind === 'inspect') {
+    svg.appendChild(createSvgEl('rect', { x: '2', y: '2.5', width: '12', height: '11', rx: '1.75' }))
+    svg.appendChild(createSvgEl('path', { d: 'M9.75 2.5v11M4.5 6.25h2.75M4.5 9.25h2.75' }))
+    return svg
+  }
+  if (kind === 'editTable') {
+    svg.appendChild(createSvgEl('path', { d: 'M3 4.5h10M3 8h5.25M3 11.5h4.25' }))
+    svg.appendChild(createSvgEl('path', { d: 'm10.75 11.75 2.75-2.75a1.1 1.1 0 0 1 1.55 1.55l-2.75 2.75-2.05.5.5-2.05z' }))
+    return svg
+  }
+  svg.appendChild(createSvgEl('rect', { x: '2', y: '2.5', width: '12', height: '11', rx: '1.75' }))
+  svg.appendChild(createSvgEl('path', { d: 'M5.75 2.5v11' }))
+  return svg
+}
+
+/** Build uniform 1.5-stroke vector glyphs for Data Grid rail action buttons. */
+export function createGridActionIconSvg(kind: GridActionIconKind): Element {
+  const svg = createRailBaseSvg('15', 'datanoa-grid-action-icon')
+  if (kind === 'addRow') {
+    svg.appendChild(createSvgEl('path', { d: 'M8 3.25v9.5M3.25 8h9.5' }))
+    return svg
+  }
+  if (kind === 'delRow') {
+    svg.appendChild(createSvgEl('path', { d: 'M3.25 8h9.5' }))
+    return svg
+  }
+  if (kind === 'clone') {
+    svg.appendChild(createSvgEl('rect', { x: '5.5', y: '5.5', width: '8', height: '8', rx: '1.5' }))
+    svg.appendChild(createSvgEl('path', { d: 'M3.5 10.5H3.25A1.5 1.5 0 0 1 1.75 9V3.25A1.5 1.5 0 0 1 3.25 1.75H9A1.5 1.5 0 0 1 10.5 3.25v.25' }))
+    return svg
+  }
+  if (kind === 'dmlPreview') {
+    svg.appendChild(createSvgEl('path', { d: 'M5.25 5 2.25 8l3 3M10.75 5l3 3-3 3M9 3.75 7 12.25' }))
+    return svg
+  }
+  if (kind === 'revert') {
+    svg.appendChild(createSvgEl('path', { d: 'M3 4.25v3.25h3.25' }))
+    svg.appendChild(createSvgEl('path', { d: 'M3.25 7.5A5.25 5.25 0 1 1 4.5 11.75' }))
+    return svg
+  }
+  if (kind === 'columns') {
+    svg.appendChild(createSvgEl('rect', { x: '2', y: '2.75', width: '12', height: '10.5', rx: '1.5' }))
+    svg.appendChild(createSvgEl('path', { d: 'M6 2.75v10.5M10 2.75v10.5' }))
+    return svg
+  }
+  svg.appendChild(createSvgEl('path', { d: 'M8 2.5v7M5.5 7 8 9.5 10.5 7' }))
+  svg.appendChild(createSvgEl('path', { d: 'M2.5 10.25v2.25A1.25 1.25 0 0 0 3.75 13.75h8.5a1.25 1.25 0 0 0 1.25-1.25v-2.25' }))
+  return svg
+}
+
+export function attachGridRailIconAndLabel(
+  btn: HTMLButtonElement,
+  kind: GridRailIconKind,
+  label = ''
+): HTMLSpanElement {
+  btn.textContent = ''
+  btn.appendChild(createGridRailIconSvg(kind))
+  const span = document.createElement('span')
+  span.className = 'datanoa-grid-rail-label'
+  span.textContent = label
+  btn.appendChild(span)
+  return span
+}
+
+/** Populate an action button with optional vector icon plus preserved text span for toolbar/rail switching. */
+export function attachGridActionContent(
+  btn: HTMLButtonElement,
+  kind: GridActionIconKind | null,
+  label = ''
+): HTMLSpanElement {
+  btn.textContent = ''
+  if (kind) {
+    btn.appendChild(createGridActionIconSvg(kind))
+  }
+  const span = document.createElement('span')
+  span.className = 'datanoa-grid-action-label'
+  span.textContent = label
+  btn.appendChild(span)
+  return span
+}
+
+export function setGridRailButtonLabel(btn: HTMLButtonElement, label: string): void {
+  if (updateLoadingButtonOriginalLabel(btn, label)) {
+    return
+  }
+  const span = btn.querySelector('.datanoa-grid-rail-label, .datanoa-grid-action-label')
+  if (span) {
+    span.textContent = label
+    return
+  }
+  btn.textContent = label
 }
 
 export function createColFilterSvg(): Element {

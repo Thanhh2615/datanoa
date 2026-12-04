@@ -3,7 +3,7 @@
 
 import { formatJsonPreservingNumbers } from '../shared-grid-paste.js'
 import { t, tp } from '../shared-i18n.js'
-import { copyTextFallback, setButtonLoading } from './db-icons.js'
+import { copyTextFallback, setButtonLoading, updateLoadingButtonOriginalLabel } from './db-icons.js'
 import {
   coerceCellInputValue,
   type SelectedCellInfo,
@@ -13,6 +13,7 @@ import {
 export interface ValueInspectorHost {
   getInspectButton: () => HTMLButtonElement | null
   getDataGrid: () => VirtualDataGrid | null
+  onOpenStateChange?: (isOpen: boolean) => void
   getActiveTarget: () => {
     connectionId: string | null
     table: string | null
@@ -425,6 +426,7 @@ export class ValueInspectorController {
       btn.disabled = false
       btn.classList.add('active')
     }
+    this.host.onOpenStateChange?.(true)
     this.render(target)
     this.textEl?.focus()
   }
@@ -438,8 +440,13 @@ export class ValueInspectorController {
     }
     this.host.getInspectButton()?.classList.remove('active')
     if (wasOpen) {
+      this.host.onOpenStateChange?.(false)
       this.host.getDataGrid()?.handleViewportResize()
     }
+  }
+
+  public isOpen(): boolean {
+    return this.openState
   }
 
   public toggle(): void {
@@ -451,13 +458,39 @@ export class ValueInspectorController {
   }
 
   public handleSelectionChanged(info: SelectedCellInfo | null): void {
-    this.saveSeq++
+    const prev = this.selectedCell
+    const isSameCellWithUnsavedDraft = Boolean(
+      this.openState &&
+        this.userModified &&
+        prev &&
+        info &&
+        prev.colIndex === info.colIndex &&
+        prev.columnName === info.columnName &&
+        prev.isEditable === info.isEditable &&
+        prev.isDeleted === info.isDeleted &&
+        Object.is(prev.value, info.value) &&
+        (prev.rowIdentity !== undefined && info.rowIdentity !== undefined
+          ? prev.rowIdentity === info.rowIdentity
+          : prev.rowIndex === info.rowIndex)
+    )
     this.selectedCell = info
     const btn = this.host.getInspectButton()
     if (btn) {
       btn.disabled = !info
       btn.classList.toggle('active', Boolean(info && this.openState))
     }
+    if (isSameCellWithUnsavedDraft && info) {
+      if (this.titleEl) {
+        const typeLabel = info.columnType ? ` (${info.columnType})` : ''
+        this.titleEl.textContent = t('studio.valueInspector.headerTitle', {
+          column: info.columnName,
+          typeLabel,
+          rowNum: info.rowIndex + 1,
+        })
+      }
+      return
+    }
+    this.saveSeq++
     if (!info) {
       this.close()
       return
@@ -504,9 +537,17 @@ export class ValueInspectorController {
     }
     if (this.prettyBtn) this.prettyBtn.textContent = t('studio.valueInspector.formatJson')
     if (this.minifyBtn) this.minifyBtn.textContent = t('studio.valueInspector.minifyJson')
-    if (this.nullBtn) this.nullBtn.textContent = t('studio.valueInspector.setNull')
+    if (this.nullBtn) {
+      const nullLabel = t('studio.valueInspector.setNull')
+      if (!updateLoadingButtonOriginalLabel(this.nullBtn, nullLabel)) {
+        this.nullBtn.textContent = nullLabel
+      }
+    }
     if (this.applyBtn) {
-      this.applyBtn.textContent = t('common.apply')
+      const applyLabel = t('common.apply')
+      if (!updateLoadingButtonOriginalLabel(this.applyBtn, applyLabel)) {
+        this.applyBtn.textContent = applyLabel
+      }
       this.applyBtn.title = t('studio.valueInspector.applyTitle')
     }
     if (this.copyBtn) this.copyBtn.textContent = t('common.copy')

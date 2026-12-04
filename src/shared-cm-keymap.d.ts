@@ -77,3 +77,7 @@ export declare function getVimModeSnapshot(view: EditorView | null | undefined):
 export declare function isModalNonInsertMode(view: EditorView | null | undefined): boolean
 export declare function isModalKeymapActive(view: EditorView | null | undefined): boolean
 export declare function createCmKeymapExtension(options?: CmKeymapExtensionOptions): Extension
+export declare function insertTextAtEditorCursor(
+  view: EditorView | null | undefined,
+  text: string
+): boolean

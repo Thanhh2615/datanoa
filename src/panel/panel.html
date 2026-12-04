@@ -41,17 +41,23 @@
     .header { display: flex; flex-direction: row; align-items: center; justify-content: space-between; }
     .brand-mark { width: 22px; height: 22px; background: #ffffff; padding: 1px; }
     .brand-logo { width: 100%; height: 100%; object-fit: contain; }
-    #dataGridWrap, #sqlResultWrap { flex: 1 1 0; min-height: 110px; max-height: none; overflow: auto; }
+    #dataGridStage { flex: 1 1 0; min-height: 110px; max-height: none; overflow: hidden; }
+    #sqlResultWrap:not(.has-explain-ai-panel) { flex: 1 1 0; min-height: 110px; max-height: none; overflow: auto; }
+    #sqlResultWrap { overflow: auto; }
+    #dataGridWrap { flex: 1 1 0; min-height: 0; max-height: none; overflow: auto; }
     .data-table tr.row-selected td.td-rownum,
-    html.light .data-table tr.row-selected td.td-rownum {
+    html.light .data-table tr.row-selected td.td-rownum,
+    body.light .data-table tr.row-selected td.td-rownum {
       background: color-mix(in srgb, var(--accent-ring) 14%, var(--surface));
     }
     .data-table tr.row-inserted td.td-rownum,
-    html.light .data-table tr.row-inserted td.td-rownum {
+    html.light .data-table tr.row-inserted td.td-rownum,
+    body.light .data-table tr.row-inserted td.td-rownum {
       background: color-mix(in srgb, var(--ok) 14%, var(--surface));
     }
     .data-table tr.row-deleted td.td-rownum,
-    html.light .data-table tr.row-deleted td.td-rownum {
+    html.light .data-table tr.row-deleted td.td-rownum,
+    body.light .data-table tr.row-deleted td.td-rownum {
       background: color-mix(in srgb, var(--danger) 14%, var(--surface));
     }
   </style>
@@ -82,21 +88,61 @@
             <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
           </svg>
         </button>
-        <button id="languageBtn" class="btn btn-ghost btn-icon btn-sm" type="button" aria-label="Switch UI Language" title="Switch UI Language" aria-haspopup="menu" aria-expanded="false" data-i18n-aria-label="common.language.title" data-i18n-title="common.language.title">
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="12" cy="12" r="10"></circle>
-            <line x1="2" y1="12" x2="22" y2="12"></line>
-            <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
+        <button id="headerMoreBtn" class="btn btn-ghost btn-icon btn-sm datanoa-panel-logs-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="headerMoreMenu" aria-label="Tools &amp; Settings" title="Tools &amp; Settings" data-i18n-aria-label="panel.header.moreAria" data-i18n-title="panel.header.moreTitle">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3.5 4.5 7.75v8.5L12 20.5l7.5-4.25v-8.5Z"></path>
+            <circle cx="12" cy="12" r="2.6"></circle>
           </svg>
+          <span id="headerMoreDot" class="datanoa-logs-dot" aria-hidden="true" hidden></span>
         </button>
-        <button id="shortcutsBtn" class="btn btn-ghost btn-icon btn-sm" type="button" aria-label="Keyboard Shortcuts" title="Keyboard Shortcuts (Ctrl+/)" data-i18n-aria-label="panel.header.shortcutsAria" data-i18n-title="panel.header.shortcutsTitle" data-i18n-ignore="Universal question-mark shortcut glyph">?</button>
-        <button id="feedbackBtn" class="btn btn-ghost btn-icon btn-sm" type="button" aria-label="Report a Bug or Request a Feature on GitHub" title="Report a Bug or Request a Feature on GitHub" data-i18n-aria-label="panel.header.feedbackAria" data-i18n-title="panel.header.feedbackTitle">
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
-            <line x1="12" y1="7" x2="12" y2="11"></line>
-            <line x1="12" y1="14" x2="12.01" y2="14"></line>
-          </svg>
-        </button>
+        <div id="headerMoreMenu" class="ctx-menu header-more-menu" role="menu" aria-labelledby="headerMoreBtn" hidden>
+          <button id="mcpBtn" class="ctx-item header-more-item" role="menuitem" type="button" aria-label="Local MCP Settings" title="Local MCP Settings" data-i18n-aria-label="panel.header.mcpAria" data-i18n-title="panel.header.mcpTitle">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="6" rx="2"></rect>
+              <rect x="3" y="14" width="18" height="6" rx="2"></rect>
+              <line x1="7" y1="7" x2="7.01" y2="7"></line>
+              <line x1="7" y1="17" x2="7.01" y2="17"></line>
+            </svg>
+            <span class="ctx-item-label" data-i18n="panel.header.mcpTitle">Local MCP Settings</span>
+            <span id="headerMoreMcpBadge" class="mcp-status mcp-status-off header-more-pill" data-i18n="panel.mcp.statusOff">Off</span>
+          </button>
+          <button id="logsBtn" class="ctx-item header-more-item datanoa-panel-logs-btn" role="menuitem" type="button" aria-label="Plugin Logs" title="View runtime plugin logs" data-i18n-aria-label="panel.header.logsAria" data-i18n-title="panel.header.logsTitle">
+            <svg class="datanoa-logs-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="2" y="3" width="20" height="18" rx="3"></rect>
+              <polyline points="7 9 11 13 7 17"></polyline>
+              <line x1="13" y1="17" x2="17" y2="17"></line>
+            </svg>
+            <span class="ctx-item-label" data-i18n="panel.header.logsAria">Plugin Logs</span>
+            <span id="logsBtnBadgeDot" class="datanoa-logs-dot" aria-hidden="true" hidden></span>
+          </button>
+          <button id="sqlAiBtn" class="ctx-item header-more-item datanoa-ai-toolbar-btn tone-neutral" role="menuitem" type="button" title="Configure AI SQL Assistant" data-i18n-title="panel.sql.aiButton.title" data-i18n-ignore="Dynamic AI status badge rendered by panel-sql.js">AI · Off</button>
+          <div class="ctx-sep" role="separator"></div>
+          <button id="languageBtn" class="ctx-item header-more-item" role="menuitem" type="button" aria-label="Switch UI Language" title="Switch UI Language" aria-haspopup="menu" aria-expanded="false" data-i18n-aria-label="common.language.title" data-i18n-title="common.language.title">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="10"></circle>
+              <line x1="2" y1="12" x2="22" y2="12"></line>
+              <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
+            </svg>
+            <span class="ctx-item-label" data-i18n="common.language.title">Switch UI Language</span>
+            <span id="headerMoreLangPill" class="ctx-kbd" data-i18n-ignore="Active UI locale code">EN</span>
+          </button>
+          <button id="shortcutsBtn" class="ctx-item header-more-item" role="menuitem" type="button" aria-label="Keyboard Shortcuts" title="Keyboard Shortcuts (Ctrl+/)" data-i18n-aria-label="panel.header.shortcutsAria" data-i18n-title="panel.header.shortcutsTitle">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="2" y="4" width="20" height="16" rx="2"></rect>
+              <path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M8 12h.01M12 12h.01M16 12h.01M7 16h10"></path>
+            </svg>
+            <span class="ctx-item-label" data-i18n="panel.header.shortcutsAria">Keyboard Shortcuts</span>
+            <kbd class="ctx-kbd">Ctrl+/</kbd>
+          </button>
+          <button id="feedbackBtn" class="ctx-item header-more-item" role="menuitem" type="button" aria-label="Report a Bug or Request a Feature on GitHub" title="Report a Bug or Request a Feature on GitHub" data-i18n-aria-label="panel.header.feedbackAria" data-i18n-title="panel.header.feedbackTitle">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+              <line x1="12" y1="7" x2="12" y2="11"></line>
+              <line x1="12" y1="14" x2="12.01" y2="14"></line>
+            </svg>
+            <span class="ctx-item-label" data-i18n="panel.header.feedbackMenu">Feedback &amp; Issues</span>
+          </button>
+        </div>
         <button id="openStudioBtn" class="btn btn-primary btn-sm" type="button" title="Open Full-Screen Studio Tab" data-i18n-title="panel.header.openStudioTitle">
           <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
@@ -426,9 +472,10 @@
 
             <label class="field">
               <span class="field-label" data-i18n="panel.form.workspaceScopeLabel">Workspace Scope</span>
-              <select id="formWorkspaceScope" class="select" aria-label="Workspace Scope" data-i18n-aria-label="panel.form.workspaceScopeAria">
+              <select id="formWorkspaceScope" class="select" aria-label="Workspace Scope" aria-describedby="workspacePinHint" data-i18n-aria-label="panel.form.workspaceScopeAria">
                 <option value="" data-i18n="panel.form.workspaceGlobal">Global — Available in All Workspaces (No Pin)</option>
               </select>
+              <small id="workspacePinHint" class="field-hint" data-i18n="shared.workspacePins.help"></small>
             </label>
 
             <div class="field">
@@ -443,7 +490,7 @@
 
             <label class="checkbox-row">
               <input id="formReadOnly" type="checkbox" />
-              <span data-i18n="panel.form.readOnlyMode">Read-Only Mode (block INSERT / UPDATE / DELETE / DDL)</span>
+              <span data-i18n="panel.form.readOnlyMode">Read-Only Mode (client-side write guard — production requires a read-only DB account)</span>
             </label>
 
             <label class="field">
@@ -454,7 +501,7 @@
                 <option value="ask" data-i18n="panel.form.aiPolicyAsk">Ask before sending</option>
                 <option value="never" data-i18n="panel.form.aiPolicyNever">Never</option>
               </select>
-              <span id="formAiPolicyHint" class="field-hint" data-i18n="panel.form.aiHintDefault" hidden>Production connections default to fail-closed protection for remote AI unless explicitly overridden.</span>
+              <span id="formAiPolicyHint" class="field-hint" data-i18n="panel.form.aiHintDefault" hidden>Production connections default to ask/fail-closed protection for remote AI unless explicitly overridden.</span>
             </label>
           </div>
         </div>
@@ -502,42 +549,27 @@
 
       <!-- TAB 2: DATA GRID -->
       <section id="tabData" class="tree-box" hidden>
-        <div id="dataToolbar" class="toolbar-stack" hidden>
-          <div class="toolbar-row">
-            <select id="dataTableSelect" class="select" style="flex: 1 1 110px; height: 24px;" aria-label="Select Table" data-i18n-aria-label="panel.data.selectTableAria"></select>
-            <button id="reloadDataBtn" class="btn btn-icon btn-sm" type="button" title="Reload Table" aria-label="Reload Table" data-i18n-title="panel.data.reloadTableTitle" data-i18n-aria-label="panel.data.reloadTableTitle">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <polyline points="23 4 23 10 17 10"></polyline>
-                <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
-              </svg>
-            </button>
-            <button id="dataColsBtn" class="btn btn-sm" type="button" title="Show, hide, or pin columns" data-i18n="panel.data.columnsBtn" data-i18n-title="panel.data.columnsBtnTitle">Columns</button>
-            <button id="transposeBtn" class="btn btn-sm" type="button" title="Transpose rows and columns" data-i18n-title="panel.data.transposeTitle">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <polyline points="17 1 21 5 17 9"></polyline>
-                <path d="M3 11V9a4 4 0 0 1 4-4h14"></path>
-                <polyline points="7 23 3 19 7 15"></polyline>
-                <path d="M21 13v2a4 4 0 0 1-4 4H3"></path>
-              </svg>
-              <span data-i18n="panel.data.transpose">Transpose</span>
-            </button>
-            <button id="editTableStructureBtn" class="btn btn-sm" type="button" title="Edit Table Structure (ALTER TABLE)" data-i18n-title="panel.data.editTableTitle">
-              <span data-i18n="panel.data.editTable">Edit Table</span>
-            </button>
-            <button id="importDataBtn" class="btn btn-sm" type="button" title="Import CSV/JSON/TSV into this table in Full Studio" data-i18n-title="panel.data.importTitle">
-              <span data-i18n="panel.data.importBtn">Import</span>
-            </button>
-            <select id="exportFormatSelect" class="select" style="height: 24px; width: auto; flex: 0 0 auto;" aria-label="Export Format (Current Page)" title="Copy Current Page as..." data-i18n-aria-label="panel.data.exportFormatAria" data-i18n-title="panel.data.exportTitle">
-              <option value="" data-i18n="panel.data.exportPlaceholder">Export...</option>
-              <option value="sql-insert" data-i18n-ignore="Export format identifier SQL INSERT">SQL INSERT</option>
-              <option value="sql-update" data-i18n-ignore="Export format identifier SQL UPDATE">SQL UPDATE</option>
-              <option value="json" data-i18n-ignore="Export format identifier JSON">JSON</option>
-              <option value="ndjson" data-i18n-ignore="Export format identifier NDJSON">NDJSON</option>
-              <option value="csv" data-i18n-ignore="Export format identifier CSV">CSV</option>
-              <option value="tsv" data-i18n-ignore="Export format identifier TSV">TSV</option>
-              <option value="markdown" data-i18n-ignore="Export format identifier Markdown">Markdown</option>
-            </select>
-            <button id="downloadDataBtn" class="btn btn-sm" type="button" title="Download Current Page as file" data-i18n="panel.data.downloadBtn" data-i18n-title="panel.data.downloadTitle">Download</button>
+        <div id="dataToolbar" class="toolbar-stack" data-grid-view-layout="rail" hidden>
+          <div class="toolbar-row panel-data-head-row">
+            <div class="panel-data-nav-cluster">
+              <select id="dataTableSelect" class="select" aria-label="Select Table" data-i18n-aria-label="panel.data.selectTableAria"></select>
+              <button id="reloadDataBtn" class="btn btn-icon btn-sm" type="button" title="Reload Table" aria-label="Reload Table" data-i18n-title="panel.data.reloadTableTitle" data-i18n-aria-label="panel.data.reloadTableTitle">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="23 4 23 10 17 10"></polyline>
+                  <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+                </svg>
+              </button>
+              <button id="gridRailToggleBtn" class="btn btn-sm btn-icon panel-grid-rail-toggle-btn btn-active" type="button" aria-pressed="true" title="Switch view controls to top toolbar" aria-label="Switch view controls to top toolbar" data-i18n-title="panel.gridRail.switchToToolbarTitle" data-i18n-aria-label="panel.gridRail.switchToToolbarTitle">
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="2" y="2.5" width="12" height="11" rx="1.75"></rect>
+                  <path d="M5.75 2.5v11"></path>
+                </svg>
+              </button>
+            </div>
+            <div id="dataIoToolbarCluster" class="panel-data-io-cluster" hidden>
+              <span class="panel-toolbar-sep" aria-hidden="true"></span>
+              <span class="panel-io-break" aria-hidden="true"></span>
+            </div>
           </div>
 
           <!-- Server-side WHERE / ORDER BY bar -->
@@ -563,15 +595,15 @@
             <button id="addRowBtn" class="btn btn-sm" type="button" title="Stage new row" data-i18n="panel.data.addRowBtn" data-i18n-title="panel.data.addRowTitle">+ Row</button>
             <button id="delRowBtn" class="btn btn-sm btn-danger" type="button" title="Mark selected row deleted" data-i18n="panel.data.delRowBtn" data-i18n-title="panel.data.delRowTitle">&minus; Row</button>
             <button id="cloneRowBtn" class="btn btn-sm" type="button" title="Clone Row" aria-label="Clone Row" data-i18n="panel.data.cloneBtn" data-i18n-title="panel.data.cloneTitle" data-i18n-aria-label="panel.data.cloneTitle">Clone</button>
-            <button id="inspectCellBtn" class="btn btn-sm" type="button" disabled title="Inspect or edit selected cell value" data-i18n="panel.data.editCellBtn" data-i18n-title="panel.data.editCellTitle">Edit Cell</button>
+            <span class="panel-stage-break" aria-hidden="true"></span>
             <button id="dmlPreviewBtn" class="btn btn-sm" type="button" title="Preview staged DML statements" data-i18n="panel.data.dmlPreviewBtn" data-i18n-title="panel.data.dmlPreviewTitle">DML Preview</button>
-            <button id="submitChangesBtn" class="btn btn-primary btn-sm" type="button" data-i18n="panel.data.submitBtnZero" disabled>Submit [0]</button>
             <button id="revertChangesBtn" class="btn btn-ghost btn-sm" type="button" data-i18n="panel.data.revertBtn" disabled>Revert</button>
+            <button id="submitChangesBtn" class="btn btn-primary btn-sm" type="button" data-i18n="panel.data.submitBtnZero" disabled>Submit [0]</button>
           </div>
         </div>
 
         <div id="dataReadOnlyNotice" class="banner warn" hidden>
-          <span id="dataReadOnlyText" class="banner-text" data-i18n="panel.data.roNoticeDefault">Read-Only mode active — data modifications are disabled.</span>
+          <span id="dataReadOnlyText" class="banner-text" data-i18n="panel.data.roNoticeDefault">Read-Only mode active — client-side write guard enabled; SQL functions may still have side effects, so production use requires a read-only database account.</span>
         </div>
 
         <div id="dataRemoteChangeBanner" class="banner warn" hidden>
@@ -587,8 +619,81 @@
           <div class="empty-desc" data-i18n="panel.data.noTableDesc">Select a table in Explorer to browse rows, filter with WHERE/ORDER BY, stage batch edits, transpose columns, or export data.</div>
         </div>
 
-        <div id="dataGridWrap" class="grid-wrap" tabindex="0" title="Ctrl + Scroll to pan horizontally" data-i18n-title="panel.data.panHorizTitle" hidden>
-          <table id="dataTable" class="data-table"></table>
+        <div id="dataGridStage" class="panel-grid-stage" hidden>
+          <div id="panelGridViewRail" class="panel-grid-view-rail" role="toolbar" aria-label="Grid view controls" data-i18n-aria-label="panel.gridRail.ariaLabel">
+            <button id="tableViewBtn" class="btn btn-sm panel-grid-rail-btn btn-active" type="button" aria-pressed="true" title="Table grid view" aria-label="Table" data-i18n-title="panel.gridRail.tableViewTitle" data-i18n-aria-label="panel.gridRail.tableView">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2" y="2.5" width="12" height="11" rx="1.75"></rect>
+                <path d="M2 6.25h12M6 6.25v7.25"></path>
+              </svg>
+              <span class="rail-btn-label" data-i18n="panel.gridRail.tableView">Table</span>
+            </button>
+            <div class="panel-grid-rail-sep" aria-hidden="true"></div>
+            <button id="transposeBtn" class="btn btn-sm panel-grid-rail-btn" type="button" aria-pressed="false" title="Transpose rows and columns" aria-label="Transpose" data-i18n-title="panel.data.transposeTitle" data-i18n-aria-label="panel.data.transpose">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="17 1 21 5 17 9"></polyline>
+                <path d="M3 11V9a4 4 0 0 1 4-4h14"></path>
+                <polyline points="7 23 3 19 7 15"></polyline>
+                <path d="M21 13v2a4 4 0 0 1-4 4H3"></path>
+              </svg>
+              <span class="rail-btn-label" data-i18n="panel.data.transpose">Transpose</span>
+            </button>
+            <button id="inspectCellBtn" class="btn btn-sm panel-grid-rail-btn" type="button" disabled aria-pressed="false" title="Inspect or edit selected cell value" aria-label="Edit Cell" data-i18n-title="panel.data.editCellTitle" data-i18n-aria-label="panel.data.editCellBtn">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2" y="2.5" width="12" height="11" rx="1.75"></rect>
+                <path d="M9.75 2.5v11M4.5 6.25h2.75M4.5 9.25h2.75"></path>
+              </svg>
+              <span class="rail-btn-label" data-i18n="panel.data.editCellBtn">Edit Cell</span>
+            </button>
+            <button id="editTableStructureBtn" class="btn btn-sm panel-grid-rail-btn" type="button" aria-pressed="false" title="Edit Table Structure (ALTER TABLE)" aria-label="Edit Table" data-i18n-title="panel.data.editTableTitle" data-i18n-aria-label="panel.data.editTable">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 4.5h10M3 8h5.25M3 11.5h4.25"></path>
+                <path d="m10.75 11.75 2.75-2.75a1.1 1.1 0 0 1 1.55 1.55l-2.75 2.75-2.05.5.5-2.05z"></path>
+              </svg>
+              <span class="rail-btn-label" data-i18n="panel.data.editTable">Edit Table</span>
+            </button>
+            <div id="panelGridRailIoSep" class="panel-grid-rail-sep" aria-hidden="true"></div>
+            <button id="dataColsBtn" class="btn btn-sm panel-grid-rail-btn" type="button" title="Show, hide, or pin columns" aria-label="Columns" data-i18n-title="panel.data.columnsBtnTitle" data-i18n-aria-label="panel.data.columnsBtn">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2" y="2.5" width="12" height="11" rx="1.75"></rect>
+                <path d="M6 2.5v11M10 2.5v11"></path>
+              </svg>
+              <span class="rail-btn-label" data-i18n="panel.data.columnsBtn">Columns</span>
+            </button>
+            <button id="importDataBtn" class="btn btn-sm panel-grid-rail-btn" type="button" title="Import CSV/JSON/TSV into this table in Full Studio" aria-label="Import" data-i18n-title="panel.data.importTitle" data-i18n-aria-label="panel.data.importBtn">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M2 8h7.5M6.75 5.25 9.5 8l-2.75 2.75"></path>
+                <path d="M9.5 2.75h2.75A1.75 1.75 0 0 1 14 4.5v7a1.75 1.75 0 0 1-1.75 1.75H9.5"></path>
+              </svg>
+              <span class="rail-btn-label" data-i18n="panel.data.importBtn">Import</span>
+            </button>
+            <div id="exportRailSlot" class="panel-grid-rail-btn panel-export-rail-slot">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M7 9 13.25 2.75M9.5 2.75h3.75v3.75"></path>
+                <path d="M13 9v3a1.75 1.75 0 0 1-1.75 1.75h-7A1.75 1.75 0 0 1 2.5 12V5a1.75 1.75 0 0 1 1.75-1.75h3"></path>
+              </svg>
+              <select id="exportFormatSelect" class="select panel-export-rail-select" aria-label="Export Format (Current Page)" title="Copy Current Page as..." data-i18n-aria-label="panel.data.exportFormatAria" data-i18n-title="panel.data.exportTitle">
+                <option value="" data-i18n="panel.data.exportPlaceholder">Export...</option>
+                <option value="sql-insert" data-i18n-ignore="Export format identifier SQL INSERT">SQL INSERT</option>
+                <option value="sql-update" data-i18n-ignore="Export format identifier SQL UPDATE">SQL UPDATE</option>
+                <option value="json" data-i18n-ignore="Export format identifier JSON">JSON</option>
+                <option value="ndjson" data-i18n-ignore="Export format identifier NDJSON">NDJSON</option>
+                <option value="csv" data-i18n-ignore="Export format identifier CSV">CSV</option>
+                <option value="tsv" data-i18n-ignore="Export format identifier TSV">TSV</option>
+                <option value="markdown" data-i18n-ignore="Export format identifier Markdown">Markdown</option>
+              </select>
+            </div>
+            <button id="downloadDataBtn" class="btn btn-sm panel-grid-rail-btn" type="button" title="Download Current Page as file" aria-label="Download" data-i18n-title="panel.data.downloadTitle" data-i18n-aria-label="panel.data.downloadBtn">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M8 2.25v7.5M4.75 6.75 8 10l3.25-3.25"></path>
+                <path d="M2.5 11.25v1.25A1.5 1.5 0 0 0 4 14h8a1.5 1.5 0 0 0 1.5-1.5v-1.25"></path>
+              </svg>
+              <span class="rail-btn-label" data-i18n="panel.data.downloadBtn">Download</span>
+            </button>
+          </div>
+          <div id="dataGridWrap" class="grid-wrap" tabindex="0" title="Ctrl + Scroll to pan horizontally" data-i18n-title="panel.data.panHorizTitle" hidden>
+            <table id="dataTable" class="data-table"></table>
+          </div>
         </div>
 
         <div id="dataFooter" class="tab-footer-safe" hidden>
@@ -677,20 +782,55 @@
           data-i18n-title="panel.sql.resizerTitle"
         ></div>
 
-        <div class="toolbar-row" style="justify-content: space-between;">
-          <div class="toolbar-row">
-            <button id="runSqlBtn" class="btn btn-primary btn-sm" type="button" data-i18n="panel.sql.executeBtn">Execute (Ctrl+Enter)</button>
-            <button id="runAllSqlBtn" class="btn btn-sm" type="button" data-i18n="panel.sql.runAllBtn">Run All</button>
-            <button id="explainSqlBtn" class="btn btn-sm" type="button" data-i18n="panel.sql.explainBtn">Explain</button>
-            <button id="formatSqlBtn" class="btn btn-sm" type="button" title="Format SQL (Shift+Alt+F)" data-i18n="panel.sql.formatBtn" data-i18n-title="panel.sql.formatTitle">Format</button>
-            <button id="cancelSqlBtn" class="btn btn-danger btn-sm" type="button" data-i18n="common.cancel" hidden>Cancel</button>
-            <button id="toggleHistoryBtn" class="btn btn-ghost btn-sm" type="button" data-i18n="panel.sql.historyBtn">History</button>
-            <button id="sqlAiBtn" class="btn btn-ghost btn-sm datanoa-ai-toolbar-btn tone-neutral" type="button" title="Configure AI SQL Assistant" data-i18n-title="panel.sql.aiButton.title" data-i18n-ignore="Dynamic AI status badge rendered by panel-sql.js">AI · Off</button>
+        <div class="sql-toolbar-stack">
+          <div class="toolbar-row sql-toolbar-primary">
+            <div class="toolbar-row sql-exec-group">
+              <button id="runSqlBtn" class="btn btn-primary btn-sm" type="button" data-i18n="panel.sql.executeBtn">Execute (Ctrl+Enter)</button>
+              <button id="runAllSqlBtn" class="btn btn-sm" type="button" data-i18n="panel.sql.runAllBtn">Run All</button>
+              <button id="explainSqlBtn" class="btn btn-sm" type="button" data-i18n="panel.sql.explainBtn">Explain</button>
+              <button id="cancelSqlBtn" class="btn btn-danger btn-sm" type="button" data-i18n="common.cancel" hidden>Cancel</button>
+            </div>
+            <div class="input-group sql-toolbar-meta">
+              <span id="sqlVimModePill" class="datanoa-vim-mode-pill" data-vim-mode="normal" data-i18n-ignore="Dynamic Vim mode indicator" hidden>NORMAL</span>
+              <span id="sqlMetaBadge" class="badge badge-neutral" hidden></span>
+              <div id="sqlTxMount" class="sql-tx-mount"></div>
+            </div>
           </div>
-          <div class="input-group">
-            <span id="sqlVimModePill" class="datanoa-vim-mode-pill" data-vim-mode="normal" data-i18n-ignore="Dynamic Vim mode indicator" hidden>NORMAL</span>
-            <span id="sqlMetaBadge" class="badge badge-neutral" hidden></span>
+          <div class="sql-toolbar-utils">
+            <div class="sql-utils-group sql-utils-left">
+              <button id="formatSqlBtn" class="btn btn-ghost btn-sm sql-util-btn" type="button" title="Format SQL (Shift+Alt+F)" data-i18n-title="panel.sql.formatTitle">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <line x1="21" y1="6" x2="3" y2="6"></line>
+                  <line x1="15" y1="12" x2="3" y2="12"></line>
+                  <line x1="17" y1="18" x2="3" y2="18"></line>
+                </svg>
+                <span data-i18n="panel.sql.formatBtn">Format</span>
+              </button>
+              <button id="findSqlBtn" class="btn btn-ghost btn-sm sql-util-btn" type="button" title="Find &amp; Replace in SQL (Ctrl+F / Ctrl+H)" data-i18n-title="panel.sql.findTitle">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="7"></circle>
+                  <line x1="20" y1="20" x2="16.2" y2="16.2"></line>
+                </svg>
+                <span data-i18n="panel.sql.findBtn">Find</span>
+              </button>
+            </div>
+            <div class="sql-utils-group sql-utils-right">
+              <button id="toggleHistoryBtn" class="btn btn-ghost btn-sm sql-util-btn" type="button">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9"></circle>
+                  <polyline points="12 7 12 12 15.5 14"></polyline>
+                </svg>
+                <span data-i18n="panel.sql.historyBtn">History</span>
+              </button>
+              <button id="savedQueriesBtn" class="btn btn-ghost btn-sm sql-util-btn" type="button" title="Saved Queries / SQL Snippets" data-i18n-title="panel.sql.savedTitle">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path>
+                </svg>
+                <span data-i18n="panel.sql.savedBtn">Saved</span>
+              </button>
+            </div>
           </div>
+          <div id="sqlTxTrayMount" class="sql-tx-tray-mount" hidden></div>
         </div>
 
         <!-- Collapsible Query History Drawer -->
@@ -727,8 +867,34 @@
 
         <div id="sqlAiFixPanel" class="datanoa-ai-fix-panel" hidden></div>
 
+        <div id="sqlResultFilterBar" class="sql-result-filter-bar" hidden>
+          <input id="sqlResultFilterInput" class="input sql-result-filter-input" type="search" aria-label="Filter SQL result rows" placeholder="Filter result rows..." data-i18n-aria-label="panel.sql.resultFilterAria" data-i18n-placeholder="panel.sql.resultFilterPlaceholder" />
+          <span id="sqlResultFilterCount" class="badge badge-neutral" hidden></span>
+          <button id="sqlResultFilterClearBtn" class="btn btn-ghost btn-icon btn-sm" type="button" aria-label="Clear SQL result filter" data-i18n-aria-label="panel.sql.resultFilterClearAria" hidden>&times;</button>
+        </div>
+
         <div id="sqlResultWrap" class="grid-wrap" tabindex="0" title="Ctrl + Scroll to pan horizontally" data-i18n-title="panel.data.panHorizTitle" hidden>
           <table id="sqlResultTable" class="data-table"></table>
+        </div>
+
+        <div id="sqlValueInspectorDrawer" class="inline-drawer sql-value-inspector-drawer" hidden>
+          <div class="drawer-head">
+            <div class="input-group" style="min-width: 0; flex: 1;">
+              <span id="sqlInspectorTitle" class="drawer-title" data-i18n="panel.sql.inspectorTitle">Cell Value Inspector</span>
+              <span id="sqlInspectorNullBadge" class="badge badge-warn" data-i18n-ignore="SQL literal badge NULL" hidden>NULL</span>
+              <span id="sqlInspectorJsonBadge" class="badge badge-ok" data-i18n-ignore="Format badge JSON" hidden>JSON</span>
+            </div>
+            <button id="sqlInspectorCloseBtn" class="btn btn-ghost btn-sm" type="button" aria-label="Close SQL Cell Inspector" data-i18n-aria-label="panel.sql.inspectorCloseAria">&times;</button>
+          </div>
+          <textarea id="sqlInspectorText" class="textarea sql-inspector-textarea" readonly spellcheck="false" aria-label="SQL cell value preview (read-only)" data-i18n-aria-label="panel.sql.inspectorTextareaAria"></textarea>
+          <div class="inspector-meta-row">
+            <span id="sqlInspectorMetaCount" data-i18n="panel.inspector.metaCountDefault">0 chars · 1 line</span>
+            <div class="input-group" style="gap: 4px;">
+              <button id="sqlInspectorFormatJsonBtn" class="btn btn-sm" type="button" data-i18n="panel.inspector.formatJsonBtn" hidden>Format JSON</button>
+              <button id="sqlInspectorMinifyJsonBtn" class="btn btn-sm" type="button" data-i18n="panel.inspector.minifyJsonBtn" hidden>Minify JSON</button>
+              <button id="sqlInspectorCopyBtn" class="btn btn-sm" type="button" data-i18n="panel.inspector.copyValueBtn">Copy Value</button>
+            </div>
+          </div>
         </div>
 
         <div id="sqlExplainAiPanel" class="datanoa-ai-explain-panel" hidden></div>
@@ -772,6 +938,14 @@
                 <button id="btnStructApply" class="btn btn-primary btn-sm" type="button" data-i18n="panel.struct.reviewApplyZero" disabled>Review &amp; Apply [0]</button>
               </div>
             </div>
+          </div>
+
+          <div id="structureReadOnlyNote" class="conn-cap-note" role="note" data-tone="info" hidden>
+            <div class="conn-cap-head">
+              <span class="conn-cap-dot" aria-hidden="true"></span>
+              <span id="structureReadOnlyTitle" class="conn-cap-title"></span>
+            </div>
+            <div id="structureReadOnlyDetail" class="conn-cap-detail"></div>
           </div>
 
           <div id="structValidationBanner" class="banner danger" role="alert" hidden>
@@ -1063,6 +1237,306 @@
         <kbd>Ctrl+S</kbd><span data-i18n="panel.shortcuts.submitChanges">Submit Staged Data / Schema Edits</span>
         <kbd>Ctrl+Scroll</kbd><span data-i18n="panel.shortcuts.panGrid">Pan Data Grid Horizontally</span>
         <kbd>Escape</kbd><span data-i18n="panel.shortcuts.closeEscape">Close Active Modal / Cancel Inline Edit</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Local MCP Settings Modal -->
+  <div id="mcpSettingsModal" class="modal-backdrop mcp-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="mcpSettingsTitle" hidden>
+    <div class="modal-card modal-card-wide mcp-modal-card">
+      <div class="drawer-head mcp-modal-head">
+        <div class="mcp-head-left">
+          <svg class="mcp-head-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="6" rx="2"></rect>
+            <rect x="3" y="14" width="18" height="6" rx="2"></rect>
+            <line x1="7" y1="7" x2="7.01" y2="7"></line>
+            <line x1="7" y1="17" x2="7.01" y2="17"></line>
+          </svg>
+          <h3 id="mcpSettingsTitle" class="panel-title" data-i18n="panel.mcp.title">Local MCP Server</h3>
+        </div>
+        <div class="mcp-head-right">
+          <span id="mcpStatusBadge" class="mcp-status mcp-status-off" data-i18n="panel.mcp.statusOff">Off</span>
+          <button id="mcpSettingsCloseBtn" class="btn btn-ghost btn-sm" type="button" data-i18n="common.close">Close</button>
+        </div>
+      </div>
+
+      <div id="mcpSettingsNotice" class="banner" role="status" hidden>
+        <span id="mcpSettingsNoticeText" class="banner-text"></span>
+      </div>
+
+      <div id="mcpTabsBar" class="mcp-tabs" role="tablist" aria-label="Local MCP settings sections" data-i18n-aria-label="panel.mcp.tabsAria">
+        <button id="mcpTabBtnServer" class="mcp-tab is-active" type="button" role="tab" data-mcp-tab="server" aria-selected="true" aria-controls="mcpTabPanelServer" tabindex="0">
+          <span data-i18n="panel.mcp.tabServer">Server</span>
+        </button>
+        <button id="mcpTabBtnConnections" class="mcp-tab" type="button" role="tab" data-mcp-tab="connections" aria-selected="false" aria-controls="mcpTabPanelConnections" tabindex="-1">
+          <span data-i18n="panel.mcp.tabConnections">Connections</span>
+          <span id="mcpTabProfilesCount" class="mcp-tab-count">0</span>
+        </button>
+        <button id="mcpTabBtnClients" class="mcp-tab" type="button" role="tab" data-mcp-tab="clients" aria-selected="false" aria-controls="mcpTabPanelClients" tabindex="-1">
+          <span data-i18n="panel.mcp.tabClients">Clients</span>
+          <span id="mcpTabClientsCount" class="mcp-tab-count">0</span>
+        </button>
+        <button id="mcpTabBtnTools" class="mcp-tab" type="button" role="tab" data-mcp-tab="tools" aria-selected="false" aria-controls="mcpTabPanelTools" tabindex="-1">
+          <span data-i18n="panel.mcp.tabTools">Tools</span>
+          <span id="mcpTabToolsCount" class="mcp-tab-count">13</span>
+        </button>
+      </div>
+
+      <div class="mcp-modal-body">
+        <!-- Tab 1: Server -->
+        <div id="mcpTabPanelServer" class="mcp-tab-panel" role="tabpanel" aria-labelledby="mcpTabBtnServer" data-mcp-panel="server">
+          <section class="conn-details-card mcp-card">
+            <div class="conn-details-head">
+              <span class="conn-details-title" data-i18n="panel.mcp.serverCardTitle">Server &amp; Endpoint</span>
+              <span id="mcpServerBindPill" class="conn-source-pill mcp-bind-pill" data-tone="neutral" data-i18n="panel.mcp.endpointUnavailable">Not active</span>
+            </div>
+            <div class="mcp-server-row">
+              <label class="checkbox-row mcp-enable-toggle">
+                <input id="mcpEnabledCheckbox" type="checkbox" />
+                <span data-i18n="panel.mcp.enableLabel">Enable Local MCP Server</span>
+              </label>
+              <div class="mcp-server-controls">
+                <label class="mcp-port-field">
+                  <span class="field-label" data-i18n="panel.mcp.portLabel">Port</span>
+                  <input id="mcpPortInput" class="input mcp-port-input" type="number" min="1024" max="65535" step="1" aria-label="Local MCP Port" data-i18n-aria-label="panel.mcp.portAria" />
+                </label>
+                <button id="mcpSaveBtn" class="btn btn-primary btn-sm" type="button" data-i18n="common.save">Save</button>
+              </div>
+            </div>
+            <div class="mcp-auto-approve-block">
+              <label class="checkbox-row mcp-auto-approve-toggle">
+                <input id="mcpAutoApproveWritesCheckbox" type="checkbox" />
+                <span data-i18n="panel.mcp.autoApproveLabel">Auto-approve write operations (skip confirmation)</span>
+              </label>
+              <div class="conn-cap-note mcp-auto-approve-warn" role="note" data-tone="warn">
+                <div class="conn-cap-head">
+                  <span class="conn-cap-dot" aria-hidden="true"></span>
+                  <span class="conn-cap-desc" data-i18n="panel.mcp.autoApproveWarn">When enabled, authorized MCP clients can execute write_sql and write_nosql (including DROP, TRUNCATE, and DELETE/UPDATE without WHERE) on Read &amp; Write connections without asking for confirmation.</span>
+                </div>
+              </div>
+            </div>
+            <div class="mcp-endpoint-box">
+              <span class="field-label" data-i18n="panel.mcp.endpointLabel">Endpoint</span>
+              <div class="mcp-copy-row">
+                <code id="mcpEndpointValue" class="mcp-endpoint-code" tabindex="0"></code>
+                <button id="mcpCopyEndpointBtn" class="btn btn-sm mcp-copy-btn" type="button" data-i18n="common.copy" disabled>Copy</button>
+              </div>
+              <p class="mcp-hint" data-i18n="panel.mcp.headerGuide">Configure your MCP client with a protected Authorization: Bearer &lt;token&gt; header pointing to this local endpoint.</p>
+            </div>
+          </section>
+
+          <div class="conn-cap-note mcp-overview-note" role="note" data-tone="info">
+            <div class="conn-cap-head">
+              <span class="conn-cap-dot" aria-hidden="true"></span>
+              <span class="conn-cap-title" data-i18n="panel.mcp.overviewTitle">Loopback-Only Local MCP Server</span>
+            </div>
+            <ul class="mcp-overview-list">
+              <li id="mcpOverviewAuthLi" data-i18n="panel.mcp.overviewAuth">Binds only to 127.0.0.1 over local HTTP POST /mcp with per-client Bearer token auth.</li>
+              <li id="mcpOverviewPoliciesLi" data-i18n="panel.mcp.overviewPolicies">Access policies: Blocked denies access; Read-Only allows schema &amp; reads; Read &amp; Write prompts in Side Panel or Fullscreen Studio for SQL/NoSQL writes by default (45s timeout), unless Auto-approve is enabled.</li>
+              <li id="mcpOverviewEligibilityLi" data-i18n="panel.mcp.overviewEligibility">Eligible connections: saved global connections across 12 built-in engines (no Workspace Scope pin, SSH tunnel, custom options, or BYOD).</li>
+            </ul>
+            <div class="mcp-compat-block">
+              <div class="mcp-compat-row">
+                <span class="mcp-compat-label" data-i18n="panel.mcp.compatRulesLabel">Required:</span>
+                <div class="mcp-req-chips">
+                  <span class="mcp-req-chip" data-i18n="panel.mcp.compatChipGlobal">Workspace Scope: Global</span>
+                  <span class="mcp-req-chip" data-i18n="panel.mcp.compatChipNoSsh">No SSH Tunnel</span>
+                  <span class="mcp-req-chip" data-i18n="panel.mcp.compatChipNoOptions">Options Empty</span>
+                  <span class="mcp-req-chip" data-i18n="panel.mcp.compatChipSaved">Saved (no ws_*)</span>
+                </div>
+              </div>
+              <div class="mcp-engine-group">
+                <div class="mcp-engine-head">
+                  <span class="mcp-engine-dot is-supported" aria-hidden="true"></span>
+                  <span data-i18n="panel.mcp.compatSupportedHeading">Supported built-in databases (12)</span>
+                </div>
+                <div id="mcpCompatSupportedChips" class="mcp-engine-chips"></div>
+              </div>
+              <div class="mcp-engine-group">
+                <div class="mcp-engine-head">
+                  <span class="mcp-engine-dot is-unsupported" aria-hidden="true"></span>
+                  <span data-i18n="panel.mcp.compatUnsupportedHeading">Unsupported BYOD / local adapters (7)</span>
+                </div>
+                <div id="mcpCompatUnsupportedChips" class="mcp-engine-chips"></div>
+              </div>
+              <div id="mcpNoteDetailsGroup" class="mcp-note-details">
+                <button id="mcpNoteDetailsBtn" class="mcp-note-details-btn" type="button" aria-expanded="false" aria-controls="mcpNoteDetailsBody">
+                  <span class="mcp-note-details-chevron" aria-hidden="true">&#9656;</span>
+                  <span data-i18n="panel.mcp.compatDetailsToggle">Per-engine connection requirements</span>
+                </button>
+                <div id="mcpNoteDetailsBody" class="mcp-note-details-body" hidden>
+                  <ul class="mcp-overview-list">
+                    <li id="mcpCompatRuleNetworkSql" data-i18n="panel.mcp.compatRuleNetworkSql">PostgreSQL, CockroachDB, MySQL, MariaDB, SQL Server, Oracle: require a database name (ClickHouse allows empty); port 1–65535.</li>
+                    <li id="mcpCompatRuleSqlite" data-i18n="panel.mcp.compatRuleSqlite">SQLite: requires a local absolute file path (no UNC // or \\ paths).</li>
+                    <li id="mcpCompatRuleCloud" data-i18n="panel.mcp.compatRuleCloud">LibSQL / Turso &amp; Cloudflare D1: require verified HTTPS with an Auth Token (or 127.0.0.1 loopback rules; D1 requires HTTPS + CA cert and a database UUID, not a name).</li>
+                    <li id="mcpCompatRuleNosql" data-i18n="panel.mcp.compatRuleNosql">MongoDB &amp; Redis: MongoDB requires a database name (&lt;= 63 chars); Redis uses DB 0–15 and requires a password outside localhost.</li>
+                  </ul>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div id="mcpGuideGroup" class="conn-collapsible mcp-collapsible is-expanded">
+            <button id="mcpGuideToggleBtn" class="conn-collapsible-head" type="button" aria-expanded="true" aria-controls="mcpGuideBody">
+              <span class="conn-collapsible-chevron" aria-hidden="true">&#9656;</span>
+              <span class="conn-collapsible-title" data-i18n="panel.mcp.guideTitle">Quick Client Config (JSON) &amp; Tools</span>
+              <span class="conn-collapsible-summary" data-i18n="panel.mcp.guideSummary">13 Tools</span>
+            </button>
+            <div id="mcpGuideBody" class="conn-collapsible-body mcp-guide-body">
+              <div class="mcp-snippet-head">
+                <span class="field-label" data-i18n="panel.mcp.snippetLabel">MCP Client Config (mcpServers)</span>
+                <button id="mcpCopyConfigBtn" class="btn btn-sm mcp-copy-btn" type="button" data-i18n="panel.mcp.copyJsonBtn">Copy JSON</button>
+              </div>
+              <pre id="mcpConfigSnippet" class="code-block mcp-config-snippet" data-i18n-ignore="Live MCP client JSON configuration snippet">{}</pre>
+              <ul class="mcp-guide-rules">
+                <li data-i18n="panel.mcp.guideToolsRule">Exposes 13 tools: connection &amp; schema discovery, browse, count, EXPLAIN, read/write SQL, and structured MongoDB/Redis read/write.</li>
+                <li data-i18n="panel.mcp.guideApprovalRule">By default, writes require interactive approval in Side Panel or Fullscreen Studio (45s timeout; denial or expiry triggers a 60s cooldown). Auto-approve is off by default.</li>
+                <li data-i18n="panel.mcp.guideEligibilityRule">Supports 12 built-in engines on saved global connections without Workspace Scope pins, SSH tunnels, or custom options.</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 2: Connections -->
+        <div id="mcpTabPanelConnections" class="mcp-tab-panel" role="tabpanel" aria-labelledby="mcpTabBtnConnections" data-mcp-panel="connections" hidden>
+          <section class="conn-details-card mcp-card">
+            <div class="conn-details-head">
+              <span class="conn-details-title" data-i18n="panel.mcp.profilesTitle">Connection Access Policy</span>
+              <span id="mcpProfilesCountPill" class="conn-source-pill mcp-count-pill" data-tone="neutral">0 / 0</span>
+            </div>
+            <div class="mcp-caption-row">
+              <p class="mcp-hint mcp-card-caption" data-i18n="panel.mcp.profilesCaption">Set per-connection access before assigning connections to MCP clients.</p>
+              <button id="mcpViewCompatBtn" class="mcp-link-btn" type="button" data-i18n="panel.mcp.viewCompatBtn">Supported DBs (12 / 7)</button>
+            </div>
+            <div class="mcp-search-row">
+              <input id="mcpProfilesSearchInput" class="input mcp-search-input" type="search" autocomplete="off" placeholder="Search by name, folder, or engine" aria-label="Search connections" data-i18n-placeholder="panel.mcp.searchConnectionsPlaceholder" data-i18n-aria-label="panel.mcp.searchConnectionsAria" />
+              <button id="mcpProfilesToggleFoldersBtn" class="btn btn-ghost mcp-folder-toggle-all-btn" type="button" data-i18n="panel.mcp.collapseAllFolders" hidden>Collapse All</button>
+            </div>
+            <div id="mcpProfilesList" class="mcp-list"></div>
+          </section>
+        </div>
+
+        <!-- Tab 3: Clients -->
+        <div id="mcpTabPanelClients" class="mcp-tab-panel" role="tabpanel" aria-labelledby="mcpTabBtnClients" data-mcp-panel="clients" hidden>
+          <div id="mcpTokenRevealBox" class="mcp-token-box" role="region" aria-labelledby="mcpTokenRevealTitle" hidden>
+            <div class="drawer-head mcp-token-head">
+              <span id="mcpTokenRevealTitle" class="field-label mcp-token-title" data-i18n="panel.mcp.tokenOnceTitle">Client Token (Shown Once)</span>
+              <div class="mcp-token-actions">
+                <button id="mcpTokenCopyBtn" class="btn btn-primary btn-sm" type="button" data-i18n="panel.mcp.copyTokenBtn">Copy Token</button>
+                <button id="mcpTokenDismissBtn" class="btn btn-ghost btn-sm" type="button" data-i18n="common.dismiss">Dismiss</button>
+              </div>
+            </div>
+            <p class="mcp-hint" data-i18n="panel.mcp.tokenOnceWarn">Select and copy this token now. It is never stored or displayed again after closing.</p>
+            <code id="mcpTokenValue" class="mcp-token-value" tabindex="0" role="textbox" aria-readonly="true" aria-label="Generated MCP client token" data-i18n-aria-label="panel.mcp.tokenValueAria"></code>
+          </div>
+
+          <div class="conn-quick-card mcp-create-client">
+            <div class="mcp-subcard-title" data-i18n="panel.mcp.createClientSubTitle">New MCP Client</div>
+            <label class="field">
+              <span class="field-label" data-i18n="panel.mcp.clientLabelField">Client Name</span>
+              <input id="mcpClientLabelInput" class="input" type="text" maxlength="80" autocomplete="off" placeholder="e.g. Local Coding Agent" data-i18n-placeholder="panel.mcp.clientLabelPlaceholder" />
+            </label>
+            <div class="field">
+              <div class="mcp-field-head">
+                <span class="field-label" data-i18n="panel.mcp.allowedProfilesLabel">Allowed Connections</span>
+                <div class="mcp-field-actions">
+                  <button id="mcpClientSelectAllBtn" class="btn btn-ghost mcp-select-all-btn" type="button" data-i18n="panel.mcp.selectAll">Select All</button>
+                  <span id="mcpClientSelectedPill" class="conn-source-pill mcp-count-pill" data-tone="neutral" hidden></span>
+                </div>
+              </div>
+              <div class="mcp-search-row">
+                <input id="mcpClientProfilesSearchInput" class="input mcp-search-input" type="search" autocomplete="off" placeholder="Filter connections" aria-label="Filter allowed connections by name, folder, or engine" data-i18n-placeholder="panel.mcp.searchClientProfilesPlaceholder" data-i18n-aria-label="panel.mcp.searchClientProfilesAria" />
+                <button id="mcpClientToggleFoldersBtn" class="btn btn-ghost mcp-folder-toggle-all-btn" type="button" data-i18n="panel.mcp.collapseAllFolders" hidden>Collapse All</button>
+              </div>
+              <div id="mcpClientProfilesList" class="mcp-check-list"></div>
+              <p id="mcpClientProfilesHint" class="mcp-hint" data-i18n="panel.mcp.clientEligibleHint">Only eligible connections set to Read-Only or Read &amp; Write can be selected. Blocked or unsupported connections are disabled.</p>
+            </div>
+            <div class="mcp-create-actions">
+              <button id="mcpCreateClientBtn" class="btn btn-primary btn-sm" type="button" data-i18n="panel.mcp.createClientBtn">Create Client</button>
+            </div>
+          </div>
+
+          <section class="conn-details-card mcp-card">
+            <div class="conn-details-head">
+              <span class="conn-details-title" data-i18n="panel.mcp.clientsTitle">MCP Clients</span>
+              <span id="mcpClientsCountPill" class="conn-source-pill mcp-count-pill" data-tone="neutral">0 / 32</span>
+            </div>
+            <div id="mcpClientsList" class="mcp-list"></div>
+          </section>
+        </div>
+
+        <!-- Tab 4: Tools -->
+        <div id="mcpTabPanelTools" class="mcp-tab-panel" role="tabpanel" aria-labelledby="mcpTabBtnTools" data-mcp-panel="tools" hidden>
+          <section class="conn-details-card mcp-card">
+            <div class="conn-details-head">
+              <span class="conn-details-title" data-i18n="panel.mcp.tabTools">Tools</span>
+              <span id="mcpToolsCountPill" class="conn-source-pill mcp-count-pill" data-tone="neutral">13</span>
+            </div>
+            <p class="mcp-hint mcp-card-caption" data-i18n="panel.mcp.toolsCaption">Tools exposed to MCP clients. Writes ask for approval unless you explicitly enable Auto-approve write operations.</p>
+            <div class="mcp-tools-toolbar">
+              <input id="mcpToolsSearchInput" class="input mcp-search-input mcp-tools-search" type="search" autocomplete="off" placeholder="Search tools" aria-label="Search MCP tools by name or description" data-i18n-placeholder="panel.mcp.searchToolsPlaceholder" data-i18n-aria-label="panel.mcp.searchToolsAria" />
+              <div id="mcpToolsFilterGroup" class="mcp-tool-filters" role="group" aria-label="Filter tools by category" data-i18n-aria-label="panel.mcp.toolsFilterAria">
+                <button class="mcp-filter-pill is-active" type="button" data-mcp-tool-cat="all" aria-pressed="true" data-i18n="panel.mcp.toolsFilterAll">All</button>
+                <button class="mcp-filter-pill" type="button" data-mcp-tool-cat="catalog" aria-pressed="false" data-i18n="panel.mcp.toolsFilterCatalog">Catalog</button>
+                <button class="mcp-filter-pill" type="button" data-mcp-tool-cat="read" aria-pressed="false" data-i18n="panel.mcp.modeRead">Read</button>
+                <button class="mcp-filter-pill" type="button" data-mcp-tool-cat="write" aria-pressed="false" data-i18n="panel.mcp.modeWrite">Write</button>
+              </div>
+            </div>
+            <div id="mcpToolsList" class="mcp-tools-list"></div>
+          </section>
+        </div>
+      </div>
+
+      <div class="mcp-modal-footer">
+        <span class="mcp-footer-meta" data-i18n="panel.mcp.footerSecurityMeta">127.0.0.1 &middot; Local HTTP &middot; Bearer Auth</span>
+        <button id="mcpModalDoneBtn" class="btn btn-sm" type="button" data-i18n="common.close">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Local MCP Operation Approval Modal -->
+  <div id="mcpApprovalModal" class="modal-backdrop mcp-modal-backdrop" role="alertdialog" aria-modal="true" aria-labelledby="mcpApprovalTitle" hidden>
+    <div class="modal-card modal-card-wide mcp-approval-card">
+      <div class="drawer-head mcp-modal-head">
+        <div class="mcp-head-left">
+          <svg class="mcp-head-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+            <polyline points="9 12 11 14 15 10"></polyline>
+          </svg>
+          <h3 id="mcpApprovalTitle" class="panel-title" data-i18n="panel.mcp.approvalTitle">MCP Access Approval</h3>
+        </div>
+        <span id="mcpApprovalModeBadge" class="mcp-mode-pill mcp-mode-read"></span>
+      </div>
+      <div class="mcp-approval-body">
+        <div class="conn-cap-note mcp-approval-note" role="note" data-tone="warn">
+          <div class="conn-cap-head">
+            <span class="conn-cap-dot" aria-hidden="true"></span>
+            <span class="conn-cap-detail" data-i18n="panel.mcp.approvalOnceHint">Applies only to this single operation (45s approval window).</span>
+          </div>
+        </div>
+        <div class="conn-details-card mcp-approval-meta-card">
+          <div class="mcp-approval-meta">
+            <div class="mcp-meta-row">
+              <span class="field-label" data-i18n="panel.mcp.approvalClientLabel">Client</span>
+              <span id="mcpApprovalClient" class="mcp-meta-val"></span>
+            </div>
+            <div class="mcp-meta-row">
+              <span class="field-label" data-i18n="panel.mcp.approvalProfileLabel">Connection</span>
+              <span id="mcpApprovalProfile" class="mcp-meta-val"></span>
+            </div>
+          </div>
+        </div>
+        <div class="conn-details-card mcp-preview-field">
+          <div class="conn-details-head">
+            <span class="conn-details-title" data-i18n="panel.mcp.approvalPreviewLabel">Operation Preview</span>
+          </div>
+          <pre id="mcpApprovalPreview" class="code-block mcp-approval-preview"></pre>
+        </div>
+        <div id="mcpApprovalError" class="banner danger" role="alert" hidden></div>
+      </div>
+      <div class="modal-actions mcp-modal-footer mcp-approval-actions">
+        <button id="mcpApprovalDenyBtn" class="btn btn-sm" type="button" data-i18n="panel.mcp.approvalDeny">Deny</button>
+        <button id="mcpApprovalApproveBtn" class="btn btn-sm btn-primary" type="button" data-i18n="panel.mcp.approvalApprove">Approve</button>
       </div>
     </div>
   </div>

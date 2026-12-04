@@ -497,6 +497,38 @@ export const EDITOR_BASE_STYLE = `
     padding: 0 8px;
   }
 
+  .datanoa-btn-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    min-width: 24px;
+    padding: 0;
+  }
+
+  .datanoa-grid-collapse-btn {
+    color: var(--muted);
+  }
+
+  .datanoa-grid-collapse-btn:hover:not(:disabled) {
+    color: var(--text);
+  }
+
+  .datanoa-grid-collapse-btn svg {
+    transition: transform 140ms ease;
+    flex-shrink: 0;
+  }
+
+  .datanoa-grid-collapse-btn[aria-expanded='false'] svg {
+    transform: rotate(180deg);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .datanoa-grid-collapse-btn svg {
+      transition: none;
+    }
+  }
+
   .datanoa-conn-cluster .datanoa-add-conn-btn,
   .datanoa-conn-cluster .datanoa-edit-conn-btn {
     height: 26px;
@@ -644,6 +676,13 @@ export const EDITOR_BASE_STYLE = `
     padding: 0 6px;
   }
 
+  .datanoa-select-sm.datanoa-export-select {
+    width: 96px;
+    min-width: 86px;
+    max-width: 108px;
+    text-overflow: ellipsis;
+  }
+
   .datanoa-select:focus {
     border-color: var(--accent-ring);
   }
@@ -681,6 +720,13 @@ export const EDITOR_BASE_STYLE = `
     width: 100%;
     min-width: 0;
     height: 28px;
+  }
+
+  .datanoa-struct-grid .datanoa-custom-select-trigger {
+    width: 100%;
+    min-width: 0;
+    height: 26px;
+    font-family: var(--mono-font);
   }
 
   .datanoa-custom-select-trigger:hover:not(:disabled) {
@@ -786,6 +832,7 @@ export const EDITOR_BASE_STYLE = `
     position: relative;
     display: flex;
     align-items: center;
+    flex-shrink: 0;
     gap: 8px;
     width: 100%;
     min-height: 28px;
@@ -845,6 +892,7 @@ export const EDITOR_BASE_STYLE = `
     position: relative;
     display: flex;
     align-items: center;
+    flex-shrink: 0;
     gap: 8px;
     width: 100%;
     min-height: 32px;
@@ -1233,6 +1281,13 @@ export const EDITOR_BASE_STYLE = `
     font-size: 12px;
   }
 
+  .datanoa-table-topbar .datanoa-topbar-schema-wrap .datanoa-custom-select-trigger {
+    flex: 0 1 auto;
+    min-width: 76px;
+    max-width: 150px;
+    height: 24px;
+  }
+
   .datanoa-topbar-filter-wrap {
     display: inline-flex;
     align-items: center;
@@ -1419,12 +1474,14 @@ export const EDITOR_BASE_STYLE = `
   .datanoa-topbar-group {
     display: flex;
     flex-direction: column;
+    flex-shrink: 0;
     gap: 2px;
   }
 
   .datanoa-topbar-group-header {
     display: flex;
     align-items: center;
+    flex-shrink: 0;
     gap: 8px;
     width: 100%;
     min-height: 28px;
@@ -1485,6 +1542,7 @@ export const EDITOR_BASE_STYLE = `
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-shrink: 0;
     gap: 8px;
     width: 100%;
     min-width: 0;
@@ -1498,7 +1556,7 @@ export const EDITOR_BASE_STYLE = `
     font-size: 12px;
     text-align: left;
     cursor: pointer;
-    transition: background 140ms cubic-bezier(0.22, 1, 0.36, 1), border-color 140ms cubic-bezier(0.22, 1, 0.36, 1);
+    transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1), border-color 140ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   .datanoa-topbar-popover-item:hover {
@@ -1506,10 +1564,30 @@ export const EDITOR_BASE_STYLE = `
   }
 
   .datanoa-topbar-popover-item.active {
-    background: color-mix(in srgb, var(--info) 16%, transparent);
-    border-color: color-mix(in srgb, var(--info) 52%, transparent);
-    color: color-mix(in srgb, var(--info) 60%, var(--text));
+    background: color-mix(in srgb, var(--info) 11%, var(--raised));
+    border-color: color-mix(in srgb, var(--info) 20%, var(--border));
+    color: color-mix(in srgb, var(--info) 36%, var(--text));
     font-weight: 600;
+  }
+
+  .datanoa-topbar-popover-item.active .datanoa-object-kind-badge.datanoa-kind-table {
+    color: color-mix(in srgb, var(--info) 42%, var(--text));
+    background: color-mix(in srgb, var(--info) 10%, transparent);
+    border-color: color-mix(in srgb, var(--info) 18%, transparent);
+  }
+
+  html.light .datanoa-topbar-popover-item.active,
+  body.light .datanoa-topbar-popover-item.active {
+    background: color-mix(in srgb, var(--info) 10%, var(--surface));
+    border-color: color-mix(in srgb, var(--info) 22%, var(--border));
+    color: color-mix(in srgb, var(--info) 70%, var(--text));
+  }
+
+  html.light .datanoa-topbar-popover-item.active .datanoa-object-kind-badge.datanoa-kind-table,
+  body.light .datanoa-topbar-popover-item.active .datanoa-object-kind-badge.datanoa-kind-table {
+    color: color-mix(in srgb, var(--info) 72%, var(--text));
+    background: color-mix(in srgb, var(--info) 8%, transparent);
+    border-color: color-mix(in srgb, var(--info) 18%, transparent);
   }
 
   .datanoa-topbar-popover-item-name {
@@ -1555,6 +1633,12 @@ export const EDITOR_BASE_STYLE = `
     flex-wrap: nowrap;
     gap: 6px;
     min-width: 0;
+  }
+
+  .datanoa-sidebar-controls .datanoa-custom-select-trigger {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 25px;
   }
 
   .datanoa-schema-select {
@@ -1644,6 +1728,8 @@ export const EDITOR_BASE_STYLE = `
   .datanoa-sidebar-group-items {
     display: flex;
     flex-direction: column;
+    gap: 2px;
+    padding: 2px 6px 4px;
   }
 
   .datanoa-object-kind-badge {
@@ -1723,15 +1809,129 @@ export const EDITOR_BASE_STYLE = `
     justify-content: space-between;
   }
 
+  .datanoa-sidebar-entry {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .datanoa-sidebar-row {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    width: 100%;
+    height: 28px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: transparent;
+    transition:
+      background-color 140ms cubic-bezier(0.22, 1, 0.36, 1),
+      border-color 140ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .datanoa-sidebar-row:hover {
+    background: var(--hover);
+    border-color: color-mix(in srgb, var(--border) 65%, transparent);
+  }
+
+  .datanoa-sidebar-row.active,
+  .datanoa-sidebar-row:has(> .datanoa-sidebar-item.active) {
+    background: color-mix(in srgb, var(--info) 11%, var(--raised));
+    border-color: color-mix(in srgb, var(--info) 20%, var(--border));
+  }
+
+  .datanoa-sidebar-row.active:hover,
+  .datanoa-sidebar-row:has(> .datanoa-sidebar-item.active):hover {
+    background: color-mix(in srgb, var(--info) 15%, var(--raised));
+    border-color: color-mix(in srgb, var(--info) 30%, var(--border));
+  }
+
+  html.light .datanoa-sidebar-row.active,
+  body.light .datanoa-sidebar-row.active,
+  html.light .datanoa-sidebar-row:has(> .datanoa-sidebar-item.active),
+  body.light .datanoa-sidebar-row:has(> .datanoa-sidebar-item.active) {
+    background: color-mix(in srgb, var(--info) 10%, var(--surface));
+    border-color: color-mix(in srgb, var(--info) 22%, var(--border));
+  }
+
+  html.light .datanoa-sidebar-row.active:hover,
+  body.light .datanoa-sidebar-row.active:hover,
+  html.light .datanoa-sidebar-row:has(> .datanoa-sidebar-item.active):hover,
+  body.light .datanoa-sidebar-row:has(> .datanoa-sidebar-item.active):hover {
+    background: color-mix(in srgb, var(--info) 14%, var(--surface));
+    border-color: color-mix(in srgb, var(--info) 32%, var(--border));
+  }
+
+  .datanoa-sidebar-row:has(> .datanoa-sidebar-item:focus-visible) {
+    outline: 1.5px solid var(--accent-ring);
+    outline-offset: -1px;
+  }
+
+  .datanoa-sidebar-expand-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: 20px;
+    height: 22px;
+    margin-left: 2px;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--muted-dim);
+    cursor: pointer;
+    transition: color 140ms cubic-bezier(0.22, 1, 0.36, 1), background-color 140ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .datanoa-sidebar-row:hover .datanoa-sidebar-expand-btn {
+    color: var(--muted);
+  }
+
+  .datanoa-sidebar-expand-btn:hover,
+  .datanoa-sidebar-expand-btn:focus-visible {
+    color: var(--text);
+    background: color-mix(in srgb, var(--text) 8%, transparent);
+  }
+
+  .datanoa-sidebar-expand-btn:focus-visible {
+    outline: 1.5px solid var(--accent-ring);
+    outline-offset: 0;
+  }
+
+  .datanoa-sidebar-row.active .datanoa-sidebar-expand-btn,
+  .datanoa-sidebar-row:has(> .datanoa-sidebar-item.active) .datanoa-sidebar-expand-btn {
+    color: color-mix(in srgb, var(--info) 48%, var(--muted));
+  }
+
+  .datanoa-sidebar-row.active .datanoa-sidebar-expand-btn:hover,
+  .datanoa-sidebar-row.active .datanoa-sidebar-expand-btn:focus-visible,
+  .datanoa-sidebar-row:has(> .datanoa-sidebar-item.active) .datanoa-sidebar-expand-btn:hover,
+  .datanoa-sidebar-row:has(> .datanoa-sidebar-item.active) .datanoa-sidebar-expand-btn:focus-visible {
+    color: var(--text);
+    background: color-mix(in srgb, var(--info) 12%, transparent);
+  }
+
+  .datanoa-sidebar-expand-btn.open svg {
+    transform: rotate(90deg);
+  }
+
+  .datanoa-sidebar-expand-btn svg {
+    transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
   .datanoa-sidebar-item {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 6px;
+    flex: 1 1 auto;
+    min-width: 0;
     width: 100%;
-    height: 26px;
-    padding: 0 12px;
+    height: 100%;
+    padding: 0 4px 0 8px;
     border: 0;
+    border-radius: inherit;
     background: transparent;
     color: var(--text);
     font: inherit;
@@ -1741,16 +1941,31 @@ export const EDITOR_BASE_STYLE = `
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    transition: color 140ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
-  .datanoa-sidebar-item:hover {
-    background: var(--hover);
+  .datanoa-sidebar-item:focus-visible {
+    outline: none;
   }
 
+  .datanoa-sidebar-row > .datanoa-sidebar-expand-btn + .datanoa-sidebar-item {
+    padding-left: 4px;
+  }
+
+  .datanoa-sidebar-row.active .datanoa-sidebar-item,
+  .datanoa-sidebar-row:has(> .datanoa-sidebar-item.active) .datanoa-sidebar-item,
   .datanoa-sidebar-item.active {
-    background: color-mix(in srgb, var(--info) 16%, transparent);
-    color: color-mix(in srgb, var(--info) 60%, var(--text));
+    color: color-mix(in srgb, var(--info) 36%, var(--text));
     font-weight: 600;
+  }
+
+  html.light .datanoa-sidebar-row.active .datanoa-sidebar-item,
+  body.light .datanoa-sidebar-row.active .datanoa-sidebar-item,
+  html.light .datanoa-sidebar-row:has(> .datanoa-sidebar-item.active) .datanoa-sidebar-item,
+  body.light .datanoa-sidebar-row:has(> .datanoa-sidebar-item.active) .datanoa-sidebar-item,
+  html.light .datanoa-sidebar-item.active,
+  body.light .datanoa-sidebar-item.active {
+    color: color-mix(in srgb, var(--info) 70%, var(--text));
   }
 
   .datanoa-sidebar-item-name {
@@ -1764,13 +1979,231 @@ export const EDITOR_BASE_STYLE = `
     letter-spacing: 0.01em;
   }
 
+  .datanoa-sidebar-row.active .datanoa-sidebar-item-name,
+  .datanoa-sidebar-row:has(> .datanoa-sidebar-item.active) .datanoa-sidebar-item-name,
   .datanoa-sidebar-item.active .datanoa-sidebar-item-name {
     font-weight: 600;
+  }
+
+  .datanoa-sidebar-item-rows {
+    flex-shrink: 0;
+    min-width: 0;
+    text-align: right;
+    white-space: nowrap;
+    font-family: var(--mono-font);
+    font-size: 10.5px;
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+    color: var(--muted);
+    padding: 2px 4px;
+    border-radius: 4px;
+  }
+
+  .datanoa-sidebar-item-rows[data-count-state="unknown"],
+  .datanoa-sidebar-item-rows[data-count-zero="true"] {
+    color: var(--muted-dim);
+    opacity: 0.65;
+  }
+
+  .datanoa-sidebar-row:hover .datanoa-sidebar-item-rows,
+  .datanoa-sidebar-item:hover .datanoa-sidebar-item-rows {
+    color: var(--text);
+    opacity: 0.85;
+  }
+
+  .datanoa-sidebar-row.active .datanoa-sidebar-item-rows,
+  .datanoa-sidebar-row:has(> .datanoa-sidebar-item.active) .datanoa-sidebar-item-rows,
+  .datanoa-sidebar-item.active .datanoa-sidebar-item-rows {
+    color: color-mix(in srgb, var(--info) 24%, var(--text));
+    opacity: 0.88;
+  }
+
+  .datanoa-sidebar-row.active .datanoa-sidebar-item-rows[data-count-zero="true"],
+  .datanoa-sidebar-row:has(> .datanoa-sidebar-item.active) .datanoa-sidebar-item-rows[data-count-zero="true"],
+  .datanoa-sidebar-item.active .datanoa-sidebar-item-rows[data-count-zero="true"] {
+    opacity: 0.72;
   }
 
   .datanoa-sidebar-item-kind {
     font-family: var(--mono-font);
     flex-shrink: 0;
+    min-width: 32px;
+    text-align: center;
+  }
+
+  .datanoa-sidebar-row.active .datanoa-object-kind-badge.datanoa-kind-table,
+  .datanoa-sidebar-row:has(> .datanoa-sidebar-item.active) .datanoa-object-kind-badge.datanoa-kind-table,
+  .datanoa-sidebar-item.active .datanoa-object-kind-badge.datanoa-kind-table {
+    color: color-mix(in srgb, var(--info) 42%, var(--text));
+    background: color-mix(in srgb, var(--info) 10%, transparent);
+    border-color: color-mix(in srgb, var(--info) 18%, transparent);
+  }
+
+  html.light .datanoa-sidebar-row.active .datanoa-object-kind-badge.datanoa-kind-table,
+  body.light .datanoa-sidebar-row.active .datanoa-object-kind-badge.datanoa-kind-table,
+  html.light .datanoa-sidebar-row:has(> .datanoa-sidebar-item.active) .datanoa-object-kind-badge.datanoa-kind-table,
+  body.light .datanoa-sidebar-row:has(> .datanoa-sidebar-item.active) .datanoa-object-kind-badge.datanoa-kind-table,
+  html.light .datanoa-sidebar-item.active .datanoa-object-kind-badge.datanoa-kind-table,
+  body.light .datanoa-sidebar-item.active .datanoa-object-kind-badge.datanoa-kind-table {
+    color: color-mix(in srgb, var(--info) 72%, var(--text));
+    background: color-mix(in srgb, var(--info) 8%, transparent);
+    border-color: color-mix(in srgb, var(--info) 18%, transparent);
+  }
+
+  .datanoa-sidebar-children {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin: 4px 0 4px 12px;
+    padding-left: 8px;
+    border-left: 1px solid var(--border);
+    min-width: 0;
+  }
+
+  .datanoa-sidebar-col-leaf {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 6px;
+    width: 100%;
+    height: 22px;
+    padding: 0 6px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    font-size: 11.5px;
+    text-align: left;
+    cursor: pointer;
+    min-width: 0;
+  }
+
+  .datanoa-sidebar-col-leaf:hover,
+  .datanoa-sidebar-col-leaf:focus-visible {
+    background: var(--hover);
+  }
+
+  .datanoa-sidebar-col-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .datanoa-sidebar-col-name {
+    font-family: var(--mono-font);
+    font-size: 11.5px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+
+  .datanoa-sidebar-col-key {
+    flex-shrink: 0;
+    font-family: var(--mono-font);
+    font-size: 9.5px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    padding: 0 3px;
+    border-radius: 3px;
+    line-height: 1.3;
+  }
+
+  .datanoa-sidebar-col-key.is-pk {
+    color: var(--warn);
+    background: color-mix(in srgb, var(--warn) 14%, transparent);
+  }
+
+  .datanoa-sidebar-col-key.is-fk {
+    color: var(--info);
+    background: color-mix(in srgb, var(--info) 14%, transparent);
+  }
+
+  .datanoa-sidebar-col-type {
+    flex: 0 1 auto;
+    max-width: 68px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: right;
+    font-family: var(--mono-font);
+    font-size: 10px;
+    color: var(--muted-dim);
+  }
+
+  .datanoa-sidebar-col-type[data-type-tone='string'] {
+    color: var(--info);
+  }
+
+  .datanoa-sidebar-col-type[data-type-tone='number'] {
+    color: var(--ok);
+  }
+
+  .datanoa-sidebar-col-type[data-type-tone='date'] {
+    color: var(--warn);
+  }
+
+  .datanoa-sidebar-col-type[data-type-tone='bool'] {
+    color: color-mix(in srgb, var(--accent-ring) 65%, var(--muted));
+  }
+
+  .datanoa-sidebar-col-type[data-type-tone='json'] {
+    color: var(--muted);
+  }
+
+  .datanoa-sidebar-col-type[data-type-tone='binary'] {
+    color: var(--muted-dim);
+  }
+
+  html.light .datanoa-sidebar-col-type:not([data-type-tone]),
+  body.light .datanoa-sidebar-col-type:not([data-type-tone]),
+  html.light .datanoa-sidebar-col-type[data-type-tone='binary'],
+  body.light .datanoa-sidebar-col-type[data-type-tone='binary'] {
+    color: var(--muted);
+  }
+
+  .datanoa-sidebar-col-skeleton {
+    height: 12px;
+    margin: 4px 6px;
+    border-radius: 3px;
+    background: var(--raised);
+  }
+
+  .datanoa-sidebar-col-empty {
+    padding: 4px 6px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+
+  .datanoa-sidebar-col-empty.is-error {
+    color: var(--danger);
+  }
+
+  @media (max-width: 640px) {
+    .datanoa-sidebar:not(.collapsed) {
+      position: absolute;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      z-index: 40;
+      width: min(260px, 82vw);
+      box-shadow: var(--menu-shadow);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .datanoa-topbar-popover-item,
+    .datanoa-sidebar-row,
+    .datanoa-sidebar-item,
+    .datanoa-sidebar-expand-btn,
+    .datanoa-sidebar-expand-btn svg {
+      transition: none !important;
+    }
   }
 
   /* Main Center View */
@@ -1788,11 +2221,17 @@ export const EDITOR_BASE_STYLE = `
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 6px;
-    padding: 8px 10px;
+    gap: 4px;
+    padding: 4px 8px;
     border-bottom: 1px solid var(--border);
     background: var(--surface);
     flex-shrink: 0;
+  }
+
+  .datanoa-sql-toolbar .datanoa-btn {
+    height: 26px;
+    padding: 0 8px;
+    font-size: 12px;
   }
 
   .datanoa-toolbar-sep {
@@ -1883,7 +2322,7 @@ export const EDITOR_BASE_STYLE = `
 
   .datanoa-tx-group .datanoa-btn {
     height: 26px;
-    padding: 0 9px;
+    padding: 0 8px;
     font-size: 12px;
     font-weight: 500;
   }
@@ -2298,6 +2737,15 @@ export const EDITOR_BASE_STYLE = `
     outline: 1px solid var(--sel-edge);
   }
 
+  .datanoa-sql-area .cm-indent-guide-stop {
+    box-shadow: inset 1px 0 0 color-mix(in srgb, var(--muted-dim) 32%, transparent);
+  }
+
+  html.light .datanoa-sql-area .cm-indent-guide-stop,
+  body.light .datanoa-sql-area .cm-indent-guide-stop {
+    box-shadow: inset 1px 0 0 color-mix(in srgb, var(--muted-dim) 26%, transparent);
+  }
+
   /* Query History Drawer */
   .datanoa-history-drawer {
     max-height: 175px;
@@ -2447,6 +2895,80 @@ export const EDITOR_BASE_STYLE = `
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    cursor: default;
+    transition: color 120ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .datanoa-status-state:hover {
+    color: var(--text);
+  }
+
+  .datanoa-vim-mode-pill {
+    display: inline-flex;
+    align-items: center;
+    height: 18px;
+    padding: 0 6px;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+    background: var(--raised);
+    color: var(--muted);
+    font-family: var(--mono-font);
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1;
+    letter-spacing: 0.02em;
+    flex-shrink: 0;
+  }
+
+  .datanoa-vim-mode-pill[data-vim-mode='insert'] {
+    border-color: color-mix(in srgb, var(--ok) 48%, var(--border));
+    background: color-mix(in srgb, var(--ok) 14%, var(--surface));
+    color: var(--ok);
+  }
+
+  .datanoa-vim-mode-pill[data-vim-mode='visual'],
+  .datanoa-vim-mode-pill[data-vim-mode='visual-line'],
+  .datanoa-vim-mode-pill[data-vim-mode='visual-block'] {
+    border-color: color-mix(in srgb, var(--warn) 48%, var(--border));
+    background: color-mix(in srgb, var(--warn) 14%, var(--surface));
+    color: var(--warn);
+  }
+
+  .datanoa-vim-mode-pill[data-vim-mode='replace'] {
+    border-color: color-mix(in srgb, var(--danger) 48%, var(--border));
+    background: color-mix(in srgb, var(--danger) 14%, var(--surface));
+    color: var(--danger);
+  }
+
+  html.light .datanoa-vim-mode-pill,
+  body.light .datanoa-vim-mode-pill {
+    background: var(--surface);
+    color: var(--text);
+  }
+
+  html.light .datanoa-vim-mode-pill[data-vim-mode='insert'],
+  body.light .datanoa-vim-mode-pill[data-vim-mode='insert'] {
+    border-color: color-mix(in srgb, var(--ok) 45%, var(--border));
+    background: color-mix(in srgb, var(--ok) 12%, var(--surface));
+    color: color-mix(in srgb, var(--ok) 75%, var(--text));
+  }
+
+  html.light .datanoa-vim-mode-pill[data-vim-mode='visual'],
+  body.light .datanoa-vim-mode-pill[data-vim-mode='visual'],
+  html.light .datanoa-vim-mode-pill[data-vim-mode='visual-line'],
+  body.light .datanoa-vim-mode-pill[data-vim-mode='visual-line'],
+  html.light .datanoa-vim-mode-pill[data-vim-mode='visual-block'],
+  body.light .datanoa-vim-mode-pill[data-vim-mode='visual-block'] {
+    border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
+    background: color-mix(in srgb, var(--warn) 12%, var(--surface));
+    color: color-mix(in srgb, var(--warn) 75%, var(--text));
+  }
+
+  html.light .datanoa-vim-mode-pill[data-vim-mode='replace'],
+  body.light .datanoa-vim-mode-pill[data-vim-mode='replace'] {
+    border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+    background: color-mix(in srgb, var(--danger) 12%, var(--surface));
+    color: color-mix(in srgb, var(--danger) 80%, var(--text));
   }
 
   .datanoa-status-metrics {
@@ -2456,6 +2978,12 @@ export const EDITOR_BASE_STYLE = `
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    cursor: default;
+    transition: color 120ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .datanoa-status-metrics:hover {
+    color: var(--text);
   }
 
   .datanoa-status-actions {
@@ -2486,37 +3014,109 @@ export const EDITOR_BASE_STYLE = `
     color: var(--text);
   }
 
-  .datanoa-status-actions .datanoa-status-ai-btn {
+  .datanoa-status-actions .datanoa-status-ai-btn,
+  .datanoa-status-actions .datanoa-mcp-btn {
     height: 20px;
-    padding: 0 8px;
-    gap: 6px;
-    border-radius: 6px;
-    background: var(--bg);
-    border-color: var(--border);
-    color: var(--text);
+    min-height: 20px;
+    padding: 0 6px;
+    gap: 5px;
+    border-radius: 4px;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1;
+    background: color-mix(in srgb, var(--text) 3%, transparent);
+    border: 1px solid var(--border);
+    color: color-mix(in srgb, var(--text) 82%, var(--muted));
   }
 
-  .datanoa-status-actions .datanoa-status-ai-btn:hover:not(:disabled) {
+  .datanoa-status-actions .datanoa-status-ai-btn:hover:not(:disabled),
+  .datanoa-status-actions .datanoa-mcp-btn:hover:not(:disabled) {
     background: var(--btn-hover-bg);
     border-color: var(--btn-hover-border);
     color: var(--text);
   }
 
-  .datanoa-status-actions .datanoa-status-ai-btn.tone-neutral {
+  .datanoa-status-actions .datanoa-status-ai-btn.tone-neutral,
+  .datanoa-status-actions .datanoa-mcp-btn.tone-neutral {
+    background: transparent;
     color: var(--muted);
+  }
+
+  .datanoa-status-actions .datanoa-status-ai-btn .datanoa-ai-robot {
+    width: 12px;
+    height: 12px;
+    color: var(--muted);
+    opacity: 0.82;
+    transition: color 150ms cubic-bezier(0.22, 1, 0.36, 1), opacity 150ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .datanoa-status-actions .datanoa-status-ai-btn:hover:not(:disabled) .datanoa-ai-robot {
+    color: var(--text);
+    opacity: 1;
+  }
+
+  .datanoa-status-actions .datanoa-status-ai-btn .datanoa-ai-role-item {
+    gap: 4px;
+    letter-spacing: 0.01em;
+  }
+
+  .datanoa-status-actions .datanoa-status-ai-btn .datanoa-ai-role-item[data-state='off'] {
+    color: var(--muted);
+    opacity: 0.72;
+  }
+
+  .datanoa-status-actions .datanoa-status-ai-btn .datanoa-ai-role-full {
+    display: none;
+  }
+
+  .datanoa-status-actions .datanoa-status-ai-btn .datanoa-ai-role-short {
+    display: inline;
+  }
+
+  .datanoa-status-actions .datanoa-status-ai-btn .datanoa-ai-dot {
+    width: 6px;
+    height: 6px;
+  }
+
+  html.light .datanoa-status-actions .datanoa-status-ai-btn,
+  body.light .datanoa-status-actions .datanoa-status-ai-btn,
+  html.light .datanoa-status-actions .datanoa-mcp-btn,
+  body.light .datanoa-status-actions .datanoa-mcp-btn {
+    background: var(--bg);
+    border-color: var(--border);
+  }
+
+  .datanoa-mcp-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: var(--muted);
+  }
+
+  .datanoa-mcp-dot.tone-neutral {
+    background: var(--muted);
+  }
+
+  .datanoa-mcp-dot.tone-ok {
+    background: var(--ok);
+  }
+
+  .datanoa-mcp-dot.tone-danger {
+    background: var(--danger);
   }
 
   .datanoa-status-actions .datanoa-lang-btn {
     height: 20px;
     padding: 0 7px;
     gap: 4px;
-    border-radius: 6px;
-    background: var(--bg);
+    border-radius: 4px;
+    background: transparent;
     border-color: var(--border);
     color: var(--muted);
     font-family: var(--mono-font);
     font-size: 10px;
-    font-weight: 700;
+    font-weight: 600;
     letter-spacing: 0.03em;
   }
 
@@ -2525,6 +3125,39 @@ export const EDITOR_BASE_STYLE = `
     background: var(--btn-hover-bg);
     border-color: var(--btn-hover-border);
     color: var(--text);
+  }
+
+  .datanoa-status-actions .datanoa-logs-btn {
+    height: 20px;
+    padding: 0 7px;
+    gap: 5px;
+    border-radius: 4px;
+    background: transparent;
+    border-color: var(--border);
+    color: var(--muted);
+  }
+
+  .datanoa-status-actions .datanoa-logs-btn:hover:not(:disabled) {
+    background: var(--btn-hover-bg);
+    border-color: var(--btn-hover-border);
+    color: var(--text);
+  }
+
+  .datanoa-logs-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: var(--muted);
+  }
+  .datanoa-logs-dot[hidden] {
+    display: none !important;
+  }
+  .datanoa-logs-dot.tone-warn {
+    background: var(--warn);
+  }
+  .datanoa-logs-dot.tone-error {
+    background: var(--danger);
   }
 
   .datanoa-shortcut-hint {
@@ -2899,7 +3532,7 @@ export const EDITOR_BASE_STYLE = `
   .datanoa-ai-role-item {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 4px;
     line-height: 1;
     white-space: nowrap;
   }
@@ -2932,9 +3565,16 @@ export const EDITOR_BASE_STYLE = `
   }
 
   .datanoa-ai-role-sep {
-    color: var(--muted);
-    opacity: 0.6;
-    line-height: 1;
+    display: inline-block;
+    width: 1px;
+    height: 10px;
+    background: var(--border-strong, var(--border));
+    opacity: 0.75;
+    margin: 0 1px;
+    flex-shrink: 0;
+    font-size: 0;
+    line-height: 0;
+    overflow: hidden;
   }
 
   .datanoa-ai-dot {
@@ -3403,11 +4043,15 @@ export const EDITOR_BASE_STYLE = `
   }
 
   .datanoa-ai-item.sev-high {
-    border-left: 2px solid var(--danger);
+    border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--border));
+    background: color-mix(in srgb, var(--danger) 8%, var(--surface));
+    border-radius: var(--r-sm, 6px);
   }
 
   .datanoa-ai-item.sev-medium {
-    border-left: 2px solid var(--warn);
+    border: 1px solid color-mix(in srgb, var(--warn) 35%, var(--border));
+    background: color-mix(in srgb, var(--warn) 8%, var(--surface));
+    border-radius: var(--r-sm, 6px);
   }
 
   .datanoa-ai-sev {
@@ -3713,16 +4357,17 @@ export const EDITOR_BASE_STYLE = `
 
   .datanoa-ai-inline-tip {
     font-size: 12px;
-    line-height: 1.45;
+    line-height: 1.5;
     padding: 8px 12px;
-    border-radius: 6px;
-    border: 1px solid color-mix(in srgb, var(--warn) 40%, var(--border));
-    background: color-mix(in srgb, var(--warn) 8%, var(--bg));
-    color: var(--warn);
+    border-radius: var(--r-sm, 6px);
+    border: 1px solid color-mix(in srgb, var(--info) 30%, var(--border));
+    border-left: 3px solid var(--info);
+    background: color-mix(in srgb, var(--info) 7%, var(--surface));
+    color: var(--muted);
   }
 
   .datanoa-ai-inline-tip-title {
-    color: var(--warn);
+    color: var(--text);
     font-weight: 600;
   }
 
@@ -3731,18 +4376,18 @@ export const EDITOR_BASE_STYLE = `
     font-size: 11px;
     padding: 1px 5px;
     border-radius: 4px;
-    border: 1px solid color-mix(in srgb, var(--warn) 35%, var(--border));
-    background: color-mix(in srgb, var(--warn) 12%, var(--bg));
-    color: var(--warn);
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--text);
   }
 
   .datanoa-ai-inline-warn {
     font-size: 12px;
     line-height: 1.45;
     padding: 8px 12px;
-    border-radius: 6px;
-    border: 1px solid color-mix(in srgb, var(--warn) 40%, var(--border));
-    background: color-mix(in srgb, var(--warn) 8%, var(--bg));
+    border-radius: var(--r-sm, 6px);
+    border: 1px solid color-mix(in srgb, var(--warn) 35%, var(--border));
+    background: color-mix(in srgb, var(--warn) 8%, var(--surface));
     color: var(--warn);
   }
 

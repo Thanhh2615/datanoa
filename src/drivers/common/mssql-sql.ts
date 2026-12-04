@@ -5,13 +5,14 @@
 import {
   isIdentContChar,
   isIdentStartChar,
-  scanBlockCommentEnd,
+  scanBlockCommentWithState,
   scanBracketIdentEnd,
   scanLineCommentEnd,
   scanQuotedSegmentEnd,
   splitMssqlBatches,
   splitSqlStatements,
 } from '../../shared-sql-core.js'
+import { isSqlReadOnlyHardBlocked } from '../../shared-sql-safety.js'
 
 export { splitMssqlBatches }
 
@@ -23,72 +24,6 @@ interface MssqlGuardToken {
   upper: string
   depth: number
 }
-
-const MSSQL_READONLY_STARTERS = new Set(['SELECT', 'WITH', 'VALUES', 'DECLARE', 'SET'])
-
-const MSSQL_BLOCKED_KEYWORDS = new Set([
-  'INSERT',
-  'UPDATE',
-  'DELETE',
-  'MERGE',
-  'DROP',
-  'ALTER',
-  'CREATE',
-  'TRUNCATE',
-  'EXEC',
-  'EXECUTE',
-  'DBCC',
-  'BULK',
-  'WRITETEXT',
-  'UPDATETEXT',
-  'SETUSER',
-  'REVERT',
-  'KILL',
-  'SHUTDOWN',
-  'BACKUP',
-  'RESTORE',
-  'WAITFOR',
-  'GRANT',
-  'REVOKE',
-  'DENY',
-  'RECONFIGURE',
-  'CHECKPOINT',
-  'USE',
-  'OPENROWSET',
-  'OPENDATASOURCE',
-  'OPENQUERY',
-  'OPENXML',
-  'RECEIVE',
-  'COMMIT',
-  'ROLLBACK',
-  'SAVE',
-  'BCP',
-  'XP_CMDSHELL',
-  'SP_EXECUTESQL',
-  'SP_CONFIGURE',
-  'SP_OACREATE',
-  'GO',
-])
-
-const MSSQL_SAFE_SET_TOGGLE_OPTIONS = new Set([
-  'NOCOUNT',
-  'ARITHABORT',
-  'ANSI_NULLS',
-  'ANSI_PADDING',
-  'ANSI_WARNINGS',
-  'CONCAT_NULL_YIELDS_NULL',
-  'QUOTED_IDENTIFIER',
-  'NUMERIC_ROUNDABORT',
-])
-
-const MSSQL_SAFE_SHOWPLAN_OPTIONS = new Set(['SHOWPLAN_ALL', 'SHOWPLAN_TEXT', 'SHOWPLAN_XML'])
-
-const MSSQL_SAFE_SET_VALUE_OPTIONS = new Set([
-  'LOCK_TIMEOUT',
-  'ROWCOUNT',
-  'DATEFORMAT',
-  'LANGUAGE',
-])
 
 const MSSQL_STMT_START_KEYWORDS = new Set([
   'SELECT',
@@ -138,16 +73,16 @@ function tokenizeMssqlForGuard(sql: string): {
     }
 
     if (ch === '-' && i + 1 < len && sql[i + 1] === '-') {
-      i = scanLineCommentEnd(sql, i)
+      i = scanLineCommentEnd(sql, i, true)
       continue
     }
 
     if (ch === '/' && i + 1 < len && sql[i + 1] === '*') {
-      const end = scanBlockCommentEnd(sql, i, true)
-      if (end < i + 4 || sql[end - 2] !== '*' || sql[end - 1] !== '/') {
+      const block = scanBlockCommentWithState(sql, i, true)
+      if (!block.closed) {
         hasUnclosed = true
       }
-      i = end
+      i = block.end
       continue
     }
 
@@ -272,239 +207,13 @@ function tokenizeMssqlForGuard(sql: string): {
   return { tokens, hasUnclosed }
 }
 
-function isSafeMssqlSetStatement(tokens: MssqlGuardToken[], setIdx: number): boolean {
-  const next = tokens[setIdx + 1]
-  if (!next) return false
-
-  // SET @var = ...
-  if (next.kind === 'var' && !next.text.startsWith('@@')) {
-    return true
-  }
-
-  if (next.kind !== 'word') return false
-  const opt = next.upper
-
-  // SET SHOWPLAN_ALL | SHOWPLAN_TEXT | SHOWPLAN_XML ON | OFF
-  if (MSSQL_SAFE_SHOWPLAN_OPTIONS.has(opt)) {
-    const val = tokens[setIdx + 2]
-    return val?.kind === 'word' && (val.upper === 'ON' || val.upper === 'OFF')
-  }
-
-  // SET TRANSACTION ISOLATION LEVEL <level>
-  if (opt === 'TRANSACTION') {
-    const t2 = tokens[setIdx + 2]
-    const t3 = tokens[setIdx + 3]
-    const t4 = tokens[setIdx + 4]
-    if (
-      t2?.kind !== 'word' ||
-      t2.upper !== 'ISOLATION' ||
-      t3?.kind !== 'word' ||
-      t3.upper !== 'LEVEL' ||
-      t4?.kind !== 'word'
-    ) {
-      return false
-    }
-    if (t4.upper === 'SNAPSHOT' || t4.upper === 'SERIALIZABLE') {
-      return true
-    }
-    const t5 = tokens[setIdx + 5]
-    if (t4.upper === 'READ') {
-      return t5?.kind === 'word' && (t5.upper === 'UNCOMMITTED' || t5.upper === 'COMMITTED')
-    }
-    if (t4.upper === 'REPEATABLE') {
-      return t5?.kind === 'word' && t5.upper === 'READ'
-    }
-    return false
-  }
-
-  // SET ANSI_NULLS, QUOTED_IDENTIFIER ON (comma-separated safe toggle options; OFF blocked to prevent session-semantics mutation)
-  if (MSSQL_SAFE_SET_TOGGLE_OPTIONS.has(opt)) {
-    let j = setIdx + 1
-    while (tokens[j + 1]?.kind === 'punct' && tokens[j + 1].text === ',') {
-      j += 2
-      if (tokens[j]?.kind !== 'word' || !MSSQL_SAFE_SET_TOGGLE_OPTIONS.has(tokens[j].upper)) {
-        return false
-      }
-    }
-    const toggle = tokens[j + 1]
-    return toggle?.kind === 'word' && toggle.upper === 'ON'
-  }
-
-  // SET LOCK_TIMEOUT | ROWCOUNT | DATEFORMAT | LANGUAGE <val>
-  if (MSSQL_SAFE_SET_VALUE_OPTIONS.has(opt)) {
-    const val = tokens[setIdx + 2]
-    if (!val) return false
-    if (val.kind === 'punct' && val.text === '-') {
-      return tokens[setIdx + 3]?.kind === 'number'
-    }
-    return (
-      val.kind === 'number' ||
-      val.kind === 'word' ||
-      val.kind === 'quoted' ||
-      val.kind === 'string' ||
-      val.kind === 'var'
-    )
-  }
-
-  return false
-}
-
-function isMssqlChunkReadOnlyBlocked(chunkSql: string): boolean {
-  const { tokens, hasUnclosed } = tokenizeMssqlForGuard(chunkSql)
-  if (hasUnclosed) return true
-  if (tokens.length === 0) return false
-
-  let firstIdx = 0
-  while (
-    firstIdx < tokens.length &&
-    tokens[firstIdx].kind === 'punct' &&
-    tokens[firstIdx].text === '('
-  ) {
-    firstIdx++
-  }
-  if (firstIdx >= tokens.length) return false
-
-  const starter = tokens[firstIdx]
-  if (starter.kind !== 'word' || !MSSQL_READONLY_STARTERS.has(starter.upper)) {
-    return true
-  }
-
-  let caseDepth = 0
-  for (let i = 0; i < tokens.length; i++) {
-    const tok = tokens[i]
-    if (tok.kind !== 'word') continue
-    const prev = i > 0 ? tokens[i - 1] : undefined
-    if (prev && prev.kind === 'punct' && prev.text === '.') continue
-
-    if (MSSQL_BLOCKED_KEYWORDS.has(tok.upper)) {
-      return true
-    }
-
-    if (
-      tok.upper === 'NEXT' &&
-      tokens[i + 1]?.kind === 'word' &&
-      tokens[i + 1].upper === 'VALUE' &&
-      tokens[i + 2]?.kind === 'word' &&
-      tokens[i + 2].upper === 'FOR'
-    ) {
-      return true
-    }
-
-    if (tok.upper === 'CASE') {
-      caseDepth++
-      continue
-    }
-
-    if (tok.upper === 'END') {
-      if (caseDepth > 0) {
-        caseDepth--
-        continue
-      }
-      const next = tokens[i + 1]
-      if (next?.kind === 'word' && next.upper === 'CONVERSATION') {
-        return true
-      }
-      continue
-    }
-
-    if (tok.upper === 'BEGIN') {
-      const next = tokens[i + 1]
-      if (
-        next?.kind === 'word' &&
-        (next.upper === 'TRAN' ||
-          next.upper === 'TRANSACTION' ||
-          next.upper === 'DISTRIBUTED' ||
-          next.upper === 'DIALOG' ||
-          (next.upper === 'CONVERSATION' &&
-            tokens[i + 2]?.kind === 'word' &&
-            tokens[i + 2].upper === 'TIMER'))
-      ) {
-        return true
-      }
-      continue
-    }
-
-    if (tok.upper === 'SEND') {
-      const next = tokens[i + 1]
-      if (
-        next?.kind === 'word' &&
-        (next.upper === 'CONVERSATION' ||
-          (next.upper === 'ON' &&
-            tokens[i + 2]?.kind === 'word' &&
-            tokens[i + 2].upper === 'CONVERSATION'))
-      ) {
-        return true
-      }
-      continue
-    }
-
-    if (tok.upper === 'MOVE') {
-      const next = tokens[i + 1]
-      if (next?.kind === 'word' && next.upper === 'CONVERSATION') {
-        return true
-      }
-      continue
-    }
-
-    if (tok.upper === 'DISABLE' || tok.upper === 'ENABLE') {
-      const next = tokens[i + 1]
-      if (next?.kind === 'word' && next.upper === 'TRIGGER') {
-        return true
-      }
-    }
-
-    if (tok.upper === 'SELECT') {
-      for (let j = i + 1; j < tokens.length; j++) {
-        const inner = tokens[j]
-        if (inner.depth < tok.depth) break
-        if (inner.depth !== tok.depth || inner.kind !== 'word') continue
-        const innerPrev = tokens[j - 1]
-        if (innerPrev && innerPrev.kind === 'punct' && innerPrev.text === '.') continue
-        if (
-          inner.upper === 'FROM' ||
-          inner.upper === 'SELECT' ||
-          inner.upper === 'UNION' ||
-          inner.upper === 'INTERSECT' ||
-          inner.upper === 'EXCEPT'
-        ) {
-          break
-        }
-        if (inner.upper === 'INTO' && j + 1 < tokens.length) {
-          return true
-        }
-      }
-    }
-
-    if (tok.depth === 0 && tok.upper === 'SET') {
-      if (!isSafeMssqlSetStatement(tokens, i)) {
-        return true
-      }
-    }
-  }
-
-  return false
-}
-
 /**
- * Fail-closed Read-Only guard for SQL Server (T-SQL), immune to GO batch stacking,
- * semicolon-less multi-statement batches, bare stored procedures, SELECT ... INTO,
- * Service Broker RECEIVE/SEND/BEGIN DIALOG/END CONVERSATION, and unsafe SET directives.
+ * Fail-closed Read-Only guard for SQL Server (T-SQL), delegating directly to the
+ * shared single-source-of-truth classifier in `shared-sql-safety.js` to guarantee
+ * exact worker/Studio/Panel parity across GO batches, nested comments, and SET directives.
  */
 export function isMssqlReadOnlyBlocked(sql: string): boolean {
-  const batches = splitMssqlBatches(sql)
-  if (batches.length === 0) return false
-
-  for (const batch of batches) {
-    const stmts = splitSqlStatements(batch, 'mssql')
-    const list = stmts.length > 0 ? stmts.map((s) => s.text) : [batch]
-    for (const stmt of list) {
-      if (isMssqlChunkReadOnlyBlocked(stmt)) {
-        return true
-      }
-    }
-  }
-
-  return false
+  return isSqlReadOnlyHardBlocked(sql, 'mssql')
 }
 
 /**

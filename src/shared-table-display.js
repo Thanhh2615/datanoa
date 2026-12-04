@@ -1831,3 +1831,139 @@ export function createHighlightEvaluator(maxCachedRowsPerRuleset = 4096) {
     },
   }
 }
+
+const COLUMN_TYPE_TONE_RULES = [
+  ['json', /\b(?:JSON|JSONB|ARRAY|MAP|OBJECT|OBJECTID|STRUCT|VARIANT|DOCUMENT)\b|\[\s*\]/i],
+  [
+    'number',
+    /\b(?:INT|INTEGER|BIGINT|SMALLINT|TINYINT|MEDIUMINT|INT2|INT4|INT8|INT16|INT32|INT64|UINT8|UINT16|UINT32|UINT64|FLOAT4|FLOAT8|FLOAT32|FLOAT64|REAL|FLOAT|DOUBLE|BINARY_FLOAT|BINARY_DOUBLE|NUMERIC|DECIMAL|NUMBER|SERIAL|BIGSERIAL|SMALLSERIAL|MONEY|SMALLMONEY)\b/i,
+  ],
+  [
+    'date',
+    /\b(?:DATE|TIME|TIMETZ|TIMESTAMP|TIMESTAMPTZ|TIMESTAMP_NTZ|TIMESTAMP_LTZ|TIMESTAMP_TZ|DATETIME|DATETIME2|DATETIME64|DATETIMEOFFSET|SMALLDATETIME|YEAR|INTERVAL)\b/i,
+  ],
+  ['bool', /\b(?:BOOL|BOOLEAN|BIT)\b/i],
+  ['binary', /\b(?:BYTEA|BLOB|TINYBLOB|MEDIUMBLOB|LONGBLOB|BINARY|VARBINARY|BYTES)\b/i],
+  [
+    'string',
+    /\b(?:TEXT|TINYTEXT|MEDIUMTEXT|LONGTEXT|NTEXT|CHAR|CHARACTER|BPCHAR|CITEXT|VARCHAR|VARCHAR2|NVARCHAR|NVARCHAR2|NCHAR|CLOB|NCLOB|STRING|UUID|UNIQUEIDENTIFIER|GUID|ENUM|INET|CIDR|MACADDR|FIXEDSTRING)\b/i,
+  ],
+]
+
+/**
+ * Classifies a column data type string into a quiet semantic display badge for grid headers.
+ */
+export function resolveColumnTypeBadge(rawType) {
+  if (typeof rawType !== 'string') return null
+  const label = rawType.trim()
+  if (!label) return null
+  for (const [tone, pattern] of COLUMN_TYPE_TONE_RULES) {
+    if (pattern.test(label)) {
+      return { label, tone }
+    }
+  }
+  return { label, tone: 'other' }
+}
+
+/**
+ * Estimates extra character budget needed so an inline type badge fits comfortably without clipping.
+ */
+export function estimateColumnTypeBadgeChars(rawType) {
+  const badge = resolveColumnTypeBadge(rawType)
+  return badge ? Math.min(badge.label.length, 10) + 2 : 0
+}
+
+function formatCompactScaledCount(value, divisor, suffix) {
+  const scaled = value / divisor
+  if (scaled >= 10) {
+    return `~${Math.round(scaled)}${suffix}`
+  }
+  const tenths = Math.round(scaled * 10) / 10
+  return Number.isInteger(tenths) ? `~${tenths}${suffix}` : `~${tenths.toFixed(1)}${suffix}`
+}
+
+/**
+ * Formats a non-negative catalog row estimate as a quiet compact label (e.g., "~24K").
+ */
+export function formatCompactRowCountEstimate(rawCount) {
+  if (rawCount === null || rawCount === undefined || typeof rawCount === 'boolean') return null
+  if (typeof rawCount === 'string' && rawCount.trim() === '') return null
+  const num = Number(rawCount)
+  if (!Number.isFinite(num) || num < 0) return null
+  const rounded = Math.round(num)
+  if (rounded < 1000) return `~${rounded}`
+  if (rounded < 999_500) return formatCompactScaledCount(rounded, 1_000, 'K')
+  if (rounded < 999_500_000) return formatCompactScaledCount(rounded, 1_000_000, 'M')
+  return formatCompactScaledCount(rounded, 1_000_000_000, 'B')
+}
+
+// --- Injective table-display keys & connection matching (shared by Worker, Panel & Studio) ---
+const V2_TABLE_KEY_COMPONENT_RE = /[:%|]|^\s|\s$/
+
+export function buildInjectiveTableDisplayKey(connectionId, schema, table) {
+  const rawConn = connectionId == null ? '' : String(connectionId)
+  const conn = rawConn.trim().length > 0 ? rawConn : 'none'
+  const sch = schema == null ? '' : String(schema)
+  const tbl = table == null ? '' : String(table)
+  if (
+    conn === 'v2' ||
+    V2_TABLE_KEY_COMPONENT_RE.test(conn) ||
+    V2_TABLE_KEY_COMPONENT_RE.test(sch) ||
+    V2_TABLE_KEY_COMPONENT_RE.test(tbl)
+  ) {
+    return `v2:${encodeURIComponent(conn)}:${encodeURIComponent(sch)}:${encodeURIComponent(tbl)}`
+  }
+  return `${conn}:${sch}:${tbl}`
+}
+
+export function canUseLegacyTableDisplayKeyFallback(connectionId, schema, table) {
+  const rawConn = connectionId == null ? '' : String(connectionId)
+  const conn = rawConn.trim().length > 0 ? rawConn : 'none'
+  const sch = schema == null ? '' : String(schema)
+  const tbl = table == null ? '' : String(table)
+  return (
+    conn !== 'v2' &&
+    !V2_TABLE_KEY_COMPONENT_RE.test(conn) &&
+    !V2_TABLE_KEY_COMPONENT_RE.test(sch) &&
+    !V2_TABLE_KEY_COMPONENT_RE.test(tbl)
+  )
+}
+
+export function normalizeTableDisplayKey(rawKey) {
+  const raw = rawKey == null ? '' : String(rawKey)
+  if (!raw.startsWith('v2:')) return raw
+  const parts = raw.slice(3).split(':')
+  if (parts.length !== 3) return raw
+  try {
+    return buildInjectiveTableDisplayKey(
+      decodeURIComponent(parts[0]),
+      decodeURIComponent(parts[1]),
+      decodeURIComponent(parts[2])
+    )
+  } catch {
+    return raw
+  }
+}
+
+/**
+ * Whether a table cache key belongs to `connectionId`, compared EXACTLY (never trimmed: `' c1 '` must
+ * not match `'c1'`). v2 keys compare the decoded connection component; legacy keys must be exactly
+ * `${connectionId}:${schema}:${table}` so `'a'` never matches `'a:b:public:orders'`.
+ */
+export function tableDisplayKeyMatchesConnection(key, connectionId) {
+  if (typeof key !== 'string' || !key || typeof connectionId !== 'string' || !connectionId.trim()) {
+    return false
+  }
+  if (key.startsWith('v2:')) {
+    const parts = key.slice(3).split(':')
+    if (parts.length === 2) return connectionId === 'v2'
+    if (parts.length !== 3) return false
+    try {
+      return decodeURIComponent(parts[0]) === connectionId
+    } catch {
+      return false
+    }
+  }
+  if (!key.startsWith(`${connectionId}:`)) return false
+  return key.slice(connectionId.length + 1).split(':').length === 2
+}

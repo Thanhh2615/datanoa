@@ -38,6 +38,7 @@ import { clearGhostEffect, createCmInlineAiExtension, notifyAiAvailabilityChange
 import {
   createCmKeymapExtension,
   getVimModeSnapshot,
+  insertTextAtEditorCursor,
   isModalKeymapActive,
   normalizeShortcutSettings,
 } from '../shared-cm-keymap.js'
@@ -47,6 +48,7 @@ import {
   setDbSqlErrorEffect,
   triggerSqlLintEffect,
 } from '../shared-cm-sql-lint.js'
+import { createCmIndentGuidesExtension } from '../shared-cm-indent-guides.js'
 import { findStatementAtOffset } from './panel-core.js'
 import { resolveSqlExecutionSpan, resolveSqlReplacementSpan } from '../shared-sql-core.js'
 import { computePanelSqlCompletions } from './panel-sql-tabs.js'
@@ -671,6 +673,7 @@ export function createPanelCodeMirrorEditor(options) {
       bracketMatching(),
       codeFolding(),
       foldGutter(),
+      createCmIndentGuidesExtension(),
       highlightSelectionMatches(),
       search({ top: true }),
       syntaxHighlighting(PANEL_HIGHLIGHT_STYLE),
@@ -743,6 +746,12 @@ export function createPanelCodeMirrorEditor(options) {
     setCursorOffset(pos) {
       const clamped = Math.max(0, Math.min(view.state.doc.length, Math.trunc(pos || 0)))
       view.dispatch({ selection: { anchor: clamped } })
+    },
+    insertTextAtCursor(text) {
+      if (!insertTextAtEditorCursor(view, text)) return false
+      syncEmptyAttr(view)
+      view.focus()
+      return true
     },
     setDialect(nextDialect) {
       const normalized = nextDialect || 'sqlite'

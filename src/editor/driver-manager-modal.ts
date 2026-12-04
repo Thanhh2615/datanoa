@@ -64,7 +64,11 @@ export function buildByodInstallCommand(
 }
 
 export interface StudioDriverManagerModalContext {
-  mountModal: (modalEl: HTMLElement, canClose?: () => boolean) => HTMLDivElement | null
+  mountModal: (
+    modalEl: HTMLElement,
+    canClose?: () => boolean,
+    onDismiss?: () => void
+  ) => HTMLDivElement | null
   closeModal: () => void
   requestPlugin: <T = unknown>(
     method: string,
@@ -113,12 +117,14 @@ export function openStudioDriverManagerModal(ctx: StudioDriverManagerModalContex
   let isBusy = false
   let writeInFlight = false
   let loadSeq = 0
+  let disposed = false
   const pendingInspects = new Map<string, { rawPath: string; result: DriverInspectResult }>()
   const pendingRetrusts = new Map<string, string>()
   const draftPaths = new Map<string, string>()
 
   const modal = document.createElement('div')
   modal.className = 'datanoa-driver-mgr-modal'
+  const isOpen = (): boolean => !disposed && Boolean(modal.isConnected)
 
   const head = document.createElement('div')
   head.className = 'datanoa-modal-head'
@@ -207,7 +213,7 @@ export function openStudioDriverManagerModal(ctx: StudioDriverManagerModalContex
     btn.addEventListener('click', () => {
       const seq = noticeSeq
       void copyTextFallback(def.code, btn).then((copied) => {
-        if (copied && noticeSeq === seq) {
+        if (isOpen() && copied && noticeSeq === seq) {
           showNotice('success', t('studio.drivers.copiedStarter', { pkg: def.pkg }))
         }
       })
@@ -463,8 +469,6 @@ export function openStudioDriverManagerModal(ctx: StudioDriverManagerModalContex
     }
   }
 
-  const isOpen = (): boolean => Boolean(modal.isConnected)
-
   const inspect = async (
     driverId: string,
     localPath: string,
@@ -620,7 +624,14 @@ export function openStudioDriverManagerModal(ctx: StudioDriverManagerModalContex
     if (!writeInFlight) ctx.closeModal()
   })
 
-  ctx.mountModal(modal, () => !writeInFlight)
+  const mounted = ctx.mountModal(
+    modal,
+    () => !writeInFlight,
+    () => {
+      disposed = true
+    }
+  )
+  if (mounted === null || disposed) return
   render()
   void load()
   closeBtn.focus?.()

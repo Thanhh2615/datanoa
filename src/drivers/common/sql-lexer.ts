@@ -1,4 +1,5 @@
 import type { DatabaseDriverType } from '../../protocol'
+import { hasFailClosedParenExplainAnalyzeOption } from '../../shared-sql-safety.js'
 import { isMssqlReadOnlyBlocked } from './mssql-sql'
 import { splitOracleStatements } from './oracle-sql'
 import {
@@ -8,6 +9,8 @@ import {
   formatSqlBinaryLiteral,
   formatSqlLiteral,
   getDialectLexerRules,
+  hasBareCrInLineComment,
+  isDashLineCommentStart,
   isIdentContChar,
   isIdentStartChar,
   isPostgresEscapeStringStart,
@@ -29,6 +32,7 @@ import {
   supportsNestedBlockComments,
   supportsSlashLineComments,
   usesBackslashAndHash,
+  type DialectLexerKey,
   type DialectLexerRule,
   type SqlStatementSlice,
 } from '../../shared-sql-core.js'
@@ -41,6 +45,8 @@ export {
   formatSqlBinaryLiteral,
   formatSqlLiteral,
   getDialectLexerRules,
+  hasBareCrInLineComment,
+  isDashLineCommentStart,
   isIdentContChar,
   isIdentStartChar,
   isPostgresEscapeStringStart,
@@ -62,6 +68,7 @@ export {
   supportsNestedBlockComments,
   supportsSlashLineComments,
   usesBackslashAndHash,
+  type DialectLexerKey,
   type DialectLexerRule,
   type SqlStatementSlice,
 }
@@ -73,7 +80,7 @@ export {
  */
 export function stripCommentsAndLiterals(
   sql: string,
-  dialect?: DatabaseDriverType,
+  dialect?: DialectLexerKey,
   preserveMysqlExecComments = true
 ): string {
   return stripCommentsAndLiteralsDetailed(sql, dialect, {
@@ -152,7 +159,11 @@ export function sanitizeFilterClause(
       continue
     }
     if (ch === '$' && allowDollarQuotes) {
-      const tag = matchDollarQuoteTag(trimmed, i)
+      const tag = matchDollarQuoteTag(
+        trimmed,
+        i,
+        dialect === undefined ? true : rules.dollarQuotingMode === 'tagged'
+      )
       if (tag !== null) {
         const closeIdx = trimmed.indexOf(tag, i + tag.length)
         if (closeIdx < 0) {
@@ -468,7 +479,7 @@ function findMatchingParenIndex(text: string, openIdx: number): number {
 
 function parseExplainOptions(
   afterExplain: string,
-  dialect?: DatabaseDriverType
+  dialect?: DialectLexerKey
 ): ParsedExplainInfo {
   let rest = afterExplain.trimStart()
   let hasAnalyze = false
@@ -486,12 +497,8 @@ function parseExplainOptions(
         break
       }
       const groupContent = rest.slice(1, closeIdx)
-      const analyzeRe = /\bANALY[ZS]E\b(?:\s+(FALSE|OFF|0)\b)?/gi
-      let analyzeMatch: RegExpExecArray | null
-      while ((analyzeMatch = analyzeRe.exec(groupContent)) !== null) {
-        if (!analyzeMatch[1]) {
-          hasAnalyze = true
-        }
+      if (hasFailClosedParenExplainAnalyzeOption(groupContent)) {
+        hasAnalyze = true
       }
       if (/\bINTO\s+(?:OUTFILE|DUMPFILE)\b/i.test(groupContent)) {
         hasWriteOption = true
@@ -576,7 +583,7 @@ function nextNonTrivialCharIsOpenParen(
   sql: string,
   startIdx: number,
   rules: DialectLexerRule,
-  dialect?: DatabaseDriverType
+  dialect?: DialectLexerKey
 ): boolean {
   const len = sql.length
   let i = startIdx
@@ -587,16 +594,16 @@ function nextNonTrivialCharIsOpenParen(
       i++
       continue
     }
-    if (rules.lineCommentDash && ch === '-' && i + 1 < len && sql[i + 1] === '-') {
-      i = scanLineCommentEnd(sql, i)
+    if (isDashLineCommentStart(sql, i, dialect)) {
+      i = scanLineCommentEnd(sql, i, rules.lineCommentStopsAtCr)
       continue
     }
     if (rules.lineCommentSlash && ch === '/' && i + 1 < len && sql[i + 1] === '/') {
-      i = scanLineCommentEnd(sql, i)
+      i = scanLineCommentEnd(sql, i, rules.lineCommentStopsAtCr)
       continue
     }
     if (rules.lineCommentHash && ch === '#') {
-      i = scanLineCommentEnd(sql, i - 1)
+      i = scanLineCommentEnd(sql, i - 1, rules.lineCommentStopsAtCr)
       continue
     }
     if (execDepth > 0 && ch === '*' && i + 1 < len && sql[i + 1] === '/') {
@@ -619,19 +626,25 @@ function nextNonTrivialCharIsOpenParen(
   return false
 }
 
-function isDangerousQuotedFunctionName(ident: string, dialect?: DatabaseDriverType): boolean {
+function isDangerousQuotedFunctionName(ident: string, dialect?: DialectLexerKey): boolean {
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(ident)) return false
   const probe = `${ident}(`
   if (SQL_OUTSIDE_REACH_AND_STATEFUL_FN_RE.test(probe)) return true
   if (dialect === 'clickhouse' && CLICKHOUSE_OUTSIDE_REACH_FN_RE.test(probe)) return true
+  if ((dialect as string | undefined) === 'duckdb' && DUCKDB_OUTSIDE_REACH_FN_RE.test(probe)) return true
   return false
 }
 
 function stripForReadOnlyAnalysis(
   sql: string,
-  dialect?: DatabaseDriverType,
+  dialect?: DialectLexerKey,
   backslashOverride?: boolean
-): { text: string; hasUnclosedQuote: boolean; hasUnclosedComment: boolean } {
+): {
+  text: string
+  hasUnclosedQuote: boolean
+  hasUnclosedComment: boolean
+  hasRestrictedSyntax: boolean
+} {
   const base = stripCommentsAndLiteralsDetailed(sql, dialect, {
     preserveMysqlExecComments: true,
     literalPlaceholder: " '' ",
@@ -643,7 +656,12 @@ function stripForReadOnlyAnalysis(
     base.hasUnclosedComment ||
     (!sql.includes('"') && !sql.includes('`') && !sql.includes('['))
   ) {
-    return base
+    return {
+      text: base.text,
+      hasUnclosedQuote: base.hasUnclosedQuote,
+      hasUnclosedComment: base.hasUnclosedComment,
+      hasRestrictedSyntax: false,
+    }
   }
 
   const rules = getDialectLexerRules(dialect)
@@ -657,23 +675,24 @@ function stripForReadOnlyAnalysis(
   let out = ''
   let i = 0
   let execCommentDepth = 0
+  let hasRestrictedSyntax = false
   const len = sql.length
 
   while (i < len) {
     const ch = sql[i]
-    if (rules.lineCommentDash && ch === '-' && i + 1 < len && sql[i + 1] === '-') {
+    if (isDashLineCommentStart(sql, i, dialect)) {
       out += ' '
-      i = scanLineCommentEnd(sql, i)
+      i = scanLineCommentEnd(sql, i, rules.lineCommentStopsAtCr)
       continue
     }
     if (rules.lineCommentSlash && ch === '/' && i + 1 < len && sql[i + 1] === '/') {
       out += ' '
-      i = scanLineCommentEnd(sql, i)
+      i = scanLineCommentEnd(sql, i, rules.lineCommentStopsAtCr)
       continue
     }
     if (rules.lineCommentHash && ch === '#') {
       out += ' '
-      i = scanLineCommentEnd(sql, i - 1)
+      i = scanLineCommentEnd(sql, i - 1, rules.lineCommentStopsAtCr)
       continue
     }
     if (execCommentDepth > 0 && ch === '*' && i + 1 < len && sql[i + 1] === '/') {
@@ -700,6 +719,20 @@ function stripForReadOnlyAnalysis(
       i = seg.end
       continue
     }
+    if (
+      rules.postgresEscapeString &&
+      (ch === 'U' || ch === 'u') &&
+      i + 2 < len &&
+      sql[i + 1] === '&' &&
+      sql[i + 2] === '"' &&
+      (i === 0 || !isIdentContChar(sql.charCodeAt(i - 1)))
+    ) {
+      hasRestrictedSyntax = true
+      const seg = scanQuotedSegmentEnd(sql, i + 2, '"', false)
+      out += ' x '
+      i = seg.end
+      continue
+    }
     const oracleQuote = scanOracleQuoteEnd(sql, i, dialect)
     if (oracleQuote) {
       out += " '' "
@@ -716,6 +749,9 @@ function stripForReadOnlyAnalysis(
       const allowBackslash = ch === '"' ? allowBsDouble : false
       const seg = scanQuotedSegmentEnd(sql, i, ch, allowBackslash)
       const rawInner = sql.slice(i + 1, Math.max(i + 1, seg.end - 1))
+      if (dialect === 'clickhouse' && rawInner.includes('\\')) {
+        hasRestrictedSyntax = true
+      }
       const unquoted =
         ch === '"'
           ? allowBackslash
@@ -750,7 +786,7 @@ function stripForReadOnlyAnalysis(
       continue
     }
     if (rules.dollarQuoting && ch === '$') {
-      const tag = matchDollarQuoteTag(sql, i)
+      const tag = matchDollarQuoteTag(sql, i, rules.dollarQuotingMode === 'tagged')
       if (tag !== null) {
         const closeIdx = sql.indexOf(tag, i + tag.length)
         out += " '' "
@@ -766,6 +802,7 @@ function stripForReadOnlyAnalysis(
     text: out,
     hasUnclosedQuote: base.hasUnclosedQuote,
     hasUnclosedComment: base.hasUnclosedComment,
+    hasRestrictedSyntax,
   }
 }
 
@@ -820,19 +857,31 @@ const SQL_READONLY_FOLLOWING_WITH_VERBS: ReadonlySet<string> = new Set([
 ])
 
 const SQL_OUTSIDE_REACH_AND_STATEFUL_FN_RE =
-  /\b(?:nextval|setval|set_config|pg_terminate_backend|pg_cancel_backend|pg_reload_conf|pg_rotate_logfile|pg_switch_wal|pg_create_restore_point|pg_create_logical_replication_slot|pg_create_physical_replication_slot|pg_drop_replication_slot|pg_advisory_lock|pg_advisory_xact_lock|pg_try_advisory_lock|pg_advisory_unlock|pg_advisory_unlock_all|pg_read_file|pg_read_binary_file|pg_ls_dir|pg_stat_file|pg_ls_logdir|pg_ls_waldir|pg_ls_tmpdir|lo_unlink|lo_import|lo_export|lo_create|lo_creat|lo_open|lo_put|lo_from_bytea|dblink|dblink_exec|dblink_connect|dblink_send_query|load_file|load_extension|sqlite_load_extension)\s*\(/i
+  /\b(?:nextval|setval|set_config|pg_terminate_backend|pg_cancel_backend|pg_reload_conf|pg_rotate_logfile|pg_switch_wal|pg_create_restore_point|pg_create_logical_replication_slot|pg_create_physical_replication_slot|pg_drop_replication_slot|pg_advisory_lock|pg_advisory_lock_shared|pg_advisory_xact_lock|pg_advisory_xact_lock_shared|pg_try_advisory_lock|pg_try_advisory_lock_shared|pg_try_advisory_xact_lock|pg_try_advisory_xact_lock_shared|pg_advisory_unlock|pg_advisory_unlock_shared|pg_advisory_unlock_all|pg_read_file|pg_read_binary_file|pg_file_write|pg_file_unlink|pg_file_rename|pg_execute_server_program|pg_ls_dir|pg_stat_file|pg_ls_logdir|pg_ls_waldir|pg_ls_tmpdir|pg_ls_archive_statusdir|pg_ls_logicalsnapdir|pg_ls_logicalmapdir|pg_ls_replslotdir|pg_stat_reset|pg_stat_reset_shared|pg_promote|pg_notify|pg_start_backup|pg_stop_backup|pg_backup_start|pg_backup_stop|pg_export_snapshot|pg_log_backend_memory_contexts|pg_background_[a-z0-9_]+|lo_unlink|lo_import|lo_export|lo_create|lo_creat|lo_open|lo_get|lo_put|lo_from_bytea|dblink|dblink_exec|dblink_connect|dblink_connect_u|dblink_send_query|dblink_get_result|load_file|load_extension|sqlite_load_extension)\s*\(/i
 
 const CLICKHOUSE_OUTSIDE_REACH_FN_RE =
-  /\b(?:file|url|s3|s3Cluster|hdfs|odbc|jdbc|mysql|postgresql|remote|remoteSecure|input)\s*\(/i
+  /\b(?:file|fileCluster|url|urlCluster|s3|s3Cluster|hdfs|hdfsCluster|odbc|jdbc|mysql|postgresql|sqlite|mongodb|redis|remote|remoteSecure|input|executable|executablePool|azureBlobStorage|azureBlobStorageCluster|cosn|oss|iceberg|icebergCluster|icebergS3|icebergS3Cluster|icebergAzure|icebergLocal|icebergHDFS|deltaLake|deltaLakeCluster|hudi|cluster|clusterAllReplicas|gcs|hive|paimon|meilisearch)\s*\(/i
 
-function isSelectStatementMutating(clean: string, dialect?: DatabaseDriverType): boolean {
+const DUCKDB_OUTSIDE_REACH_FN_RE =
+  /(?:^|[^A-Za-z0-9_])["`\[]?(?:read_text|read_blob|read_csv(?:_auto)?|read_parquet|read_json(?:_auto|_objects|_objects_auto)?|read_ndjson(?:_auto|_objects)?|parquet_(?:scan|metadata|schema|file_metadata|kv_metadata)|glob|sniff_csv|http_(?:get|post|put|delete|head|patch)|sqlite_(?:scan|attach)|postgres_(?:scan|attach)|mysql_(?:scan|attach)|iceberg_scan|delta_scan)["`\]]?\s*\(/i
+
+function isSelectStatementMutating(clean: string, dialect?: DialectLexerKey): boolean {
   if (/\bINTO\s+(?:OUTFILE|DUMPFILE)\b/i.test(clean)) return true
   // Unquoted INTO in SELECT is either SELECT ... INTO (before OR after FROM, including UNION branches)
   if (/\bINTO\b/i.test(clean)) return true
   if (/\bFOR\s+(?:NO\s+KEY\s+)?UPDATE\b/i.test(clean)) return true
   if (/\bNEXT\s+VALUE\s+FOR\b/i.test(clean)) return true
   if (SQL_OUTSIDE_REACH_AND_STATEFUL_FN_RE.test(clean)) return true
-  if (dialect === 'clickhouse' && CLICKHOUSE_OUTSIDE_REACH_FN_RE.test(clean)) return true
+  if (
+    dialect === 'clickhouse' &&
+    (CLICKHOUSE_OUTSIDE_REACH_FN_RE.test(clean) ||
+      /\bSETTINGS\b[\s\S]*\b(?:readonly|allow_ddl)\b/i.test(clean))
+  ) {
+    return true
+  }
+  if ((dialect as string | undefined) === 'duckdb' && DUCKDB_OUTSIDE_REACH_FN_RE.test(clean)) {
+    return true
+  }
   return false
 }
 
@@ -905,7 +954,7 @@ function findTopLevelSetOpIndex(text: string): number {
 function isCleanSingleStatementMutating(
   rawClean: string,
   failClosedOnUnknown = false,
-  dialect?: DatabaseDriverType
+  dialect?: DialectLexerKey
 ): boolean {
   const clean = rawClean.trim()
   if (!clean) return failClosedOnUnknown
@@ -953,7 +1002,7 @@ function isCleanSingleStatementMutating(
   }
 
   const firstMatch = /^([A-Za-z_][A-Za-z0-9_]*)/.exec(clean)
-  if (!firstMatch) return failClosedOnUnknown
+  if (!firstMatch) return true
 
   const verb = firstMatch[1].toUpperCase()
   if (failClosedOnUnknown && !SQL_READONLY_FOLLOWING_WITH_VERBS.has(verb)) {
@@ -966,7 +1015,8 @@ function isCleanSingleStatementMutating(
     return (
       /\bINTO\s+(?:OUTFILE|DUMPFILE)\b/i.test(clean) ||
       SQL_OUTSIDE_REACH_AND_STATEFUL_FN_RE.test(clean) ||
-      (dialect === 'clickhouse' && CLICKHOUSE_OUTSIDE_REACH_FN_RE.test(clean))
+      (dialect === 'clickhouse' && CLICKHOUSE_OUTSIDE_REACH_FN_RE.test(clean)) ||
+      ((dialect as string | undefined) === 'duckdb' && DUCKDB_OUTSIDE_REACH_FN_RE.test(clean))
     )
   }
   if (verb === 'VALUES' || verb === 'TABLE') {
@@ -975,7 +1025,8 @@ function isCleanSingleStatementMutating(
       /\bFOR\s+(?:NO\s+KEY\s+)?UPDATE\b/i.test(clean) ||
       /\bNEXT\s+VALUE\s+FOR\b/i.test(clean) ||
       SQL_OUTSIDE_REACH_AND_STATEFUL_FN_RE.test(clean) ||
-      (dialect === 'clickhouse' && CLICKHOUSE_OUTSIDE_REACH_FN_RE.test(clean))
+      (dialect === 'clickhouse' && CLICKHOUSE_OUTSIDE_REACH_FN_RE.test(clean)) ||
+      ((dialect as string | undefined) === 'duckdb' && DUCKDB_OUTSIDE_REACH_FN_RE.test(clean))
     )
   }
   if (verb === 'SELECT') {
@@ -1025,14 +1076,14 @@ function isCleanSingleStatementMutating(
   return true
 }
 
-function isSingleSqlStatementMutating(stmtText: string, dialect?: DatabaseDriverType): boolean {
+function isSingleSqlStatementMutating(stmtText: string, dialect?: DialectLexerKey): boolean {
   const rules = getDialectLexerRules(dialect)
   const modes: Array<boolean | undefined> = rules.backslashEscapesSingleQuote
     ? [false, true]
     : [undefined]
   for (const bsMode of modes) {
     const detail = stripForReadOnlyAnalysis(stmtText, dialect, bsMode)
-    if (detail.hasUnclosedQuote || detail.hasUnclosedComment) {
+    if (detail.hasUnclosedQuote || detail.hasUnclosedComment || detail.hasRestrictedSyntax) {
       return true
     }
     const parts = detail.text.includes(';') ? detail.text.split(';') : [detail.text]
@@ -1619,7 +1670,7 @@ export function isMysqlAutoCommitOffStatement(sql: string): boolean {
  */
 export function isMutatingStatement(
   sql: string,
-  driver: DatabaseDriverType | 'mongodb'
+  driver: DialectLexerKey
 ): boolean {
   if (!sql || !sql.trim()) return false
   if (driver === 'mongodb') {
@@ -1627,6 +1678,9 @@ export function isMutatingStatement(
   }
   if (driver === 'redis') {
     return isRedisCommandMutating(sql)
+  }
+  if (hasBareCrInLineComment(sql, driver)) {
+    return true
   }
   if (driver === 'mssql') {
     return isMssqlReadOnlyBlocked(sql)
@@ -1702,7 +1756,7 @@ function tokenizeCockroachViewBody(body: string): {
       continue
     }
     if (ch === '-' && i + 1 < len && body[i + 1] === '-') {
-      const end = scanLineCommentEnd(body, i)
+      const end = scanLineCommentEnd(body, i, true)
       push('comment', i, end, '')
       i = end
       continue

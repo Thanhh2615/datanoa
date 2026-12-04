@@ -43,7 +43,7 @@ export function openStudioBindParamsModal(ctx: StudioBindParamsModalContext): vo
     rememberedValues: ctx.rememberedValues,
     memoryStore: ctx.memoryStore,
     scopeKey: ctx.scopeKey,
-    mountModal: (modalEl, canClose) => {
+    mountModal: (modalEl, canClose, onDismiss) => {
       const cancelBtn = modalEl.querySelector('.datanoa-modal-actions button')
       if (cancelBtn) {
         cancelBtn.addEventListener('click', () => {
@@ -52,7 +52,7 @@ export function openStudioBindParamsModal(ctx: StudioBindParamsModalContext): vo
           }
         })
       }
-      return ctx.mountModal(modalEl, canClose)
+      return ctx.mountModal(modalEl, canClose, onDismiss)
     },
     closeModal: ctx.closeModal,
     onConfirm: (boundSql, nextValues, meta) => {

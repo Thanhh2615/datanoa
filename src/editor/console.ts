@@ -55,12 +55,14 @@ import {
   setDbSqlErrorEffect,
   triggerSqlLintEffect,
 } from '../shared-cm-sql-lint.js'
+import { createCmIndentGuidesExtension } from '../shared-cm-indent-guides.js'
 import type { DatabaseDriverType } from '../protocol.js'
 import { getCodeMirrorPhrases, t, tp } from '../shared-i18n.js'
 import { bindCtrlWheelHorizontalScroll } from '../shared-wheel-scroll.js'
 import {
   createCmKeymapExtension,
   getVimModeSnapshot,
+  insertTextAtEditorCursor,
   isModalKeymapActive,
   normalizeShortcutSettings,
   type EditorKeymapSettings,
@@ -1341,6 +1343,7 @@ export class SqlConsoleController {
       foldGutter(),
       codeFolding(),
       bracketMatching(),
+      createCmIndentGuidesExtension(),
       this.keymapCompartment.of(this.buildKeymapExtension()),
       keymap.of([
         { key: 'Mod-h', run: openSearchPanel },
@@ -1471,6 +1474,15 @@ export class SqlConsoleController {
       selection: { anchor: insertPos + sep.length },
     })
     this.view.focus()
+  }
+
+  /**
+   * Inserts a compact snippet (e.g., column name) at the current cursor/selection without newlines.
+   */
+  public insertSnippetAtCursor(text: string): boolean {
+    if (!insertTextAtEditorCursor(this.view, text)) return false
+    this.view?.focus()
+    return true
   }
 
   /**

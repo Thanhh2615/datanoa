@@ -3,7 +3,14 @@
 
 import { isReservedFolderName, normalizeConnectionFolderKey } from '../shared-connection-order.js'
 import { getDriverCapabilityNotice } from '../shared-driver-capabilities.js'
-import { findCredentialAuthorityAtIndex, isCloudDatabaseHost } from '../shared-sql-safety.js'
+import { getCredentialStatusMessage } from '../shared-connection-credential.js'
+import { workspaceIdsMatch } from '../shared-workspace-id.js'
+import {
+  isCloudDatabaseHost,
+  sanitizeLibsqlFormUrlAndName,
+  scrubNetworkFormUrl,
+  validateReadOnlyProfileOptions,
+} from '../shared-sql-safety.js'
 import {
   ENGINES,
   ENGINE_BY_ID,
@@ -64,116 +71,6 @@ export function formatConnSubtitle(conn) {
   return `${conn.user ? `${conn.user}@` : ''}${conn.host || 'localhost'}:${port}/${conn.database}`
 }
 
-const SENSITIVE_PANEL_LIBSQL_PARAM_RE =
-  /^(?:api[-_]?key|apikey|auth[-_]?token|authtoken|access[-_]?token|refresh[-_]?token|id[-_]?token|client[-_]?secret|private[-_]?key|credentials?|authorization|sig(?:nature)?|token|pass(?:word|wd|phrase)?|pwd|secret|key|jwt|bearer)$/i
-
-const FALLBACK_PANEL_SECRET_QUERY_KV_RE =
-  /([?&#])(?:[^=&\s#]*(?:api[-_]?key|apikey|auth[-_]?token|authtoken|access[-_]?token|refresh[-_]?token|id[-_]?token|client[-_]?secret|private[-_]?key|token|jwt|secret|pass(?:word|wd|phrase)?|pwd|bearer|credentials?|authorization|key)|sig(?:nature)?)=[^&\s#]*/gi
-
-function stripEmbeddedPanelSchemeCredentials(raw) {
-  return raw.replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^\s'"<>(),;]+)/g, (full, scheme, rest) => {
-    const delimIdx = rest.search(/[:/?#@]/)
-    if (delimIdx < 0 || rest[delimIdx] !== ':') return full
-    const atIdx = findCredentialAuthorityAtIndex(scheme, rest, delimIdx)
-    return atIdx > 0 ? `${scheme}${rest.slice(atIdx + 1)}` : full
-  })
-}
-
-function scrubFallbackPanelUrlText(raw) {
-  return stripEmbeddedPanelSchemeCredentials(String(raw || ''))
-    .replace(FALLBACK_PANEL_SECRET_QUERY_KV_RE, '$1')
-    .replace(/\?&+/g, '?')
-    .replace(/#&+/g, '#')
-    .replace(/[?&]+#/g, '#')
-    .replace(/&{2,}/g, '&')
-    .replace(/[?&#]+(?=$|\s)/g, '')
-}
-
-function scrubParsedPanelUrlSecrets(parsed) {
-  parsed.username = ''
-  parsed.password = ''
-  for (const key of Array.from(parsed.searchParams.keys())) {
-    if (SENSITIVE_PANEL_LIBSQL_PARAM_RE.test(key)) {
-      parsed.searchParams.delete(key)
-    }
-  }
-  if (parsed.hash.length > 1) {
-    const rawFrag = parsed.hash.slice(1)
-    const qIdx = rawFrag.indexOf('?')
-    const cleanPairs = (seg) =>
-      seg
-        .split('&')
-        .filter((pair) => {
-          const eqIdx = pair.indexOf('=')
-          if (eqIdx <= 0) return true
-          const rawKey = pair.slice(0, eqIdx).trim()
-          let decodedKey = rawKey
-          try {
-            decodedKey = decodeURIComponent(rawKey)
-          } catch {
-            // Keep rawKey when percent-decoding fails
-          }
-          return !(
-            SENSITIVE_PANEL_LIBSQL_PARAM_RE.test(rawKey) ||
-            SENSITIVE_PANEL_LIBSQL_PARAM_RE.test(decodedKey)
-          )
-        })
-        .join('&')
-    const cleaned =
-      qIdx >= 0
-        ? (() => {
-            const pfx = cleanPairs(rawFrag.slice(0, qIdx))
-            const tail = cleanPairs(rawFrag.slice(qIdx + 1))
-            return tail ? `${pfx}?${tail}` : pfx
-          })()
-        : cleanPairs(rawFrag)
-    parsed.hash = cleaned ? `#${cleaned}` : ''
-  }
-}
-
-function parsePanelNetworkUrlSafely(rawWithScheme) {
-  try {
-    const direct = new URL(rawWithScheme)
-    if (direct.username === '' && direct.password === '' && direct.port !== '') {
-      const recovered = stripEmbeddedPanelSchemeCredentials(rawWithScheme)
-      if (recovered !== rawWithScheme) {
-        return new URL(recovered)
-      }
-    }
-    return direct
-  } catch {
-    return null
-  }
-}
-
-function sanitizePanelLibsqlUrlAndName(rawUrl) {
-  const trimmed = String(rawUrl || '').trim()
-  if (!trimmed) return { cleanUrl: '', defaultName: 'LibSQL' }
-  const withScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) ? trimmed : `https://${trimmed}`
-  const parsed = parsePanelNetworkUrlSafely(withScheme)
-  if (!parsed) {
-    return { cleanUrl: scrubFallbackPanelUrlText(trimmed), defaultName: 'LibSQL' }
-  }
-  const hostname = parsed.hostname || 'LibSQL'
-  scrubParsedPanelUrlSecrets(parsed)
-  const cleanPath =
-    parsed.pathname && parsed.pathname !== '/' ? parsed.pathname.replace(/\/+$/, '') : ''
-  const cleanSearch = parsed.searchParams.toString()
-  const cleanUrl = `${parsed.protocol}//${parsed.host}${cleanPath}${cleanSearch ? `?${cleanSearch}` : ''}`
-  return { cleanUrl, defaultName: hostname }
-}
-
-function scrubPanelNetworkFormUrl(rawUrl) {
-  const trimmed = String(rawUrl || '').trim()
-  if (!trimmed) return ''
-  const parsed = parsePanelNetworkUrlSafely(trimmed)
-  if (!parsed) {
-    return scrubFallbackPanelUrlText(trimmed)
-  }
-  scrubParsedPanelUrlSecrets(parsed)
-  return parsed.toString()
-}
-
 function isPanelOptionsDriver(driver) {
   return (
     driver === 'postgres' ||
@@ -211,6 +108,7 @@ export function createPanelConnectionFormController(ctx) {
   const detectBtnSeq = new WeakMap()
   let parseUriSeq = 0
   let refreshByodSeq = 0
+  let credentialStatusSeq = 0
   let dockerApplySeq = 0
   let byodActionBusy = false
   let activeAutoCandidateId = null
@@ -553,10 +451,15 @@ export function createPanelConnectionFormController(ctx) {
       : hasNpmPkg
         ? t('panel.form.byodGuideNpm', { driver: meta?.label || driver })
         : t('panel.form.byodGuideCustom')
-    if ($('panelByodAutoSetupBtn')) {
-      $('panelByodAutoSetupBtn').textContent = t(
-        hasNpmPkg ? 'panel.form.byodAutoSetupCmd' : 'panel.form.byodAutoSetupStarter'
-      )
+    const autoSetupBtn = $('panelByodAutoSetupBtn')
+    if (autoSetupBtn) {
+      const autoSetupKey = hasNpmPkg
+        ? 'panel.form.byodAutoSetupCmd'
+        : 'panel.form.byodAutoSetupStarter'
+      autoSetupBtn.setAttribute('data-i18n', autoSetupKey)
+      if (!autoSetupBtn.classList.contains('is-loading') && autoSetupBtn.getAttribute('aria-busy') !== 'true') {
+        autoSetupBtn.textContent = t(autoSetupKey)
+      }
     }
     const folderInp = $('panelByodFolderInput')
     const resolvedDefault = item?.localPath || byodDefaultDirs[driver] || ''
@@ -583,6 +486,34 @@ export function createPanelConnectionFormController(ctx) {
 
   let lastWorkspacesRes = null
 
+  function serializeWorkspaceSelectDom(wsSel) {
+    const entries = []
+    for (const child of Array.from(wsSel.children || [])) {
+      if (child.tagName === 'OPTGROUP') {
+        const opts = Array.from(child.children || [])
+          .filter((o) => o.tagName === 'OPTION')
+          .map((o) => [
+            o.value,
+            o.textContent || '',
+            o.dataset?.subtitle || '',
+            o.dataset?.fullTitle || '',
+            o.dataset?.isCurrent || '',
+          ])
+        entries.push(['G', child.getAttribute('label') || child.label || '', opts])
+      } else if (child.tagName === 'OPTION') {
+        entries.push([
+          'O',
+          child.value,
+          child.textContent || '',
+          child.dataset?.subtitle || '',
+          child.dataset?.fullTitle || '',
+          child.dataset?.isCurrent || '',
+        ])
+      }
+    }
+    return JSON.stringify(entries)
+  }
+
   function renderWorkspaceScopeOptions(wsRes) {
     lastWorkspacesRes = wsRes ?? lastWorkspacesRes
     const wsSel = $('formWorkspaceScope')
@@ -591,12 +522,8 @@ export function createPanelConnectionFormController(ctx) {
       typeof state.pendingWorkspaceScope === 'string'
         ? state.pendingWorkspaceScope
         : wsSel.value
-    wsSel.textContent = ''
-    const gOpt = document.createElement('option')
-    gOpt.value = ''
-    gOpt.textContent = t('panel.form.workspaceGlobal')
-    gOpt.dataset.fullTitle = t('panel.form.workspaceGlobal')
-    wsSel.appendChild(gOpt)
+    const globalLabel = t('panel.form.workspaceGlobal')
+    const desiredEntries = [['O', '', globalLabel, '', globalLabel, '']]
 
     const rawWs = Array.isArray(lastWorkspacesRes?.workspaces) ? lastWorkspacesRes.workspaces : []
     const seen = new Set()
@@ -605,14 +532,15 @@ export function createPanelConnectionFormController(ctx) {
       if (!w?.id || seen.has(w.id)) continue
       seen.add(w.id)
       if (w.isCurrent) {
-        const cOpt = document.createElement('option')
-        cOpt.value = w.id
         const shortCur = `${w.name}${w.branch ? ` (${w.branch})` : ''}`
-        cOpt.textContent = t('panel.form.workspaceCurrent', { name: shortCur })
-        cOpt.dataset.subtitle = w.path || ''
-        cOpt.dataset.fullTitle = t('panel.form.workspaceCurrent', { name: w.label })
-        cOpt.dataset.isCurrent = '1'
-        wsSel.appendChild(cOpt)
+        desiredEntries.push([
+          'O',
+          w.id,
+          t('panel.form.workspaceCurrent', { name: shortCur }),
+          w.path || '',
+          t('panel.form.workspaceCurrent', { name: w.label }),
+          '1',
+        ])
         continue
       }
       const proj = (w.projectFolder || w.name || t('panel.form.workspacesFallback')).trim()
@@ -622,42 +550,89 @@ export function createPanelConnectionFormController(ctx) {
 
     const sortedProjects = Array.from(byProject.keys()).sort((a, b) => a.localeCompare(b))
     for (const proj of sortedProjects) {
-      const grp = document.createElement('optgroup')
-      grp.label = proj
-      for (const w of byProject.get(proj)) {
-        const opt = document.createElement('option')
-        opt.value = w.id
-        opt.textContent = `${w.name}${w.branch ? ` (${w.branch})` : ''}`
-        opt.dataset.subtitle = w.path || ''
-        opt.dataset.fullTitle = `[${proj}] ${w.label}`
-        opt.dataset.isCurrent = w.isCurrent ? '1' : '0'
-        grp.appendChild(opt)
-      }
-      wsSel.appendChild(grp)
+      const groupOpts = byProject.get(proj).map((w) => [
+        w.id,
+        `${w.name}${w.branch ? ` (${w.branch})` : ''}`,
+        w.path || '',
+        `[${proj}] ${w.label}`,
+        w.isCurrent ? '1' : '0',
+      ])
+      desiredEntries.push(['G', proj, groupOpts])
     }
 
-    if (desiredScope) {
-      if (!seen.has(desiredScope)) {
-        const savedOpt = document.createElement('option')
-        savedOpt.value = desiredScope
-        savedOpt.textContent = t('panel.form.workspaceSaved', { scope: desiredScope })
-        savedOpt.dataset.fullTitle = t('panel.form.workspaceSaved', { scope: desiredScope })
-        wsSel.appendChild(savedOpt)
-      }
-      wsSel.value = desiredScope
-    } else {
-      wsSel.value = ''
+    const matchingIds = seen.has(desiredScope) ? [] : Array.from(seen).filter((id) => workspaceIdsMatch(id, desiredScope))
+    const targetValue = matchingIds.length === 1 ? matchingIds[0] : desiredScope || ''
+    if (targetValue && !seen.has(targetValue)) {
+      const savedLabel = t('panel.form.workspaceSaved', { scope: targetValue })
+      desiredEntries.push(['O', targetValue, savedLabel, '', savedLabel, ''])
     }
-    state.pendingWorkspaceScope = null
-    syncSelectTooltip(wsSel)
-    syncOrgSafetySummary()
-    enhanceCollapsibleSelectDropdown(wsSel, {
+
+    const dropdownOpts = {
       tooltipPrefix: t('panel.form.workspaceTooltipPrefix'),
       searchPlaceholder: t('panel.form.workspaceSearchPlaceholder'),
       searchAriaLabel: t('panel.form.workspaceSearchAria'),
       defaultCollapseNonActiveFolders: true,
       leadingIconType: 'workspace',
-    })
+    }
+    const desiredDropdownSig = JSON.stringify([
+      dropdownOpts.tooltipPrefix,
+      dropdownOpts.searchPlaceholder,
+      dropdownOpts.searchAriaLabel,
+    ])
+    const desiredDomSig = JSON.stringify(desiredEntries)
+    const currentDomSig = serializeWorkspaceSelectDom(wsSel)
+    const currentDropdownSig = wsSel.dataset?.scopeDropdownSig || ''
+    const hasDropdownApi = Boolean(wsSel._customDropdownApi)
+
+    if (
+      currentDomSig === desiredDomSig &&
+      currentDropdownSig === desiredDropdownSig &&
+      hasDropdownApi
+    ) {
+      state.pendingWorkspaceScope = null
+      if (wsSel.value !== targetValue) {
+        wsSel.value = targetValue
+        syncSelectTooltip(wsSel)
+        syncOrgSafetySummary()
+        wsSel._customDropdownSync?.()
+      }
+      return
+    }
+
+    wsSel.textContent = ''
+    for (const entry of desiredEntries) {
+      if (entry[0] === 'O') {
+        const opt = document.createElement('option')
+        opt.value = entry[1]
+        opt.textContent = entry[2]
+        if (entry[3]) opt.dataset.subtitle = entry[3]
+        opt.dataset.fullTitle = entry[4]
+        if (entry[5]) opt.dataset.isCurrent = entry[5]
+        wsSel.appendChild(opt)
+      } else {
+        const grp = document.createElement('optgroup')
+        grp.label = entry[1]
+        for (const optSpec of entry[2]) {
+          const opt = document.createElement('option')
+          opt.value = optSpec[0]
+          opt.textContent = optSpec[1]
+          opt.dataset.subtitle = optSpec[2]
+          opt.dataset.fullTitle = optSpec[3]
+          opt.dataset.isCurrent = optSpec[4]
+          grp.appendChild(opt)
+        }
+        wsSel.appendChild(grp)
+      }
+    }
+
+    wsSel.value = targetValue
+    if (wsSel.dataset) {
+      wsSel.dataset.scopeDropdownSig = desiredDropdownSig
+    }
+    state.pendingWorkspaceScope = null
+    syncSelectTooltip(wsSel)
+    syncOrgSafetySummary()
+    enhanceCollapsibleSelectDropdown(wsSel, dropdownOpts)
   }
 
   async function refreshPanelByodAndWorkspaces() {
@@ -1336,6 +1311,15 @@ export function createPanelConnectionFormController(ctx) {
       })
     }
 
+    const redisDbEl = $('formRedisDb')
+    if (redisDbEl) {
+      enhanceCollapsibleSelectDropdown(redisDbEl, {
+        popoverMinWidth: 160,
+        popoverMaxHeight: 280,
+      })
+      syncSelectTooltip(redisDbEl)
+    }
+
     if ($('browseSslCaBtn')) {
       $('browseSslCaBtn').addEventListener('click', () => {
         if (state.formBusy || !state.formOpen) return
@@ -1407,6 +1391,7 @@ export function createPanelConnectionFormController(ctx) {
     state.discoveredSearch = ''
     if ($('discoveredSearchInput')) $('discoveredSearchInput').value = ''
     $('connFormTitle').textContent = t('panel.form.titleNew')
+    $('saveFormBtn').setAttribute('data-i18n', 'panel.form.saveConnect')
     $('saveFormBtn').textContent = t('panel.form.saveConnect')
     $('uriInput').value = ''
     $('formName').value = ''
@@ -1461,6 +1446,7 @@ export function createPanelConnectionFormController(ctx) {
   }
 
   function populateFormFromProfile(profile, mode = 'edit', opts = {}) {
+    const credentialRequest = ++credentialStatusSeq
     if (!profile?.driver || !ENGINE_BY_ID[profile.driver] || ENGINE_BY_ID[profile.driver].studioOnly) {
       showBanner(
         t('panel.form.studioOnlyBanner', {
@@ -1475,15 +1461,17 @@ export function createPanelConnectionFormController(ctx) {
     if (mode === 'edit') {
       state.editingId = profile.id
       state.formHadPassword = Boolean(profile.hasPassword)
-      state.formHadAuthToken = Boolean(profile.hasAuthToken)
+      state.formHadAuthToken = profile.hasAuthToken
       $('connFormTitle').textContent = t('panel.form.titleEdit', { name: profile.name })
+      $('saveFormBtn').setAttribute('data-i18n', 'panel.form.updateConnection')
       $('saveFormBtn').textContent = t('panel.form.updateConnection')
       $('formName').value = profile.name || ''
     } else if (mode === 'duplicate') {
       state.sourceSecretConnId = profile.id
       state.formHadPassword = Boolean(profile.hasPassword)
-      state.formHadAuthToken = Boolean(profile.hasAuthToken)
+      state.formHadAuthToken = profile.hasAuthToken
       $('connFormTitle').textContent = t('panel.form.titleDuplicate', { name: profile.name })
+      $('saveFormBtn').setAttribute('data-i18n', 'panel.form.saveCopy')
       $('saveFormBtn').textContent = t('panel.form.saveCopy')
       $('formName').value = t('panel.form.copyNameSuffix', { name: profile.name || driver })
     } else {
@@ -1524,8 +1512,8 @@ export function createPanelConnectionFormController(ctx) {
       $('formFilePath').value = profile.filePath || profile.database || ''
     } else if (driver === 'libsql') {
       $('formLibsqlUrl').value = profile.url
-        ? sanitizePanelLibsqlUrlAndName(profile.url).cleanUrl ||
-          scrubPanelNetworkFormUrl(profile.url)
+        ? sanitizeLibsqlFormUrlAndName(profile.url).cleanUrl ||
+          scrubNetworkFormUrl(profile.url)
         : ''
       $('formLibsqlDb').value = profile.database || ''
       if (profile.hasAuthToken && (mode === 'edit' || mode === 'duplicate')) {
@@ -1544,6 +1532,7 @@ export function createPanelConnectionFormController(ctx) {
         profile.sslMode === 'require' ||
         profile.sslMode === 'verify-ca' ||
         profile.sslMode === 'verify-full' ||
+        profile.sslMode === 'strict' ||
         Boolean(profile.sslCaPath || profile.sslCertPath || profile.sslKeyPath)
       const effectiveSsl =
         profile.sslMode === 'disable'
@@ -1568,11 +1557,12 @@ export function createPanelConnectionFormController(ctx) {
       syncSshStatusUi(profile)
       if (driver === 'redis') {
         $('formRedisDb').value = String(profile.redisDb ?? 0)
+        syncSelectTooltip($('formRedisDb'))
       } else {
         $('formDatabase').value = profile.database || ''
       }
       if (isPanelUrlFieldDriver(driver)) {
-        $('formClickhouseUrl').value = profile.url ? scrubPanelNetworkFormUrl(profile.url) : ''
+        $('formClickhouseUrl').value = profile.url ? scrubNetworkFormUrl(profile.url) : ''
       }
       if (isPanelOptionsDriver(driver)) {
         const optsVal = typeof profile.options === 'string' ? profile.options : ''
@@ -1588,6 +1578,22 @@ export function createPanelConnectionFormController(ctx) {
     syncOrgSafetySummary()
     clearFormImportSpotlight(true)
     setFormOpen(true)
+    const usesToken = driver === 'libsql'
+    if ((mode === 'edit' || mode === 'duplicate') &&
+        (usesToken ? profile.hasAuthToken : profile.hasPassword)) {
+      void rpc('connection.credentialStatus', { connectionId: profile.id })
+        .then((result) => {
+          const input = $(usesToken ? 'formAuthToken' : 'formPassword')
+          const currentId = mode === 'edit' ? state.editingId : state.sourceSecretConnId
+          if (credentialRequest !== credentialStatusSeq || currentId !== profile.id ||
+              !state.formOpen || state.formBusy || state.formDriver !== driver || !input || input.value) return
+          const message = getCredentialStatusMessage(result?.status)
+          if (!message) return
+          input.placeholder = ''
+          if ($('formNotice')?.hidden !== false) showFormNotice(message, 'warn')
+        })
+        .catch(() => {})
+    }
     if (opts?.focusSection === 'tls') {
       const targetEl = $('formSslVerify') && !$('sslVerifyRow')?.hidden ? $('formSslVerify') : $('formSsl')
       targetEl?.scrollIntoView?.({ block: 'center' })
@@ -1634,12 +1640,12 @@ export function createPanelConnectionFormController(ctx) {
 
     if (driver === 'libsql') {
       const rawUrl = $('formLibsqlUrl').value.trim()
-      const { cleanUrl, defaultName } = sanitizePanelLibsqlUrlAndName(rawUrl)
+      const { cleanUrl, defaultName } = sanitizeLibsqlFormUrlAndName(rawUrl)
       const url = cleanUrl || rawUrl
       const authToken = $('formAuthToken').value
       const database = $('formLibsqlDb').value.trim() || 'turso'
-      const keepStoredToken =
-        (state.editingId === id || Boolean(state.sourceSecretConnId)) && state.formHadAuthToken
+      const storedTokenFlag =
+        state.editingId === id || state.sourceSecretConnId ? state.formHadAuthToken : false
       return {
         profile: {
           id,
@@ -1651,7 +1657,7 @@ export function createPanelConnectionFormController(ctx) {
           readOnly,
           colorTag,
           aiPolicy,
-          hasAuthToken: Boolean(authToken) || keepStoredToken,
+          hasAuthToken: authToken ? true : storedTokenFlag,
           folder,
           workspaceScope,
         },
@@ -1705,7 +1711,7 @@ export function createPanelConnectionFormController(ctx) {
 
     let urlForcedSsl = null
     if (driver === 'mongodb') {
-      const mongoUrl = scrubPanelNetworkFormUrl($('formClickhouseUrl')?.value || '')
+      const mongoUrl = scrubNetworkFormUrl($('formClickhouseUrl')?.value || '')
       if (mongoUrl) {
         profile.url = mongoUrl
         try {
@@ -1730,11 +1736,11 @@ export function createPanelConnectionFormController(ctx) {
     }
 
     if (driver === 'oracle' && state.parsedOracleUrl) {
-      profile.url = scrubPanelNetworkFormUrl(state.parsedOracleUrl)
+      profile.url = scrubNetworkFormUrl(state.parsedOracleUrl)
     }
 
     if (driver === 'elasticsearch' || driver === 'neo4j' || driver === 'custom') {
-      const endpointUrl = scrubPanelNetworkFormUrl($('formClickhouseUrl')?.value || '')
+      const endpointUrl = scrubNetworkFormUrl($('formClickhouseUrl')?.value || '')
       if (endpointUrl) {
         profile.url = endpointUrl
         try {
@@ -1800,7 +1806,7 @@ export function createPanelConnectionFormController(ctx) {
     }
 
     if (driver === 'clickhouse') {
-      const chUrl = scrubPanelNetworkFormUrl($('formClickhouseUrl').value)
+      const chUrl = scrubNetworkFormUrl($('formClickhouseUrl').value)
       const generatedUrl = `${ssl ? 'https' : 'http'}://${host}:${port}`
       if (chUrl) {
         profile.url = chUrl
@@ -2012,7 +2018,7 @@ export function createPanelConnectionFormController(ctx) {
       const nextLibsqlUrl = String(p.url || '').trim().toLowerCase()
       const nextNetworkUrl =
         isPanelUrlFieldDriver(driver) && p.url
-          ? scrubPanelNetworkFormUrl(p.url).trim().toLowerCase()
+          ? scrubNetworkFormUrl(p.url).trim().toLowerCase()
           : ''
       const wasDuplicate = Boolean(state.sourceSecretConnId)
       const wasEditing = Boolean(state.editingId)
@@ -2063,9 +2069,10 @@ export function createPanelConnectionFormController(ctx) {
       state.formOptions = ''
       if ($('formOptions')) $('formOptions').value = ''
       $('formRedisDb').value = '0'
+      syncSelectTooltip($('formRedisDb'))
       $('formPassword').value = ''
       setFormDriver(driver, true)
-      state.parsedOracleUrl = driver === 'oracle' && p.url ? scrubPanelNetworkFormUrl(p.url) : ''
+      state.parsedOracleUrl = driver === 'oracle' && p.url ? scrubNetworkFormUrl(p.url) : ''
       if (p.name) $('formName').value = p.name
       if (p.readOnly !== undefined) {
         $('formReadOnly').checked = Boolean(p.readOnly)
@@ -2075,7 +2082,7 @@ export function createPanelConnectionFormController(ctx) {
         $('formFilePath').value = p.filePath || ''
       } else if (driver === 'libsql') {
         $('formLibsqlUrl').value = p.url
-          ? sanitizePanelLibsqlUrlAndName(p.url).cleanUrl || scrubPanelNetworkFormUrl(p.url)
+          ? sanitizeLibsqlFormUrlAndName(p.url).cleanUrl || scrubNetworkFormUrl(p.url)
           : ''
         $('formLibsqlDb').value = p.database || ''
         $('formAuthToken').value = nextAuthToken
@@ -2125,11 +2132,12 @@ export function createPanelConnectionFormController(ctx) {
         syncSslVerifyUi()
         if (driver === 'redis') {
           $('formRedisDb').value = String(p.redisDb ?? 0)
+          syncSelectTooltip($('formRedisDb'))
         } else if (p.database !== undefined) {
           $('formDatabase').value = p.database
         }
         if (isPanelUrlFieldDriver(driver) && p.url) {
-          $('formClickhouseUrl').value = scrubPanelNetworkFormUrl(p.url)
+          $('formClickhouseUrl').value = scrubNetworkFormUrl(p.url)
         }
         if (isPanelOptionsDriver(driver) && typeof p.options === 'string' && p.options.trim()) {
           state.formOptions = p.options.trim()
@@ -2330,7 +2338,7 @@ export function createPanelConnectionFormController(ctx) {
     $('formName').value = item.name || `${item.project} · ${item.service}`
     if (item.driver === 'libsql') {
       $('formLibsqlUrl').value = item.url
-        ? sanitizePanelLibsqlUrlAndName(item.url).cleanUrl || scrubPanelNetworkFormUrl(item.url)
+        ? sanitizeLibsqlFormUrlAndName(item.url).cleanUrl || scrubNetworkFormUrl(item.url)
         : `http://${item.host || '127.0.0.1'}:${item.port || 8080}`
       $('formLibsqlDb').value = item.database || 'main'
     } else {
@@ -2350,10 +2358,10 @@ export function createPanelConnectionFormController(ctx) {
       }
       if (item.driver === 'clickhouse') {
         $('formClickhouseUrl').value = item.url
-          ? scrubPanelNetworkFormUrl(item.url)
+          ? scrubNetworkFormUrl(item.url)
           : `http://${item.host || '127.0.0.1'}:${item.port || 8123}`
       } else if (isPanelUrlFieldDriver(item.driver)) {
-        $('formClickhouseUrl').value = item.url ? scrubPanelNetworkFormUrl(item.url) : ''
+        $('formClickhouseUrl').value = item.url ? scrubNetworkFormUrl(item.url) : ''
       }
       if (item.password !== undefined) {
         $('formPassword').value = item.password
@@ -2392,10 +2400,10 @@ export function createPanelConnectionFormController(ctx) {
           if (resolved.url) {
             if (item.driver === 'libsql') {
               $('formLibsqlUrl').value =
-                sanitizePanelLibsqlUrlAndName(resolved.url).cleanUrl ||
-                scrubPanelNetworkFormUrl(resolved.url)
+                sanitizeLibsqlFormUrlAndName(resolved.url).cleanUrl ||
+                scrubNetworkFormUrl(resolved.url)
             } else if (isPanelUrlFieldDriver(item.driver)) {
-              $('formClickhouseUrl').value = scrubPanelNetworkFormUrl(resolved.url)
+              $('formClickhouseUrl').value = scrubNetworkFormUrl(resolved.url)
             }
           }
           if (item.url && activeAutoCandidateId === candidateId && activeAutoDisplayUri) {
@@ -2885,16 +2893,22 @@ export function createPanelConnectionFormController(ctx) {
       !editMatch && state.sourceSecretConnId && Array.isArray(state.connections)
         ? state.connections.find((c) => c && c.id === state.sourceSecretConnId)
         : null
-    if ($('connFormTitle') && $('saveFormBtn')) {
+    const saveBtn = $('saveFormBtn')
+    if ($('connFormTitle') && saveBtn) {
+      const saveBtnLoading =
+        saveBtn.classList.contains('is-loading') || saveBtn.getAttribute('aria-busy') === 'true'
       if (editMatch) {
         $('connFormTitle').textContent = t('panel.form.titleEdit', { name: editMatch.name })
-        $('saveFormBtn').textContent = t('panel.form.updateConnection')
+        saveBtn.setAttribute('data-i18n', 'panel.form.updateConnection')
+        if (!saveBtnLoading) saveBtn.textContent = t('panel.form.updateConnection')
       } else if (dupMatch) {
         $('connFormTitle').textContent = t('panel.form.titleDuplicate', { name: dupMatch.name })
-        $('saveFormBtn').textContent = t('panel.form.saveCopy')
+        saveBtn.setAttribute('data-i18n', 'panel.form.saveCopy')
+        if (!saveBtnLoading) saveBtn.textContent = t('panel.form.saveCopy')
       } else if (!state.editingId && !state.sourceSecretConnId) {
         $('connFormTitle').textContent = t('panel.form.titleNew')
-        $('saveFormBtn').textContent = t('panel.form.saveConnect')
+        saveBtn.setAttribute('data-i18n', 'panel.form.saveConnect')
+        if (!saveBtnLoading) saveBtn.textContent = t('panel.form.saveConnect')
       }
     }
     if ($('formPassword') && !$('formPassword').value) {
@@ -2942,6 +2956,18 @@ export function createPanelConnectionFormController(ctx) {
     renderDiscoveredItems()
   }
 
+  function ensureValidReadOnlyProfileBeforeSubmit(profile) {
+    const check = validateReadOnlyProfileOptions(profile)
+    if (check && check.ok === false) {
+      const msg = check.messageKey
+        ? t(check.messageKey, check.messageParams)
+        : check.message
+      showFormNotice(msg || check.message, 'danger')
+      return false
+    }
+    return true
+  }
+
   return {
     initStaticSelectors,
     setFormColorTag,
@@ -2964,6 +2990,7 @@ export function createPanelConnectionFormController(ctx) {
     ensureUriParsedBeforeAction,
     ensureValidFolderBeforeSubmit,
     ensureRequiredPasswordBeforeSubmit,
+    ensureValidReadOnlyProfileBeforeSubmit,
     refreshLocale,
   }
 }

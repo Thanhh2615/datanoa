@@ -24,6 +24,7 @@ import {
   DatabaseDriverError,
   attachFailedStatementMeta,
   runDriverConnectionTest,
+  truncateUtf8Bytes,
 } from '../common/driver'
 import {
   buildSchemaErGraphFromCatalogRows,
@@ -400,13 +401,19 @@ export class MysqlSession implements IDatabaseSession {
   }
 
   private verifyConnectionIdentityIfNeeded(conn: MysqlConnectionLike): void {
-    const connKey: object = conn.connection ?? conn
+    try {
+      this.verifyMysqlPeerIdentity(conn.connection ?? conn, conn.connection?.stream ?? conn.stream)
+    } catch (error) {
+      this.safeReleaseConn(conn, true)
+      throw error
+    }
+  }
+
+  private verifyMysqlPeerIdentity(connKey: object, stream?: MysqlTlsStreamLike): void {
     if (!this.verifyIpIdentity || this.verifiedIdentityConns.has(connKey)) {
       return
     }
-    const stream = conn.connection?.stream ?? conn.stream
     if (!stream || typeof stream.getPeerCertificate !== 'function') {
-      this.safeReleaseConn(conn, true)
       throw new DatabaseDriverError(
         `TLS verify-full failed for ${this.verifyIpIdentity}: underlying TLS stream is unavailable for peer certificate verification`,
         'TLS_IDENTITY_MISMATCH',
@@ -415,7 +422,6 @@ export class MysqlSession implements IDatabaseSession {
     }
     const peerCert = stream.getPeerCertificate()
     if (!peerCert || Object.keys(peerCert).length === 0) {
-      this.safeReleaseConn(conn, true)
       throw new DatabaseDriverError(
         `TLS verify-full failed for ${this.verifyIpIdentity}: server did not present a peer certificate`,
         'TLS_IDENTITY_MISMATCH',
@@ -424,7 +430,6 @@ export class MysqlSession implements IDatabaseSession {
     }
     const identityErr = tls.checkServerIdentity(this.verifyIpIdentity, peerCert)
     if (identityErr) {
-      this.safeReleaseConn(conn, true)
       throw new DatabaseDriverError(
         `TLS verify-full failed for ${this.verifyIpIdentity}: ${identityErr.message}`,
         'TLS_IDENTITY_MISMATCH',
@@ -434,6 +439,177 @@ export class MysqlSession implements IDatabaseSession {
     this.verifiedIdentityConns.add(connKey)
   }
 
+  async withMcpConnection<T>(
+    signal: AbortSignal,
+    assertCurrent: () => void,
+    action: (connection: {
+      statement(sql: string, maxRows?: number, onDispatch?: () => void): Promise<import('../common/driver').McpDriverSqlResult>
+    }) => Promise<T>,
+    options: { readOnly: boolean; database?: string; timeoutMs?: number },
+  ): Promise<T> {
+    this.assertOpenForMcp(signal)
+    assertCurrent()
+    if (!options.readOnly && this.profile.readOnly) {
+      throw new DatabaseDriverError('Connection is read-only', 'READ_ONLY', this.driverType)
+    }
+    const connectionOptions = this.cancelConnOptions
+    if (!connectionOptions) throw new Error('Missing guarded MySQL connection options')
+
+    const { default: mysql } = await loadMysqlVendor()
+    this.assertOpenForMcp(signal)
+    const socket = mysql.createConnection({
+      ...connectionOptions,
+      ...(options.database ? { database: options.database } : {}),
+      multipleStatements: false,
+      flags: ['-MULTI_STATEMENTS', '-LOCAL_FILES'],
+      infileStreamFactory: () => { throw new Error('Local files are unavailable for MCP') },
+      supportBigNumbers: true,
+      bigNumberStrings: true,
+      dateStrings: true,
+    })
+    const conn = socket.promise()
+    const cancel = () => conn.destroy()
+    signal.addEventListener('abort', cancel, { once: true })
+    try {
+      this.assertOpenForMcp(signal)
+      await conn.connect()
+      this.assertOpenForMcp(signal)
+      if (this.verifyIpIdentity) {
+        const core: unknown = Reflect.get(conn, 'connection')
+        const stream: unknown = core && typeof core === 'object' ? Reflect.get(core, 'stream') : undefined
+        this.verifyMysqlPeerIdentity(conn, stream instanceof tls.TLSSocket ? stream : undefined)
+      }
+      const boundedTimeoutMs =
+        typeof options.timeoutMs === 'number' && Number.isSafeInteger(options.timeoutMs) &&
+        options.timeoutMs >= 1 && options.timeoutMs <= 60_000 ? options.timeoutMs : 5000
+      const lockWaitSec = Math.max(1, Math.ceil(boundedTimeoutMs / 1000))
+      await conn.query(this.driverType === 'mariadb'
+        ? `SET SESSION max_statement_time = ${Math.max(0.001, boundedTimeoutMs / 1000)}`
+        : `SET SESSION max_execution_time = ${boundedTimeoutMs}`
+      )
+      await conn.query(`SET SESSION lock_wait_timeout = ${lockWaitSec}`)
+      await conn.query(options.readOnly ? 'START TRANSACTION READ ONLY' : 'START TRANSACTION')
+      this.assertOpenForMcp(signal)
+      assertCurrent()
+      const result = await action({
+        statement: async (sql, maxRows, onDispatch) => {
+          this.assertOpenForMcp(signal)
+          assertCurrent()
+          if (maxRows !== undefined) await conn.query('SET SESSION sql_select_limit = ' + maxRows)
+          this.assertOpenForMcp(signal)
+          assertCurrent()
+          onDispatch?.()
+          if (maxRows !== undefined) {
+            // Explicit LIMIT can override sql_select_limit, so cap and stop the streamed prefix early.
+            const query = socket.query({ sql, rowsAsArray: true })
+            return new Promise<import('../common/driver').McpDriverSqlResult>((resolve, reject) => {
+              const rows: unknown[][] = []
+              let columns: string[] = []
+              let bytes = 0
+              let truncated = false
+              let settled = false
+              const finish = (fn: () => void) => {
+                if (settled) return
+                settled = true
+                signal.removeEventListener('abort', aborted)
+                query.off('fields', onFields)
+                query.off('result', onResult)
+                query.off('error', onError)
+                query.off('end', onEnd)
+                fn()
+              }
+              const aborted = () => finish(() => reject(signal.reason))
+              const onFields = (fields: unknown) => {
+                if (settled || !Array.isArray(fields)) return
+                columns = fields.flatMap((field: unknown) =>
+                  typeof field === 'object' && field !== null && 'name' in field && typeof field.name === 'string'
+                    ? [field.name] : [])
+              }
+                const normalizeCell = (value: unknown, ancestors = new Set<object>()): unknown => {
+                  if (typeof value === 'bigint') {
+                    const num = Number(value)
+                    return Number.isSafeInteger(num) ? num : value.toString()
+                  }
+                  if (typeof value === 'number') return Number.isFinite(value) ? value : null
+                  if (value instanceof Date) return Number.isFinite(value.getTime()) ? value.toISOString() : null
+                  if (value instanceof Uint8Array) return '\\x' + Buffer.from(value.subarray(0, 64 * 1024)).toString('hex')
+                  if (typeof value === 'string') return truncateUtf8Bytes(value, 64 * 1024)
+                  if (value === null || typeof value === 'boolean') return value
+                  if (typeof value !== 'object' || ancestors.size >= 24 || ancestors.has(value)) return null
+                  ancestors.add(value)
+                  try {
+                    if (Array.isArray(value)) return value.map((item: unknown) => normalizeCell(item, ancestors))
+                    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, normalizeCell(v, ancestors)]))
+                  } finally {
+                    ancestors.delete(value)
+                  }
+                }
+                const onResult = (row: unknown) => {
+                  if (settled || !Array.isArray(row) || truncated) return
+                  try {
+                    const serialized = JSON.stringify(row.map((cell) => normalizeCell(cell))) ?? ''
+                    bytes += Buffer.byteLength(serialized)
+                    if (rows.length >= maxRows || bytes > 512 * 1024) {
+                      truncated = true
+                      finish(() => {
+                        conn.destroy()
+                        resolve({ columns, rows, truncated: true })
+                      })
+                      return
+                    }
+                    rows.push(
+                      row.map((cell) => {
+                        if (cell instanceof Uint8Array) {
+                          return Buffer.from(cell.subarray(0, 64 * 1024 + 1))
+                        }
+                        if (typeof cell === 'string' && Buffer.byteLength(cell, 'utf8') > 64 * 1024) {
+                          return `${truncateUtf8Bytes(cell, 64 * 1024)}X`
+                        }
+                        return cell
+                      })
+                    )
+                  } catch (err: unknown) {
+                  finish(() => reject(err))
+                }
+              }
+              const onError = (error: unknown) => finish(() => reject(error))
+              const onEnd = () => finish(() => resolve({ columns, rows, truncated }))
+              signal.addEventListener('abort', aborted, { once: true })
+              query.on('fields', onFields)
+              query.on('result', onResult)
+              query.once('error', onError)
+              query.once('end', onEnd)
+            })
+          }
+          const response = await conn.query({ sql, rowsAsArray: true })
+          const rows: unknown = response[0]
+          const fields = response[1]
+          if (Array.isArray(rows) && rows.every(Array.isArray) && Array.isArray(fields)) {
+            return { rows, columns: fields.map(({ name }) => name), affectedRows: rows.length }
+          }
+          if (typeof rows === 'object' && rows !== null && 'affectedRows' in rows && typeof rows.affectedRows === 'number') {
+            return { affectedRows: rows.affectedRows, columns: [], rows: [] }
+          }
+          throw new DatabaseDriverError('Unexpected MySQL MCP result', 'INVALID_RESPONSE', this.driverType)
+        },
+      })
+      if (!options.readOnly) {
+        this.assertOpenForMcp(signal)
+        assertCurrent()
+        await conn.commit()
+      }
+      return result
+    } finally {
+      if (!signal.aborted) await conn.rollback().catch(() => {})
+      signal.removeEventListener('abort', cancel)
+      conn.destroy()
+    }
+  }
+
+  private assertOpenForMcp(signal: AbortSignal): void {
+    signal.throwIfAborted()
+    if (this.isClosed) throw new Error('MySQL session is closed')
+  }
   private async acquireConnection(): Promise<MysqlConnectionLike> {
     const conn = await this.pool.getConnection()
     this.verifyConnectionIdentityIfNeeded(conn)
@@ -1103,8 +1279,10 @@ export class MysqlSession implements IDatabaseSession {
       orderByClause: params.orderByClause,
     })
 
-    const [countRows] = await this.poolQuery(countSql)
-    const [dataRows, dataFields] = await this.poolQuery(sql, queryParams)
+    const [[countRows], [dataRows, dataFields]] = await Promise.all([
+      this.poolQuery(countSql),
+      this.poolQuery(sql, queryParams),
+    ])
 
     return assembleTableBrowseResult({
       tableDetails: details,
@@ -1912,6 +2090,7 @@ export class MysqlDriver implements IDatabaseDriver {
         // as the real remote hostname (with a tunnel stream factory) enforces verify-full over SSH.
         verifyIdentity:
           profile.sslMode === 'verify-full' ||
+          profile.sslMode === 'strict' ||
           (profile.sslMode === 'require' && tlsOverride.rejectUnauthorized === true) ||
           ((profile.sslMode === undefined || profile.sslMode === 'auto') &&
             tlsOverride.rejectUnauthorized !== false),
@@ -1964,6 +2143,7 @@ export class MysqlDriver implements IDatabaseDriver {
       effectiveHost
     const verifyIpIdentity =
       (profile.sslMode === 'verify-full' ||
+        profile.sslMode === 'strict' ||
         (profile.sslMode === 'require' &&
           tlsOverride !== undefined &&
           tlsOverride !== false &&

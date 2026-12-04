@@ -32,11 +32,13 @@ import {
   BUILTIN_ENGINE_CATALOG,
   getDefaultPortForDriver,
 } from '../drivers/common/engine-catalog'
+import { validateReadOnlyProfileOptions } from '../shared-sql-safety.js'
 import type { SshHostKeyChallengeStore } from './ssh-host-key-challenge-store'
 import {
   appendActionableTlsErrorHint,
   createHostError,
   formatActionableWorkerErrorMessage,
+  sanitizeConnectionProfile,
   sanitizeTlsFailure,
   scrubCredentialsInText,
 } from './worker-utils'
@@ -58,6 +60,20 @@ const TCP_TLS_PROBE_DRIVERS: ReadonlySet<DatabaseDriverType> = new Set([
   'clickhouse',
 ])
 
+const MCP_NETWORK_DRIVERS: ReadonlySet<DatabaseDriverType> = new Set([
+  'postgres',
+  'mysql',
+  'mariadb',
+  'mongodb',
+  'redis',
+  'cockroachdb',
+  'clickhouse',
+  'libsql',
+  'mssql',
+  'oracle',
+  'd1',
+])
+
 /** Secrets held only in `orca.secrets` (never persisted on the ConnectionProfile) */
 export interface ExtendedSecrets {
   sslKeyPassphrase?: string
@@ -66,6 +82,7 @@ export interface ExtendedSecrets {
   sshJumpHopSecrets?: Record<string, SshJumpHopSecret>
   sshRetryToken?: string
   panelId?: string
+  mcpMode?: boolean
 }
 
 export interface SessionManagerHostApi {
@@ -122,7 +139,7 @@ function isUrlTunnelDriver(driver: string): boolean {
 function parseAdoNetServerTarget(
   rawUrl: string
 ): { targetHost: string; targetPort: number } | null {
-  const match = /(?:^|;)\s*(?:Server|Data Source)\s*=\s*([^;]+)/i.exec(rawUrl)
+  const match = /(?:^|;)\s*(?:Server|Data Source|Addr|Address|Network Address)\s*=\s*([^;]+)/i.exec(rawUrl)
   if (!match) return null
   const rawServer = match[1].trim().replace(/^tcp:/i, '')
   if (!rawServer) return null
@@ -141,7 +158,7 @@ function parseAdoNetServerTarget(
 }
 
 function rewriteAdoNetServerTarget(rawUrl: string, localHost: string, localPort: number): string | null {
-  const match = /((?:^|;)\s*(?:Server|Data Source)\s*=\s*)([^;]+)/i.exec(rawUrl)
+  const match = /((?:^|;)\s*(?:Server|Data Source|Addr|Address|Network Address)\s*=\s*)([^;]+)/i.exec(rawUrl)
   if (!match) return null
   return (
     rawUrl.slice(0, match.index) +
@@ -313,7 +330,7 @@ export function resolveSshTunnelTarget(profile: ConnectionProfile): {
     if (profile.driver === 'mssql') {
       const adoTarget = parseAdoNetServerTarget(rawUrl)
       if (adoTarget) return adoTarget
-      if (!/(?:^|;)\s*(?:Server|Data Source)\s*=\s*[^;\s]+/i.test(rawUrl)) {
+      if (!/(?:^|;)\s*(?:Server|Data Source|Addr|Address|Network Address)\s*=\s*[^;\s]+/i.test(rawUrl)) {
         return {
           targetHost: rawHost || 'localhost',
           targetPort: explicitPort ?? getDefaultPortForDriver('mssql'),
@@ -411,7 +428,7 @@ export function buildTunnelProxiedProfile(
         proxied.url = rewrittenAdo
         return proxied
       }
-      if (!/(?:^|;)\s*(?:Server|Data Source)\s*=\s*[^;\s]+/i.test(rawUrl)) {
+      if (!/(?:^|;)\s*(?:Server|Data Source|Addr|Address|Network Address)\s*=\s*[^;\s]+/i.test(rawUrl)) {
         return proxied
       }
     }
@@ -466,6 +483,7 @@ export class SessionManager {
   private readonly challengeStore?: SshHostKeyChallengeStore
   private readonly onSessionClosed?: (connectionId: string) => Promise<void> | void
   private driverManager?: { resolveVerifiedAdapter(driverId: string): Promise<IDatabaseDriver> }
+  private connectionsBackupLoader?: () => Promise<ConnectionProfile[] | null>
 
   constructor(orca: SessionManagerHostApi, options?: SessionManagerOptions) {
     this.orca = orca
@@ -477,6 +495,10 @@ export class SessionManager {
     resolveVerifiedAdapter(driverId: string): Promise<IDatabaseDriver>
   }): void {
     this.driverManager = driverManager
+  }
+
+  setConnectionsBackupLoader(loader: () => Promise<ConnectionProfile[] | null>): void {
+    this.connectionsBackupLoader = loader
   }
 
   private async resolveDriver(driverType: DatabaseDriverType): Promise<IDatabaseDriver> {
@@ -493,10 +515,98 @@ export class SessionManager {
     return (this.generations.get(connectionId) ?? 0) + this.globalGeneration
   }
 
+  getMcpProfileRevision(connectionId: string): number {
+    return this.getGeneration(connectionId)
+  }
+
+  async openMcpSession(
+    profile: ConnectionProfile,
+    assertAuthorized: () => void,
+    signal: AbortSignal,
+  ): Promise<IDatabaseSession> {
+    if (!MCP_NETWORK_DRIVERS.has(profile.driver) ||
+        profile.sshEnabled || profile.workspaceScope || profile.options?.trim()) {
+      throw new Error('Unsupported MCP database profile')
+    }
+    const expected = this.getGeneration(profile.id)
+    const assertCurrent = () => {
+      signal.throwIfAborted()
+      assertAuthorized()
+      if (this.getGeneration(profile.id) !== expected) throw new Error('MCP database profile changed')
+    }
+    assertCurrent()
+    const needsPrimarySecret = Boolean(profile.hasPassword) || Boolean(profile.hasAuthToken)
+    const mightFetchPrimarySecret =
+      needsPrimarySecret ||
+      ((profile.driver === 'libsql' || profile.driver === 'd1') && profile.hasAuthToken !== false)
+    if (mightFetchPrimarySecret || Boolean(profile.hasSslKeyPassphrase)) {
+      await this.assertSecureSecretStorage()
+      assertCurrent()
+    }
+    let snapshot: Awaited<ReturnType<SessionManager['snapshotConnectionForConnect']>>
+    try {
+      snapshot = await this.snapshotConnectionForConnect(profile.id, profile)
+    } catch (err: unknown) {
+      if (err && typeof err === 'object' && (err as { code?: unknown }).code === 'not_found') {
+        throw new Error('MCP database credentials unavailable')
+      }
+      throw err
+    }
+    assertCurrent()
+    if (snapshot.expectedGen !== expected || JSON.stringify(snapshot.profile) !== JSON.stringify(profile)) {
+      throw new Error('MCP database profile changed')
+    }
+    if ((needsPrimarySecret && !snapshot.secret) ||
+        (profile.hasSslKeyPassphrase && !snapshot.extraSecrets.sslKeyPassphrase)) {
+      throw new Error('MCP database credentials unavailable')
+    }
+    const openPromise = this.openSessionWithTunnel(snapshot.profile, snapshot.secret, {
+      ...snapshot.extraSecrets,
+      mcpMode: true,
+    })
+    let abortedDuringOpen = false
+    let onOpenAbort: (() => void) | undefined
+    const abortRace = new Promise<never>((_resolve, reject) => {
+      onOpenAbort = () => {
+        abortedDuringOpen = true
+        reject(signal.reason ?? new Error('MCP session open aborted'))
+      }
+      if (signal.aborted) {
+        onOpenAbort()
+      } else {
+        signal.addEventListener('abort', onOpenAbort, { once: true })
+      }
+    })
+    // If openPromise settles after abort, close the orphaned session immediately and suppress unhandled rejections.
+    openPromise.then(
+      (lateSession) => {
+        if (abortedDuringOpen) {
+          void lateSession.close().catch(() => {})
+        }
+      },
+      () => {}
+    )
+    let session: IDatabaseSession
+    try {
+      session = await Promise.race([openPromise, abortRace])
+    } finally {
+      if (onOpenAbort) {
+        signal.removeEventListener('abort', onOpenAbort)
+      }
+    }
+    try {
+      assertCurrent()
+      return session
+    } catch (error) {
+      await session.close().catch(() => {})
+      throw error
+    }
+  }
+
   private bumpGeneration(connectionId: string): number {
     const next = (this.generations.get(connectionId) ?? 0) + 1
     this.generations.set(connectionId, next)
-    return next
+    return next + this.globalGeneration
   }
 
   /**
@@ -549,7 +659,10 @@ export class SessionManager {
     }
   }
 
-  private async snapshotConnectionForConnect(connectionId: string): Promise<{
+  private async snapshotConnectionForConnect(
+    connectionId: string,
+    expectedProfile?: ConnectionProfile
+  ): Promise<{
     expectedGen: number
     profile: ConnectionProfile
     secret: string | undefined
@@ -568,14 +681,27 @@ export class SessionManager {
       err.code = 'invalid_params'
       throw err
     }
+    if (expectedProfile !== undefined && JSON.stringify(profile) !== JSON.stringify(expectedProfile)) {
+      throw new Error('MCP database profile changed')
+    }
 
-    const shouldFetchSecret =
-      profile.driver === 'libsql' || profile.driver === 'd1'
-        ? profile.hasAuthToken !== false
-        : Boolean(profile.hasPassword)
+    const usesToken = profile.driver === 'libsql' || profile.driver === 'd1'
+    const shouldFetchSecret = usesToken ? profile.hasAuthToken !== false : profile.hasPassword === true
+    const requiresSecret = usesToken ? profile.hasAuthToken === true : profile.hasPassword === true
+    const needsExtendedSecrets =
+      profile.hasSslKeyPassphrase === true ||
+      (profile.hasSslKeyPassphrase === undefined && Boolean(profile.sslKeyPath)) ||
+      (profile.sshEnabled === true &&
+        (profile.hasSshPassphrase === true || profile.hasSshPassword === true ||
+          (profile.sshAuthMethod === 'password' && profile.hasSshPassword === undefined) ||
+          (profile.sshAuthMethod === 'key' && profile.hasSshPassphrase === undefined)))
     const [secret, extraSecrets, hopSecrets] = await Promise.all([
-      shouldFetchSecret ? this.getSecret(connectionId, profile.driver) : Promise.resolve(undefined),
-      this.getExtendedSecrets(connectionId),
+      shouldFetchSecret
+        ? this.readStoredDbSecretForConnect(profile, requiresSecret)
+        : Promise.resolve(undefined),
+      needsExtendedSecrets
+        ? this.getExtendedSecrets(connectionId)
+        : Promise.resolve({} as ExtendedSecrets),
       profile.sshJumpHosts && profile.sshJumpHosts.length > 0
         ? this.getHopSecrets(connectionId, profile.sshJumpHosts)
         : Promise.resolve(undefined),
@@ -587,6 +713,30 @@ export class SessionManager {
       throw new Error(`Session initialization for '${connectionId}' was superseded by close/update`)
     }
     return { expectedGen, profile, secret, extraSecrets }
+  }
+
+  /**
+   * Reads the primary stored DB credential, normalizing a failed vault read to a fixed
+   * technical error and failing explicitly before network when an explicitly-required
+   * credential is absent. Legacy profiles with an unknown flag stay compatible.
+   */
+  private async readStoredDbSecretForConnect(
+    profile: ConnectionProfile,
+    requiresSecret: boolean
+  ): Promise<string | undefined> {
+    let secret: string | undefined
+    try {
+      secret = await this.getSecret(profile.id, profile.driver)
+    } catch {
+      throw createHostError(
+        'unavailable',
+        'Stored database credential is unavailable'
+      )
+    }
+    if (!secret && requiresSecret) {
+      throw createHostError('not_found', 'Stored database credential is missing')
+    }
+    return secret
   }
 
   /**
@@ -604,7 +754,40 @@ export class SessionManager {
     const fallback = (await this.orca.storage.get('connections')) as ConnectionProfile[] | null
     if (Array.isArray(fallback)) return fallback
 
-    return []
+    const loader = this.connectionsBackupLoader
+    if (!loader) return []
+
+    return await this.withConnectionStorageLock(async () => {
+      const latestPrimary = (await this.orca.storage.get(
+        SAVED_CONNECTIONS_STORAGE_KEY
+      )) as ConnectionProfile[] | null
+      if (Array.isArray(latestPrimary)) return latestPrimary
+      const latestFallback = (await this.orca.storage.get(
+        'connections'
+      )) as ConnectionProfile[] | null
+      if (Array.isArray(latestFallback)) return latestFallback
+
+      let backup: ConnectionProfile[] | null = null
+      try {
+        backup = await loader()
+      } catch {
+        backup = null
+      }
+      if (!Array.isArray(backup) || backup.length === 0) return []
+      const sanitized = backup
+        .filter(
+          (c) =>
+            c &&
+            typeof c === 'object' &&
+            typeof c.id === 'string' &&
+            c.id.length > 0 &&
+            !c.id.startsWith('ws_')
+        )
+        .map(sanitizeConnectionProfile)
+      if (sanitized.length === 0) return []
+      await this.saveStoredConnections(sanitized)
+      return sanitized
+    })
   }
 
   /**
@@ -971,6 +1154,7 @@ export class SessionManager {
     const options: DriverTlsOptions = {
       sslKeyPassphrase: extraSecrets?.sslKeyPassphrase,
       tlsServername,
+      ...(extraSecrets?.mcpMode ? { mcpMode: true } : {}),
     }
     return options
   }
@@ -1278,6 +1462,10 @@ export class SessionManager {
     secret?: string,
     extraSecrets?: ExtendedSecrets
   ): Promise<IDatabaseSession> {
+    const roCheck = validateReadOnlyProfileOptions(profile)
+    if (!roCheck.ok) {
+      throw createHostError('invalid_params', roCheck.message)
+    }
     const driver = await this.resolveDriver(profile.driver)
     if (!this.shouldTunnel(profile)) {
       const profileSni = profile.tlsServername?.trim() || undefined
@@ -1288,7 +1476,7 @@ export class SessionManager {
           this.buildDriverTlsOptions(extraSecrets, profileSni)
         )
       } catch (err: unknown) {
-        if (TCP_TLS_PROBE_DRIVERS.has(profile.driver)) {
+        if (!extraSecrets?.mcpMode && TCP_TLS_PROBE_DRIVERS.has(profile.driver)) {
           const target = this.resolveTunnelTarget(profile)
           const tlsFailure = await this.maybeDiagnoseConnectionTlsFailure(
             profile,
@@ -1681,6 +1869,7 @@ export class SessionManager {
     const tunnels = Array.from(this.activeTunnels)
     this.activeTunnels.clear()
     this.tunnelOwners.clear()
+    this.tunnelGenerations.clear()
     await Promise.all(
       tunnels.map(async (tunnel) => {
         try {

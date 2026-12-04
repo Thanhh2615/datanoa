@@ -58,6 +58,7 @@ export interface SshSecretBundle {
 /** TLS overrides handed to a driver (SSH tunnels keep SNI of the real remote host) */
 export interface DriverTlsOptions extends TlsSecretBundle {
   tlsServername?: string
+  mcpMode?: boolean
 }
 
 export interface SshTunnelHandle {
@@ -332,32 +333,17 @@ function requireSafePath(value: unknown, label: string): string {
   return trimmed
 }
 
-function normalizeSshHost(value: unknown): string {
-  const raw = requireSafeToken(value, 'SSH host', ['@', '/', '\\'])
+function normalizeSshHostToken(value: unknown, label: string): string {
+  const raw = requireSafeToken(value, label, ['@', '/', '\\'])
   if (raw.startsWith('[') && raw.endsWith(']')) {
     const inner = raw.slice(1, -1)
     if (!isIpv6WithOptionalZone(inner)) {
-      throw new Error('SSH host brackets may only wrap a valid IPv6 address')
+      throw new Error(`${label} brackets may only wrap a valid IPv6 address`)
     }
     return inner
   }
   if (raw.includes(':') && !isIpv6WithOptionalZone(raw)) {
-    throw new Error('SSH host must not contain ":" unless it is a valid IPv6 address')
-  }
-  return raw
-}
-
-function normalizeTunnelTargetHost(value: unknown): string {
-  const raw = requireSafeToken(value, 'SSH tunnel target host', ['@', '/', '\\'])
-  if (raw.startsWith('[') && raw.endsWith(']')) {
-    const inner = raw.slice(1, -1)
-    if (!isIpv6WithOptionalZone(inner)) {
-      throw new Error('SSH tunnel target host brackets may only wrap a valid IPv6 address')
-    }
-    return inner
-  }
-  if (raw.includes(':') && !isIpv6WithOptionalZone(raw)) {
-    throw new Error('SSH tunnel target host must not contain ":" unless it is a valid IPv6 address')
+    throw new Error(`${label} must not contain ":" unless it is a valid IPv6 address`)
   }
   return raw
 }
@@ -380,9 +366,9 @@ export function validateSshTunnelConfig(
   targetHost: string,
   targetPort: number
 ): { sshHost: string; sshPort: number; sshUser: string; targetHost: string; targetPort: number } {
-  const sshHost = normalizeSshHost(profile.sshHost)
+  const sshHost = normalizeSshHostToken(profile.sshHost, 'SSH host')
   const sshUser = requireSafeToken(profile.sshUser, 'SSH user', ['@', '/', ':', '\\'])
-  const resolvedTargetHost = normalizeTunnelTargetHost(targetHost)
+  const resolvedTargetHost = normalizeSshHostToken(targetHost, 'SSH tunnel target host')
   const sshPort = requirePort(profile.sshPort, 'SSH port', SSH_DEFAULT_PORT)
   const resolvedTargetPort = requirePort(targetPort, 'SSH tunnel target port')
 

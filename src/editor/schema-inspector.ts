@@ -4,8 +4,6 @@
 import type {
   ColumnInfo,
   DatabaseDriverType,
-  ForeignKeyInfo,
-  IndexInfo,
   SchemaObject,
   SchemaObjectKind,
   TableDetails,
@@ -36,7 +34,18 @@ import {
   normalizeTableDetailsForDraft,
 } from './schema-ddl.js'
 import { t, tp } from '../shared-i18n.js'
-import { copyTextFallback } from './db-icons.js'
+import {
+  BYOD_DRIVERS,
+  getDriverCapabilities,
+  getSchemaReadOnlyNotice,
+} from '../shared-driver-capabilities.js'
+import {
+  closeActiveStudioCollapsibleDropdown,
+  copyTextFallback,
+  enhanceStudioCollapsibleSelect,
+  syncStudioSelectTooltip,
+} from './db-icons.js'
+import { createComboPopoverController, type ComboPopoverController } from '../shared-combo-popover.js'
 
 export {
   escapeHtml,
@@ -107,10 +116,36 @@ const ORACLE_COLUMN_TYPES: readonly string[] = [
   'FLOAT',
 ]
 
-function getSuggestedColumnTypesForDialect(dialect: DatabaseDriverType): readonly string[] {
+export function getSuggestedColumnTypesForDialect(dialect: DatabaseDriverType): readonly string[] {
   if (dialect === 'mssql') return MSSQL_COLUMN_TYPES
   if (dialect === 'oracle') return ORACLE_COLUMN_TYPES
   return COMMON_COLUMN_TYPES
+}
+
+export function createStudioComboController(): ComboPopoverController {
+  return createComboPopoverController({
+    classes: {
+      wrap: 'datanoa-combo-wrap',
+      input: 'datanoa-struct-cell-input',
+      toggle: 'datanoa-combo-toggle',
+      popover: 'datanoa-combo-popover',
+      head: 'datanoa-combo-head',
+      search: 'datanoa-combo-search',
+      list: 'datanoa-combo-list',
+      item: 'datanoa-combo-item',
+      itemCurrent: 'is-current',
+      itemActive: 'active',
+      empty: 'datanoa-combo-empty',
+    },
+    toggleTitle: () => t('studio.inspector.comboPlaceholder'),
+    searchThreshold: 6,
+    maxHeight: 256,
+    minWidth: 184,
+    vwFallback: 1024,
+    vhFallback: 768,
+    closeOnScroll: true,
+    closeOnResize: true,
+  })
 }
 
 interface TableHeaderColSpec {
@@ -214,9 +249,7 @@ export class SchemaInspectorView {
     errorBox: HTMLDivElement
     origConfirmLabel: string
   } | null = null
-  private activeComboPopover: HTMLElement | null = null
-  private comboOutsideCleanup: (() => void) | null = null
-  private seqCounter = 1
+  private comboController: ComboPopoverController = createStudioComboController()
   private onInsertDdl?: (ddl: string) => void
   private onCopyDdl?: (ddl: string, copied?: boolean) => void
   private copyResetTimers = new Map<HTMLButtonElement, ReturnType<typeof setTimeout>>()
@@ -232,6 +265,7 @@ export class SchemaInspectorView {
   private scrollBodyEl: HTMLElement | null = null
   private indexColRefsById = new Map<string, Array<{ colId?: string; fallbackName: string }>>()
   private fkColIdById = new Map<string, string>()
+  private seqCounter = 0
   private stageUiRefs: {
     titleInput?: HTMLInputElement
     applyBtn?: HTMLButtonElement
@@ -412,14 +446,7 @@ export class SchemaInspectorView {
   }
 
   private closeComboPopover(): void {
-    if (this.comboOutsideCleanup) {
-      this.comboOutsideCleanup()
-      this.comboOutsideCleanup = null
-    }
-    if (this.activeComboPopover) {
-      this.activeComboPopover.remove()
-      this.activeComboPopover = null
-    }
+    this.comboController.close()
   }
 
   private createComboCellInput(options: {
@@ -430,184 +457,7 @@ export class SchemaInspectorView {
     disabled?: boolean
     onChange: (nextVal: string) => void
   }): { wrap: HTMLElement; input: HTMLInputElement } {
-    const wrap = document.createElement('div')
-    wrap.className = 'datanoa-combo-wrap'
-
-    const input = document.createElement('input')
-    input.type = 'text'
-    input.className = options.className
-    input.value = options.value
-    input.disabled = Boolean(options.disabled)
-    input.placeholder = options.placeholder
-    input.addEventListener('input', () => {
-      options.onChange(input.value)
-    })
-
-    const toggleBtn = document.createElement('button')
-    toggleBtn.type = 'button'
-    toggleBtn.className = 'datanoa-combo-toggle'
-    toggleBtn.tabIndex = -1
-    toggleBtn.disabled = Boolean(options.disabled)
-    toggleBtn.title = t('studio.inspector.comboPlaceholder')
-    toggleBtn.textContent = '▾'
-
-    let comboItemBtns: HTMLButtonElement[] = []
-    let comboItemValues: string[] = []
-    let highlightedIdx = -1
-
-    const isOwnPopoverOpen = (): boolean => {
-      return Boolean(
-        this.activeComboPopover &&
-          input.dataset?.comboId &&
-          this.activeComboPopover.dataset?.ownerId === input.dataset.comboId
-      )
-    }
-
-    const applyHighlight = (nextIdx: number): void => {
-      if (comboItemBtns.length === 0) {
-        highlightedIdx = -1
-        return
-      }
-      const wrapped = ((nextIdx % comboItemBtns.length) + comboItemBtns.length) % comboItemBtns.length
-      highlightedIdx = wrapped
-      comboItemBtns.forEach((btn, idx) => {
-        const isHighlighted = idx === highlightedIdx
-        btn.classList?.toggle?.('active', isHighlighted)
-        btn.classList?.toggle?.('highlighted', isHighlighted)
-        btn.setAttribute?.('aria-selected', isHighlighted ? 'true' : 'false')
-      })
-      comboItemBtns[highlightedIdx]?.scrollIntoView?.({ block: 'nearest' })
-    }
-
-    const commitItem = (itemText: string): void => {
-      input.value = itemText
-      options.onChange(itemText)
-      comboItemBtns = []
-      comboItemValues = []
-      highlightedIdx = -1
-      this.closeComboPopover()
-    }
-
-    const openMenu = (toggleIfOpen = true) => {
-      if (input.disabled) return
-      if (this.activeComboPopover) {
-        const prevOwner = this.activeComboPopover.dataset?.ownerId
-        this.closeComboPopover()
-        comboItemBtns = []
-        comboItemValues = []
-        highlightedIdx = -1
-        if (toggleIfOpen && prevOwner === input.dataset?.comboId) return
-      }
-      if (typeof document === 'undefined' || !document.body) return
-      const comboId = `combo_${this.seqCounter++}`
-      if (input.dataset) input.dataset.comboId = comboId
-
-      const pop = document.createElement('div')
-      pop.className = 'datanoa-combo-popover'
-      pop.setAttribute('role', 'listbox')
-      if (pop.dataset) pop.dataset.ownerId = comboId
-
-      const currentUpper = input.value.trim().toUpperCase()
-      const listItems = options.items.length > 0 ? options.items : ['id']
-      comboItemBtns = []
-      comboItemValues = [...listItems]
-      highlightedIdx = -1
-
-      listItems.forEach((itemText, idx) => {
-        const btn = document.createElement('button')
-        btn.type = 'button'
-        const isCurrent = itemText.trim().toUpperCase() === currentUpper
-        if (isCurrent && highlightedIdx === -1) {
-          highlightedIdx = idx
-        }
-        btn.className = `datanoa-combo-item${isCurrent ? ' active' : ''}`
-        btn.setAttribute('role', 'option')
-        btn.setAttribute('aria-selected', isCurrent ? 'true' : 'false')
-        btn.textContent = itemText
-        btn.addEventListener('mousedown', (e: MouseEvent) => {
-          e.preventDefault()
-          e.stopPropagation()
-          commitItem(itemText)
-        })
-        btn.addEventListener('mouseenter', () => {
-          applyHighlight(idx)
-        })
-        comboItemBtns.push(btn)
-        pop.appendChild(btn)
-      })
-
-      if (highlightedIdx === -1 && comboItemBtns.length > 0) {
-        applyHighlight(0)
-      }
-
-      document.body.appendChild(pop)
-      this.activeComboPopover = pop
-
-      if (typeof wrap.getBoundingClientRect === 'function') {
-        const rect = wrap.getBoundingClientRect()
-        const vh = typeof window !== 'undefined' ? window.innerHeight || 768 : 768
-        const vw = typeof window !== 'undefined' ? window.innerWidth || 1024 : 1024
-        const popHeight = Math.min(224, listItems.length * 26 + 8)
-        const popWidth = Math.max(156, Math.round(rect.width))
-        const top =
-          rect.bottom + popHeight + 8 > vh && rect.top > popHeight
-            ? Math.max(6, Math.round(rect.top - popHeight - 2))
-            : Math.round(rect.bottom + 2)
-        const left = Math.max(6, Math.min(Math.round(rect.left), vw - popWidth - 8))
-        pop.style.top = `${top}px`
-        pop.style.left = `${left}px`
-        pop.style.minWidth = `${popWidth}px`
-      }
-
-      if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-        const onDocMouseDown = (ev: MouseEvent) => {
-          const target = ev.target instanceof Node ? ev.target : null
-          if (target && (wrap.contains?.(target) || pop.contains?.(target))) return
-          this.closeComboPopover()
-        }
-        window.addEventListener('mousedown', onDocMouseDown, true)
-        this.comboOutsideCleanup = () => {
-          window.removeEventListener('mousedown', onDocMouseDown, true)
-        }
-      }
-    }
-
-    toggleBtn.addEventListener?.('click', (e: MouseEvent) => {
-      e.preventDefault()
-      e.stopPropagation()
-      openMenu(true)
-    })
-
-    input.addEventListener?.('keydown', (e: KeyboardEvent) => {
-      if (e.key === 'ArrowDown') {
-        e.preventDefault()
-        if (!isOwnPopoverOpen()) {
-          openMenu(false)
-        } else {
-          applyHighlight(highlightedIdx + 1)
-        }
-      } else if (e.key === 'ArrowUp') {
-        if (isOwnPopoverOpen()) {
-          e.preventDefault()
-          applyHighlight(highlightedIdx - 1)
-        }
-      } else if (e.key === 'Enter') {
-        if (isOwnPopoverOpen() && highlightedIdx >= 0 && highlightedIdx < comboItemValues.length) {
-          e.preventDefault()
-          commitItem(comboItemValues[highlightedIdx])
-        }
-      } else if (e.key === 'Escape') {
-        if (isOwnPopoverOpen()) {
-          e.preventDefault()
-          e.stopPropagation()
-          this.closeComboPopover()
-        }
-      }
-    })
-
-    wrap.appendChild(input)
-    wrap.appendChild(toggleBtn)
-    return { wrap, input }
+    return this.comboController.createInput(options)
   }
 
   private bindHorizontalWheel(el: HTMLElement): void {
@@ -746,8 +596,16 @@ export class SchemaInspectorView {
     return countTableStructureChanges(this.draft)
   }
 
+  private isCurrentStructureEditable(): boolean {
+    if (!this.currentDetails) return false
+    return getDriverCapabilities(this.currentDialect, {
+      readOnly: this.readOnly,
+      objectKind: this.currentDetails.kind,
+    }).canEditStructure
+  }
+
   public async applyStagedChanges(): Promise<void> {
-    if (!this.draft || this.isMigrating) return
+    if (!this.draft || this.isMigrating || !this.isCurrentStructureEditable()) return
     this.openMigrationConfirmModal()
   }
 
@@ -785,7 +643,21 @@ export class SchemaInspectorView {
     plan: TableMigrationPlan,
     expectedTarget?: { draft: TableStructureDraft; dialect: DatabaseDriverType; table: string }
   ): Promise<void> {
-    if (this.isMigrating || this.readOnly || !this.draft || !plan.valid || plan.statements.length === 0) {
+    const canEdit =
+      typeof this.isCurrentStructureEditable === 'function'
+        ? this.isCurrentStructureEditable()
+        : !this.readOnly &&
+          getDriverCapabilities(this.currentDialect || 'sqlite', {
+            readOnly: this.readOnly,
+            objectKind: this.currentDetails?.kind || 'table',
+          }).canEditStructure
+    if (
+      this.isMigrating ||
+      !canEdit ||
+      !this.draft ||
+      !plan.valid ||
+      plan.statements.length === 0
+    ) {
       return
     }
     if (
@@ -868,7 +740,15 @@ export class SchemaInspectorView {
   private static migrationConfirmTitleSeq = 0
 
   private openMigrationConfirmModal(): void {
-    if (!this.draft || this.isMigrating || this.readOnly) return
+    const canEdit =
+      typeof this.isCurrentStructureEditable === 'function'
+        ? this.isCurrentStructureEditable()
+        : !this.readOnly &&
+          getDriverCapabilities(this.currentDialect || 'sqlite', {
+            readOnly: this.readOnly,
+            objectKind: this.currentDetails?.kind || 'table',
+          }).canEditStructure
+    if (!this.draft || this.isMigrating || !canEdit) return
     const originDraft = this.draft
     const originDialect = this.currentDialect
     const originTable = this.draft.originalTableName
@@ -1232,6 +1112,14 @@ export class SchemaInspectorView {
         opt.textContent = displayLabel
       }
     }
+    const fkSelects = Array.from(
+      this.container.querySelectorAll?.('.datanoa-fk-col-select') || []
+    )
+    for (const fkSel of fkSelects) {
+      if (fkSel instanceof HTMLSelectElement) {
+        syncStudioSelectTooltip(fkSel, t('studio.inspector.colName'))
+      }
+    }
     const idxCells = Array.from(
       this.container.querySelectorAll?.('[data-struct-idx-cols]') || []
     )
@@ -1385,6 +1273,7 @@ export class SchemaInspectorView {
       this.closeConfirmModal(true)
     }
     this.closeComboPopover()
+    this.closeOwnedCollapsibleDropdown()
     this.scrollBodyEl = null
     this.container.innerHTML = ''
     this.stageUiRefs = {}
@@ -1498,11 +1387,12 @@ export class SchemaInspectorView {
       this.initDraftColumnRefs(this.draft)
     }
 
+    const caps = getDriverCapabilities(this.currentDialect, {
+      readOnly: this.readOnly,
+      objectKind: kind || 'table',
+    })
     const canEditStructure =
-      !this.readOnly &&
-      kind === 'table' &&
-      this.currentDialect !== 'redis' &&
-      this.currentDialect !== 'mongodb' &&
+      caps.canEditStructure &&
       Boolean(this.onApplyMigration) &&
       typeof this.container.addEventListener === 'function'
 
@@ -1702,7 +1592,7 @@ export class SchemaInspectorView {
       headerRight.appendChild(revertBtn)
       headerRight.appendChild(applyBtn)
 
-      if (this.onTruncateTable) {
+      if (caps.canTruncate && this.onTruncateTable) {
         const truncateBtn = document.createElement('button')
         truncateBtn.type = 'button'
         truncateBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-btn-danger datanoa-struct-truncate-btn'
@@ -1714,7 +1604,7 @@ export class SchemaInspectorView {
         })
         headerRight.appendChild(truncateBtn)
       }
-      if (this.onDropTable) {
+      if (caps.canDrop && this.onDropTable) {
         const dropBtn = document.createElement('button')
         dropBtn.type = 'button'
         dropBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-btn-danger datanoa-struct-drop-btn'
@@ -1731,7 +1621,7 @@ export class SchemaInspectorView {
       panHint.className = 'datanoa-shortcut-hint'
       panHint.textContent = t('studio.inspector.panHint')
       headerRight.appendChild(panHint)
-      if (!this.readOnly && this.currentDialect !== 'redis' && this.onDropTable) {
+      if (caps.canDrop && !BYOD_DRIVERS.has(this.currentDialect) && this.onDropTable) {
         const dropBtn = document.createElement('button')
         dropBtn.type = 'button'
         dropBtn.className = 'datanoa-btn datanoa-btn-sm datanoa-btn-danger datanoa-struct-drop-btn'
@@ -1908,12 +1798,37 @@ export class SchemaInspectorView {
       return
     }
 
-    if (this.currentDialect === 'mongodb' && !this.readOnly) {
-      const mongoNotice = document.createElement('div')
-      mongoNotice.className = 'datanoa-modal-box'
-      mongoNotice.style.marginBottom = '10px'
-      mongoNotice.textContent = t('studio.inspector.mongoSchemalessNotice')
-      scrollBody.appendChild(mongoNotice)
+    const readOnlyNotice = getSchemaReadOnlyNotice({
+      driver: this.currentDialect,
+      kind,
+      readOnly: this.readOnly,
+    })
+    if (readOnlyNotice) {
+      const noteEl = document.createElement('div')
+      noteEl.className = 'datanoa-conn-cap-note datanoa-schema-ro-note'
+      noteEl.setAttribute('role', 'note')
+      noteEl.dataset.tone = readOnlyNotice.tone
+      noteEl.style.marginBottom = '10px'
+      const headEl = document.createElement('div')
+      headEl.className = 'datanoa-conn-cap-head'
+      const dotEl = document.createElement('span')
+      dotEl.className = 'datanoa-conn-cap-dot'
+      dotEl.setAttribute('aria-hidden', 'true')
+      const titleNode = document.createElement('span')
+      titleNode.className = 'datanoa-conn-cap-title'
+      titleNode.textContent = t(readOnlyNotice.titleKey, readOnlyNotice.titleParams)
+      headEl.appendChild(dotEl)
+      headEl.appendChild(titleNode)
+      const detailNode = document.createElement('div')
+      detailNode.className = 'datanoa-conn-cap-detail'
+      const detailKey =
+        readOnlyNotice.detailKey === 'shared.schemaReadOnly.mongodbDetail'
+          ? 'studio.inspector.mongoSchemalessNotice'
+          : readOnlyNotice.detailKey
+      detailNode.textContent = t(detailKey, readOnlyNotice.detailParams)
+      noteEl.appendChild(headEl)
+      noteEl.appendChild(detailNode)
+      scrollBody.appendChild(noteEl)
     }
 
     scrollBody.appendChild(buildDdlCard())
@@ -1958,10 +1873,10 @@ export class SchemaInspectorView {
       }
       tr.appendChild(nameTd)
 
+      const nativeDisplay =
+        col.nativeType && col.nativeType !== '_id' ? col.nativeType : displayType || '-'
       tr.appendChild(createTableDataCell(createInlineNode('code', displayType)))
-      tr.appendChild(
-        createTableDataCell(col.nativeType || displayType || '-', { color: 'var(--muted)' })
-      )
+      tr.appendChild(createTableDataCell(nativeDisplay, { color: 'var(--muted)' }))
       tr.appendChild(
         createTableDataCell(
           col.nullable !== false ? 'YES' : createInlineNode('strong', 'NO')
@@ -2456,6 +2371,13 @@ export class SchemaInspectorView {
             this.refreshStageControls()
           })
           colTd.appendChild(colSelect)
+          if (activeCols.length > 6) {
+            enhanceStudioCollapsibleSelect(colSelect, {
+              tooltipPrefix: t('studio.inspector.colName'),
+              popoverMinWidth: 200,
+              popoverMaxHeight: 260,
+            })
+          }
           tr.appendChild(colTd)
 
           const refTableTd = document.createElement('td')
@@ -2877,6 +2799,12 @@ export class SchemaInspectorView {
     this.render({ preserveConfirmModal: true })
   }
 
+  private closeOwnedCollapsibleDropdown(): void {
+    if (this.container.querySelector?.('.datanoa-custom-select-trigger[aria-expanded="true"]')) {
+      closeActiveStudioCollapsibleDropdown()
+    }
+  }
+
   public destroy(): void {
     this.migrationSeq += 1
     this.clearCopyResetTimers()
@@ -2885,6 +2813,7 @@ export class SchemaInspectorView {
     this.isMigrating = false
     this.closeConfirmModal(true)
     this.closeComboPopover()
+    this.closeOwnedCollapsibleDropdown()
     this.scrollBodyEl = null
     this.container.innerHTML = ''
     this.currentDetails = null

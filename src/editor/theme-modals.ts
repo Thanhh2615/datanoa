@@ -819,6 +819,7 @@ export const EDITOR_MODALS_STYLE = `
     height: 27px;
     padding: 0;
     border: 0;
+    border-radius: 0 4px 4px 0;
     background: transparent;
     color: var(--muted);
     cursor: pointer;
@@ -828,11 +829,20 @@ export const EDITOR_MODALS_STYLE = `
     flex-shrink: 0;
     font-size: 10px;
     user-select: none;
+    transition:
+      color 0.14s cubic-bezier(0.22, 1, 0.36, 1),
+      background-color 0.14s cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   .datanoa-combo-toggle:hover:not(:disabled) {
     color: var(--text);
     background: var(--hover);
+  }
+
+  .datanoa-combo-toggle:focus-visible {
+    outline: 1px solid var(--accent-ring);
+    outline-offset: -1px;
+    color: var(--text);
   }
 
   .datanoa-combo-toggle:disabled {
@@ -843,38 +853,115 @@ export const EDITOR_MODALS_STYLE = `
   .datanoa-combo-popover {
     position: fixed;
     z-index: 10060;
-    max-height: 224px;
-    overflow-y: auto;
+    max-height: 256px;
+    overflow: hidden;
     background: var(--popover);
     border: 1px solid var(--border-strong);
     border-radius: var(--radius);
     box-shadow: var(--menu-shadow);
-    padding: 3px;
+    padding: 4px;
     display: flex;
     flex-direction: column;
-    gap: 1px;
+    gap: 4px;
+  }
+
+  .datanoa-combo-head {
+    display: flex;
+    align-items: center;
+    padding: 0 0 4px;
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+
+  .datanoa-combo-search {
+    width: 100%;
+    height: 28px;
+    padding: 0 8px;
+    border: 1px solid var(--border-strong);
+    border-radius: 4px;
+    background: var(--surface);
+    color: var(--text);
+    font-size: 12px;
+    outline: none;
+    transition:
+      border-color 0.14s cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 0.14s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .datanoa-combo-search::placeholder {
+    color: var(--muted);
+  }
+
+  .datanoa-combo-search:focus {
+    border-color: var(--accent-ring);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-ring) 22%, transparent);
+  }
+
+  .datanoa-combo-list {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding-right: 2px;
+  }
+
+  .datanoa-combo-empty {
+    padding: 8px;
+    color: var(--muted);
+    font-size: 11px;
+    text-align: center;
   }
 
   .datanoa-combo-item {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
+    position: relative;
+    display: block;
     width: 100%;
+    flex-shrink: 0;
+    min-height: 28px;
     padding: 4px 8px;
-    border: 0;
-    border-radius: 3px;
+    border: 1px solid transparent;
+    border-radius: 4px;
     background: transparent;
     color: var(--text);
     font-family: var(--mono-font);
     font-size: 12px;
+    line-height: 18px;
     text-align: left;
     cursor: pointer;
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    transition:
+      background-color 0.12s cubic-bezier(0.22, 1, 0.36, 1),
+      border-color 0.12s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .datanoa-combo-item.is-current {
+    background: var(--surface);
+    border-color: var(--border-strong);
+    padding-right: 24px;
+    font-weight: 600;
+  }
+
+  .datanoa-combo-item.is-current::after {
+    content: '✓';
+    position: absolute;
+    right: 8px;
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--accent-ring);
+    font-size: 11px;
+    font-weight: 600;
   }
 
   .datanoa-combo-item:hover,
-  .datanoa-combo-item.active {
+  .datanoa-combo-item.active,
+  .datanoa-combo-item.highlighted {
     background: color-mix(in srgb, var(--accent-ring) 14%, transparent);
+    border-color: color-mix(in srgb, var(--accent-ring) 28%, transparent);
     color: var(--text);
   }
 
@@ -1769,6 +1856,7 @@ export const EDITOR_MODALS_STYLE = `
   .datanoa-conn-chip {
     display: flex;
     flex-direction: column;
+    flex-shrink: 0;
     gap: 2px;
     width: 100%;
     min-width: 0;
@@ -2063,6 +2151,12 @@ export const EDITOR_MODALS_STYLE = `
     border: 1px solid var(--border);
     border-radius: var(--radius);
     background: var(--surface);
+  }
+
+  .datanoa-import-options-grid .datanoa-custom-select-trigger {
+    width: 100%;
+    min-width: 0;
+    height: 28px;
   }
 
   .datanoa-import-flags-row {
@@ -2403,6 +2497,7 @@ export const EDITOR_MODALS_STYLE = `
   .datanoa-saved-item {
     display: flex;
     flex-direction: column;
+    flex-shrink: 0;
     gap: 6px;
     padding: 10px;
     border: 1px solid var(--border);
@@ -2593,6 +2688,7 @@ export const EDITOR_MODALS_STYLE = `
   .datanoa-fp-row {
     display: flex;
     align-items: center;
+    flex-shrink: 0;
     gap: 8px;
     width: 100%;
     height: 32px;
@@ -2706,34 +2802,7 @@ export const EDITOR_MODALS_STYLE = `
     }
   }
 
-  /* Vim Mode Pill, Prod AI Pill & Visual EXPLAIN Theme Parity (v1.3.0) */
-  .datanoa-vim-mode-pill {
-    display: inline-flex;
-    align-items: center;
-    padding: 1px 6px;
-    border-radius: 3px;
-    border: 1px solid var(--border, var(--orca-border, #2a2a2a));
-    background: var(--surface, var(--orca-card, rgba(255, 255, 255, 0.05)));
-    color: var(--text, var(--t1, var(--fg, #e6e6e6)));
-    font-family: var(--mono-font, monospace);
-    font-size: 10.5px;
-    font-weight: 700;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-  }
-
-  .datanoa-vim-mode-pill[data-vim-mode="insert"] {
-    border-color: var(--ok, #22c55e);
-    color: var(--ok, #22c55e);
-  }
-
-  .datanoa-vim-mode-pill[data-vim-mode="visual"],
-  .datanoa-vim-mode-pill[data-vim-mode="visual-line"],
-  .datanoa-vim-mode-pill[data-vim-mode="visual-block"] {
-    border-color: var(--warn, #f59e0b);
-    color: var(--warn, #f59e0b);
-  }
-
+  /* Prod AI Pill & Visual EXPLAIN Theme Parity (v1.3.0) */
   .datanoa-ai-prod-pill[data-color-tag="prod"] {
     display: inline-flex;
     align-items: center;

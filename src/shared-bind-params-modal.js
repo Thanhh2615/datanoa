@@ -701,7 +701,16 @@ export function openSharedBindParamsModal(options) {
       })
     }
 
+    let focusTimer = null
+    const clearFocusTimer = () => {
+      if (focusTimer !== null) {
+        clearTimeout(focusTimer)
+        focusTimer = null
+      }
+    }
+
     const cleanupModal = () => {
+      clearFocusTimer()
       if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
         window.removeEventListener('keydown', onStandaloneKeyDown, true)
       }
@@ -724,10 +733,15 @@ export function openSharedBindParamsModal(options) {
       }
     }
 
-    const cancel = () => {
+    const cancel = (fromHostDismiss = false) => {
       if (settled) return
       settled = true
-      cleanupModal()
+      clearFocusTimer()
+      if (!fromHostDismiss) {
+        cleanupModal()
+      } else if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('keydown', onStandaloneKeyDown, true)
+      }
       options?.onCancel?.()
       resolve(null)
     }
@@ -798,7 +812,11 @@ export function openSharedBindParamsModal(options) {
     updatePreviewAndValidation()
 
     if (typeof options?.mountModal === 'function') {
-      options.mountModal(modal)
+      const mounted = options.mountModal(modal, undefined, () => cancel(true))
+      if (mounted === null || settled) {
+        cancel(true)
+        return
+      }
     } else if (typeof document !== 'undefined' && document.body) {
       standaloneOverlay = document.createElement('div')
       standaloneOverlay.className = 'datanoa-bind-params-overlay'
@@ -813,7 +831,9 @@ export function openSharedBindParamsModal(options) {
       }
     }
 
-    setTimeout(() => {
+    focusTimer = setTimeout(() => {
+      focusTimer = null
+      if (settled || modal.isConnected === false) return
       const firstEnabled = inputElements.find((item) => !item.valInput.disabled)
       const focusTarget = firstEnabled?.valInput ?? inputElements[0]?.typeSelect ?? submitBtn
       focusTarget.focus?.()

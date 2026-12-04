@@ -24,7 +24,11 @@ export interface SharedBindParamsModalOptions {
   rememberInRam?: boolean
   memoryStore?: RememberedBindParamsStore
   scopeKey?: string
-  mountModal?: (modalEl: HTMLElement, canClose?: () => boolean) => HTMLElement | null | void
+  mountModal?: (
+    modalEl: HTMLElement,
+    canClose?: () => boolean,
+    onDismiss?: () => void
+  ) => HTMLElement | null | void
   closeModal?: () => void
   onConfirm?: (
     boundSql: string,

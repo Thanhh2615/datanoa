@@ -258,21 +258,6 @@ function scanQuotedString(
   return { end: text.length, closed: false }
 }
 
-function scanBracketIdent(text: string, start: number): { end: number; closed: boolean } {
-  let j = start + 1
-  while (j < text.length) {
-    if (text[j] === ']') {
-      if (text[j + 1] === ']') {
-        j += 2
-        continue
-      }
-      return { end: j + 1, closed: true }
-    }
-    j += 1
-  }
-  return { end: text.length, closed: false }
-}
-
 const ORACLE_Q_CLOSE_DELIM = new Map<string, string>([
   ['[', ']'],
   ['(', ')'],
@@ -299,15 +284,6 @@ function scanOracleQQuote(text: string, index: number): { end: number; closed: b
     return { end: closeIdx + 2, closed: true }
   }
   return { end: text.length, closed: false }
-}
-
-function scanDollarQuote(text: string, dollarIndex: number): { end: number; closed: boolean } | null {
-  const tagMatch = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(text.slice(dollarIndex))
-  if (!tagMatch) return null
-  const tag = tagMatch[0]
-  const closeAt = text.indexOf(tag, dollarIndex + tag.length)
-  if (closeAt === -1) return { end: text.length, closed: false }
-  return { end: closeAt + tag.length, closed: true }
 }
 
 /** Strips SQL comments and string literals while keeping quoted/bracketed identifiers intact. */
@@ -1002,13 +978,7 @@ export function buildCompactSqlDdlSchemaBlock(
 ): string {
   const lines: string[] = []
   const usedKeys = new Set<string>()
-  const usedBareKeys = new Set<string>()
   let chars = 0
-
-  const markUsed = (k: string, bareLower: string) => {
-    usedKeys.add(k)
-    usedBareKeys.add(bareLower)
-  }
 
   const pushLine = (line: string): boolean => {
     if (!line) return false

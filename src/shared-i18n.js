@@ -383,7 +383,15 @@ export function formatRelativeTime(timestampMs, nowMs = Date.now(), style = 'nar
 }
 
 const I18N_ATTR_BINDINGS = [
-  ['data-i18n', (el, val) => { if (el.textContent !== val) el.textContent = val }],
+  [
+    'data-i18n',
+    (el, val) => {
+      if (el.classList?.contains?.('is-loading') || el.getAttribute?.('aria-busy') === 'true') {
+        return
+      }
+      if (el.textContent !== val) el.textContent = val
+    },
+  ],
   ['data-i18n-title', (el, val) => { if (el.getAttribute('title') !== val) el.setAttribute('title', val) }],
   ['data-i18n-placeholder', (el, val) => { if (el.getAttribute('placeholder') !== val) el.setAttribute('placeholder', val) }],
   ['data-i18n-aria-label', (el, val) => { if (el.getAttribute('aria-label') !== val) el.setAttribute('aria-label', val) }],

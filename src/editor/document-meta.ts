@@ -13,12 +13,15 @@ import {
 } from '../protocol.js'
 import {
   containsSensitiveSqlText,
-  sanitizeSqlResultForStorage,
   scrubConnectionNameForStorage,
+  scrubLibsqlUrl,
   scrubSensitiveText,
 } from '../shared-sql-safety.js'
 import { normalizeFolderOrder } from '../shared-connection-order.js'
+import { isValidStudioDocumentUuid } from '../studio-document-key.js'
 import type { PersistedConsoleTabsState } from './console-tabs.js'
+
+export { extractDatanoaDocumentKey, isValidStudioDocumentUuid } from '../studio-document-key.js'
 
 export interface DocumentSessionLike {
   value?: unknown
@@ -32,6 +35,7 @@ export interface ParsedDatanoaDocument {
   metadataLines: string[]
   cleanSql: string
   connectionId?: string
+  studioId?: string
   table?: string
   schema?: string
   viewMode?: StudioViewMode
@@ -72,6 +76,7 @@ export interface StudioPersistedViewState {
   clientFilter?: string
   filterQuery?: string
   isTransposed?: boolean
+  gridViewLayout?: 'rail' | 'toolbar'
   sidebarCollapsed?: boolean
   customSqlPanePx?: number | null
   sqlDraft?: string
@@ -118,6 +123,7 @@ export function parseDatanoaDocument(docText: string): ParsedDatanoaDocument {
   const lines = docText.split('\n')
   const metadataLines: string[] = []
   let connectionId: string | undefined
+  let studioId: string | undefined
   let table: string | undefined
   let schema: string | undefined
   let viewMode: StudioViewMode | undefined
@@ -135,6 +141,7 @@ export function parseDatanoaDocument(docText: string): ParsedDatanoaDocument {
       const key = kv[1].toLowerCase()
       const val = kv[2].trim()
       if (key === 'connectionid' && val) connectionId = val
+      else if (key === 'studioid' && isValidStudioDocumentUuid(val)) studioId = val
       else if (key === 'table' && val) table = val
       else if (key === 'schema' && val) schema = val
       else if (key === 'viewmode' && isValidStudioViewMode(val)) viewMode = val
@@ -147,6 +154,7 @@ export function parseDatanoaDocument(docText: string): ParsedDatanoaDocument {
     metadataLines,
     cleanSql,
     connectionId,
+    ...(studioId ? { studioId } : {}),
     table,
     schema,
     ...(viewMode ? { viewMode } : {}),
@@ -275,7 +283,7 @@ export function scrubSensitiveStringForLocalStorage(raw: unknown): string | unde
   const trimmed = raw.trim()
   if (!trimmed) return undefined
   return scrubSensitiveText(trimmed, {
-    stripOpaqueFragment: false,
+    stripOpaqueFragment: true,
     stripAllFragments: false,
   })
 }
@@ -391,7 +399,11 @@ export function sanitizeWarmConnections(conns: ConnectionProfile[] | undefined):
       copy.name = scrubConnectionNameForStorage(copy.name)
     }
     if (typeof copy.url === 'string') {
-      copy.url = scrubWarmConnectionFieldForLocalStorage(copy.url)
+      copy.url =
+        copy.driver === 'libsql'
+          ? scrubLibsqlUrl(copy.url, (networkUrl) => scrubWarmConnectionFieldForLocalStorage(networkUrl) ?? '') ||
+            undefined
+          : scrubWarmConnectionFieldForLocalStorage(copy.url)
     }
     if (typeof copy.options === 'string') {
       copy.options = scrubWarmConnectionFieldForLocalStorage(copy.options)
@@ -407,6 +419,11 @@ export function readLocalStudioWarmCache(): StudioWarmCacheSnapshot | null {
     if (!raw) return null
     const parsed = JSON.parse(raw) as StudioWarmCacheSnapshot
     if (!parsed || typeof parsed !== 'object') return null
+    if (parsed.pageData != null || parsed.lastSqlResult != null) {
+      const cleaned = stripLiveRowsForWarmCache(parsed)
+      writeLocalStudioWarmCache(cleaned)
+      return cleaned
+    }
     return parsed
   } catch {
     return null
@@ -414,36 +431,12 @@ export function readLocalStudioWarmCache(): StudioWarmCacheSnapshot | null {
 }
 
 /**
- * Strips all live database rows from a Studio warm cache snapshot so plaintext
- * query/table data is never persisted into `localStorage`.
+ * Strips all live database rows and SQL query result payloads from a Studio warm cache
+ * snapshot so plaintext table/query data and result metadata are never persisted in `localStorage`.
  */
 export function stripLiveRowsForWarmCache(
   snapshot: StudioWarmCacheSnapshot
 ): StudioWarmCacheSnapshot {
-  const sanitizedSqlResult = snapshot.lastSqlResult
-    ? sanitizeSqlResultForStorage(snapshot.lastSqlResult)
-    : snapshot.lastSqlResult
-  const stripPlanAndRows = (node: QueryResult): QueryResult => {
-    const out: QueryResult = {
-      ...node,
-      rows: [],
-    }
-    delete out.explainPlan
-    return out
-  }
-  const rowlessSqlResult: QueryResult | null | undefined = sanitizedSqlResult
-    ? {
-        ...stripPlanAndRows(sanitizedSqlResult),
-        ...(Array.isArray(sanitizedSqlResult.resultSets)
-          ? {
-              resultSets: sanitizedSqlResult.resultSets.map((rs) => ({
-                ...rs,
-                rows: [],
-              })),
-            }
-          : {}),
-      }
-    : sanitizedSqlResult
   return {
     ...snapshot,
     updatedAt: Number.isFinite(snapshot.updatedAt) ? snapshot.updatedAt : Date.now(),
@@ -470,7 +463,7 @@ export function stripLiveRowsForWarmCache(
         ? ''
         : snapshot.orderByClause,
     pageData: null,
-    lastSqlResult: rowlessSqlResult,
+    lastSqlResult: null,
   }
 }
 
@@ -479,12 +472,9 @@ export function writeLocalStudioWarmCache(snapshot: StudioWarmCacheSnapshot): vo
   try {
     const candidate = stripLiveRowsForWarmCache(snapshot)
     const clean = sanitizeJsonPayload(candidate) as StudioWarmCacheSnapshot
+    clean.pageData = null
+    clean.lastSqlResult = null
     let serialized = JSON.stringify(clean)
-    if (measureWarmCacheBytes(serialized) > MAX_STUDIO_WARM_CACHE_BYTES) {
-      clean.pageData = null
-      clean.lastSqlResult = null
-      serialized = JSON.stringify(clean)
-    }
     if (measureWarmCacheBytes(serialized) > MAX_STUDIO_WARM_CACHE_BYTES && clean.schemaObjectsByKey) {
       delete clean.schemaObjectsByKey
       serialized = JSON.stringify(clean)
@@ -495,6 +485,8 @@ export function writeLocalStudioWarmCache(snapshot: StudioWarmCacheSnapshot): vo
     }
     if (measureWarmCacheBytes(serialized) <= MAX_STUDIO_WARM_CACHE_BYTES) {
       window.localStorage?.setItem(STUDIO_WARM_CACHE_STORAGE_KEY, serialized)
+    } else {
+      window.localStorage?.removeItem?.(STUDIO_WARM_CACHE_STORAGE_KEY)
     }
   } catch {
     // Ignore storage quota errors

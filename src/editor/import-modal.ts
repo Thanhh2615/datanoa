@@ -5,7 +5,12 @@ import type { ColumnInfo, ConnectionProfile, DatabaseDriverType } from '../proto
 import { DEFAULT_IMPORT_CHUNK_SIZE, DEFAULT_RPC_TIMEOUT_MS } from '../shared-constants.js'
 import { t, tp } from '../shared-i18n.js'
 import { bindCtrlWheelHorizontalScroll } from '../shared-wheel-scroll.js'
-import { setButtonLoading } from './db-icons.js'
+import {
+  closeActiveStudioCollapsibleDropdown,
+  enhanceStudioCollapsibleSelect,
+  setButtonLoading,
+  syncStudioSelectTooltip,
+} from './db-icons.js'
 import {
   autoMapImportColumns,
   buildImportPreviewSql,
@@ -239,6 +244,7 @@ export function openStudioImportModal(ctx: StudioImportDataModalContext): void {
 
   const closeModalSafe = (): void => {
     isClosed = true
+    closeActiveStudioCollapsibleDropdown()
     ctx.closeModal()
   }
 
@@ -378,6 +384,11 @@ export function openStudioImportModal(ctx: StudioImportDataModalContext): void {
     ],
     encodingOpt
   )
+  enhanceStudioCollapsibleSelect(encodingSelect, {
+    popoverMinWidth: 190,
+    popoverMaxHeight: 260,
+  })
+  syncStudioSelectTooltip(encodingSelect, '')
 
   const nullSelect = createSelectField(
     t('studio.import.labelNullHandling'),
@@ -581,6 +592,7 @@ export function openStudioImportModal(ctx: StudioImportDataModalContext): void {
     delimiterSelect.disabled =
       disabled || (dataset !== null && (dataset.resolvedFormat === 'json' || dataset.resolvedFormat === 'ndjson'))
     encodingSelect.disabled = disabled
+    syncStudioSelectTooltip(encodingSelect, '')
     nullSelect.disabled = disabled
     headerCb.disabled = disabled
     trimCb.disabled = disabled
@@ -593,6 +605,7 @@ export function openStudioImportModal(ctx: StudioImportDataModalContext): void {
     directRadio.disabled = disabled
     for (const sel of mappingSelectEls) {
       sel.disabled = disabled
+      syncStudioSelectTooltip(sel, '')
     }
   }
 
@@ -678,6 +691,13 @@ export function openStudioImportModal(ctx: StudioImportDataModalContext): void {
       })
       mappingSelectEls.push(targetSel)
       tdTarget.appendChild(targetSel)
+      if (mappableTargetColumns.length > 6) {
+        enhanceStudioCollapsibleSelect(targetSel, {
+          popoverMinWidth: 210,
+          popoverMaxHeight: 260,
+        })
+        syncStudioSelectTooltip(targetSel, '')
+      }
 
       tr.appendChild(tdSource)
       tr.appendChild(tdSample)

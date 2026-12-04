@@ -530,7 +530,7 @@ export function openStudioSavedQueriesModal(ctx: StudioSavedQueriesModalContext)
     void saveEntry()
   })
 
-  ctx.mountModal(
+  const mounted = ctx.mountModal(
     modal,
     () => {
       if (isBusy) return false
@@ -539,6 +539,10 @@ export function openStudioSavedQueriesModal(ctx: StudioSavedQueriesModalContext)
     },
     dispose
   )
+  if (mounted === null) {
+    dispose()
+  }
+  if (!isAlive()) return
   mountedAttached = Boolean(modal.isConnected)
   renderList()
   void loadEntries()

@@ -13,7 +13,7 @@ Whether you are reporting a bug, requesting a database feature, or submitting a 
 You can generate a privacy-safe diagnostic report directly from Datanoa:
 
 - **Fullscreen Studio:** Click **`Feedback`** in the bottom-right status bar, open the Command Palette (`Ctrl+K`) and select **`Report Bug / Request Feature...`**, or click **`Report Issue`** on any unexpected error banner.
-- **Side Panel:** Click **`Feedback`** in the top header bar.
+- **Side Panel:** Open the **`Tools & Settings`** menu (hexagon settings icon) in the top header bar and click **`Feedback & Issues`**.
 
 The modal automatically pre-fills non-sensitive environment context (Datanoa version, active database driver family, view mode, read-only state, and sanitized error messages with any URI credentials masked — **never** hostnames, usernames, passwords, tokens, or file paths). Click **`Open on GitHub Issues ↗`** or **`Copy Report`**.
 
@@ -72,6 +72,8 @@ datanoa/
 │   ├── bundle-drivers.mjs                # esbuild bundler + pinned version/patch guards + < 1 MiB & CSP static auditor
 │   ├── check-package-size.mjs            # Package payload, vendor & locale size budget guard
 │   └── compile-locales.mjs               # 9-locale parity/CSP validator & ESM compiler (locales/ -> src/locales/)
+├── docs/
+│   └── README.{vi,zh,ja,ko,es,fr,de,pt}.md # 8 localized README translations linked from root README.md
 ├── images/                               # 960x600 cover & 1280x800/1600x1000 (16:10) screenshots
 ├── locales/                              # Source UTF-8 JSON catalogs across 9 locales (excluded from release archives via .gitattributes)
 ├── vendor/
@@ -92,6 +94,8 @@ datanoa/
 │   ├── shared-ai-ui.d.ts                 # TypeScript declaration for shared-ai-ui.js
 │   ├── shared-bind-params-modal.js       # Shared SQL Bind Parameters modal across Studio & Side Panel
 │   ├── shared-bind-params-modal.d.ts     # TypeScript declaration for shared-bind-params-modal.js
+│   ├── shared-cm-indent-guides.js        # Shared CodeMirror 6 visual SQL indentation guide decorations
+│   ├── shared-cm-indent-guides.d.ts      # TypeScript declaration for shared-cm-indent-guides.js
 │   ├── shared-cm-inline-ai.js            # Shared CodeMirror 6 ghost text, multi-hunk statement diffs (Alt+\), Pacer & telemetry extension
 │   ├── shared-cm-inline-ai.d.ts          # TypeScript declaration for shared-cm-inline-ai.js
 │   ├── shared-cm-keymap.js               # Shared CodeMirror 6 default/Vim modal keymap & custom Run/Format shortcut resolver
@@ -100,6 +104,10 @@ datanoa/
 │   ├── shared-cm-sql-lint.d.ts           # TypeScript declaration for shared-cm-sql-lint.js
 │   ├── shared-collapsible-select.js      # Shared searchable & collapsible select dropdown controller
 │   ├── shared-collapsible-select.d.ts    # TypeScript declaration for shared-collapsible-select.js
+│   ├── shared-combo-popover.js           # Shared accessible combobox type/option popover controller (Studio & Side Panel)
+│   ├── shared-combo-popover.d.ts         # TypeScript declaration for shared-combo-popover.js
+│   ├── shared-connection-credential.js   # Shared connection credential validation & localized error helper
+│   ├── shared-connection-credential.d.ts # TypeScript declaration for shared-connection-credential.js
 │   ├── shared-connection-order.js        # Shared folder-scoped connection & folder-section reordering primitives (Worker, Studio & Side Panel)
 │   ├── shared-connection-order.d.ts      # TypeScript declaration for shared-connection-order.js
 │   ├── shared-constants.ts               # Shared version, timeout, chunk & storage constants
@@ -127,22 +135,33 @@ datanoa/
 │   ├── shared-i18n.d.ts                  # Auto-generated TypeScript I18nKey & I18nPluralBaseKey union declarations
 │   ├── shared-language-picker.js         # Shared accessible in-app Language Switcher menu (Auto + 9 autonyms)
 │   ├── shared-language-picker.d.ts       # TypeScript declaration for shared-language-picker.js
+│   ├── shared-logs-ui.js                 # Shared Plugin Logs modal, live streaming tail & unread severity badge controller
+│   ├── shared-logs-ui.d.ts               # TypeScript declaration for shared-logs-ui.js
+│   ├── shared-mcp-catalog.js             # Shared Local MCP client config builder, pure status/port/eligibility helpers, policy/group normalization & catalog helpers
+│   ├── shared-mcp-catalog.d.ts           # TypeScript declaration for shared-mcp-catalog.js
+│   ├── shared-mcp-ui.js                  # Shared Local MCP Settings & interactive Write Approval modal UI (Studio & Side Panel)
+│   ├── shared-mcp-ui.d.ts                # TypeScript declaration for shared-mcp-ui.js
 │   ├── shared-row-height-index.js        # Shared 256-row chunked lazy prefix-sum index for wrapped multi-line grid cells
 │   ├── shared-row-height-index.d.ts      # TypeScript declaration for shared-row-height-index.js
+│   ├── shared-rpc-scheduler.js           # Shared panel RPC rate-limit scheduler, retryable-read allowlist & session snapshot coalescer
+│   ├── shared-rpc-scheduler.d.ts         # TypeScript declaration for shared-rpc-scheduler.js
 │   ├── shared-sql-core.js                # Shared SQL lexer, splitter, active statement isolation, target range remapping, formatter, DDL guard & validators
 │   ├── shared-sql-core.d.ts              # TypeScript declaration for shared-sql-core.js
 │   ├── shared-sql-diagnostics.js         # Shared zero-dependency multi-dialect SQL syntax diagnostic engine & multi-statement DB error targeting
 │   ├── shared-sql-diagnostics.d.ts       # TypeScript declaration for shared-sql-diagnostics.js
 │   ├── shared-sql-params.js              # Shared multi-syntax SQL bind parameter extractor (?, {{name}}, ${name}, :name, @name, $1) & binder
 │   ├── shared-sql-params.d.ts            # TypeScript declaration for shared-sql-params.js
-│   ├── shared-sql-safety.js              # Shared dangerous SQL analyzer, URI secret masker, storage scrubbers & Redis credential detector
+│   ├── shared-sql-safety.js              # Shared dangerous SQL & read-only advisory analyzer, profile option validator, URI secret masker, consolidated LibSQL/network form URL scrubbers & storage scrubbers
 │   ├── shared-sql-safety.d.ts            # TypeScript declaration for shared-sql-safety.js
 │   ├── shared-ssh-hostkey-modal.js       # Shared top-layer SSH host-key fingerprint trust/replace modal (Studio & Side Panel)
 │   ├── shared-ssh-hostkey-modal.d.ts     # TypeScript declaration for shared-ssh-hostkey-modal.js
-│   ├── shared-table-display.js           # Shared per-table column display normalization, conditional highlighting & ReDoS/BigInt evaluator
+│   ├── shared-table-display.js           # Shared per-table column display normalization, injective table-display/connection key matching, conditional highlighting & ReDoS/BigInt evaluator
 │   ├── shared-table-display.d.ts         # TypeScript declaration for shared-table-display.js
 │   ├── shared-wheel-scroll.js            # Shared Ctrl+Wheel horizontal scroll helper
 │   ├── shared-wheel-scroll.d.ts          # TypeScript declaration for shared-wheel-scroll.js
+│   ├── shared-workspace-id.js            # Shared workspace ID normalization & canonical comparison helpers
+│   ├── shared-workspace-id.d.ts          # TypeScript declaration for shared-workspace-id.js
+│   ├── studio-document-key.ts            # Canonical Studio document & session storage key builder
 │   ├── assets/
 │   │   ├── geist-font.js                 # Embedded WOFF2 data URI for Studio & Side Panel
 │   │   ├── geist-font.d.ts               # TypeScript declaration for geist-font.js
@@ -229,21 +248,26 @@ datanoa/
 │   │   ├── panel.css                     # Side Panel Dark & Light Mode stylesheet
 │   │   ├── panel-app.js                  # Side Panel composition root & shared state
 │   │   ├── panel-core.js                 # Side Panel SQL, clipboard paste, migration & feedback helpers
-│   │   ├── panel-utils.js                # Brand SVGs, RPC bridge, clipboard & virtual window
+│   │   ├── panel-utils.js                # Brand SVGs, RPC bridge, scheduler wiring, clipboard & virtual window
 │   │   ├── panel-selection.js            # Side Panel multi-cell selection & aggregates
-│   │   ├── panel-connection-form.js      # Connection form, URI parser, TLS probe actions & .env / Docker Compose / .db discovery
+│   │   ├── panel-connection-form.js      # Connection form, URI parser, read-only validation, TLS probe & workspace discovery
 │   │   ├── panel-explorer.js             # Schema explorer tree & context menus
 │   │   ├── panel-data-grid.js            # Virtualized data grid, wrapped rows, table display state, staging & inspector
 │   │   ├── panel-cm.js                   # CodeMirror 6 SQL adapter, Vim/shortcut keymaps & schema completion for Side Panel
 │   │   ├── panel-sql-tabs.js             # Side Panel multi-tab SQL state & persistence
+│   │   ├── panel-sql-tx.js               # Side Panel manual transaction & Auto-Commit controller with unload rollback guard
+│   │   ├── panel-saved-queries.js        # Side Panel Saved Queries library modal controller
 │   │   ├── panel-result-sets.js          # Side Panel multi-result & Visual EXPLAIN Tree tab controller
-│   │   ├── panel-sql.js                  # SQL runner, bind parameters, multi-EXPLAIN, autocomplete & history
+│   │   ├── panel-sql.js                  # SQL runner, read-only & danger guards, bind parameters, multi-EXPLAIN & history
 │   │   ├── panel-structure.js            # Visual Table Designer & type combobox
-│   │   └── panel-feedback-palette.js     # Command Palette, confirmation modals & shortcuts
+│   │   ├── panel-feedback-palette.js     # Command Palette, confirmation modals & shortcuts
+│   │   └── mcp-panel.js                  # Side Panel Local MCP settings & interactive approval bindings
 │   └── worker/
 │       ├── index.ts                      # Trusted Worker entry & DAG lifecycle
-│       ├── tx-ownership.ts               # Serialized cross-panel transaction ownership lock controller
+│       ├── tx-ownership.ts               # Serialized cross-panel transaction ownership lock & autocommit lease controller
+│       ├── worker-logs.ts                # Scrubbed bounded ring-buffer worker logger & live log event broadcaster
 │       ├── worker-utils.ts               # Sanitization, serialized queues, IPC cap & backup
+│       ├── page-chunk-store.ts           # Bounded chunked data-page transfer buffer for large table fetches
 │       ├── ai-client.ts                  # Multi-provider AI HTTP client (FIM, chat & statement edits), URL guard, secret blocklist & telemetry
 │       ├── ai-config-store.ts            # Dual-role AI settings resolver, per-role host-pinned keyring & v1.2.1 migration
 │       ├── ai-nep.ts                     # Mini-NEP statement windowing, shadow healing, token diff & edit filtering
@@ -260,7 +284,21 @@ datanoa/
 │       ├── rpc-query-tx.ts               # Query execution, Visual EXPLAIN parsing, cancellation, history & transactions
 │       ├── session-manager.ts            # Connection profile storage, lazy driver loader & secrets vault manager
 │       ├── discovery.ts                  # Bounded .env parser & async BFS SQLite scanner
-│       └── docker-compose-discovery.ts   # Hybrid Docker CLI & static Compose YAML discovery parser
+│       ├── docker-compose-discovery.ts   # Hybrid Docker CLI & static Compose YAML discovery parser
+│       └── mcp/                          # Opt-in Local MCP Streamable HTTP Server (13 tools across 12 engines)
+│           ├── access.ts                 # MCP settings/policy/client token hashing & access grant store
+│           ├── browse-builder.ts         # Dialect-safe parameterized table browse & count query builder
+│           ├── controller.ts             # MCP lifecycle, RPC handlers, interactive approval queue & cooldowns
+│           ├── database.ts               # Isolated MCP database session opener & policy enforcement
+│           ├── nosql-executor.ts         # Scoped MongoDB & Redis structured read/write executor
+│           ├── peer-owner.ts             # Loopback OS peer identity verifier (Windows SID / POSIX UID)
+│           ├── result.ts                 # Bounded MCP result formatter & 64 KiB cell/binary truncation
+│           ├── sql-executor.ts           # Multi-engine read-only & guarded-write SQL executor
+│           ├── sqlite-executor.ts        # Isolated SQLite worker executor with authorizer & read-only open
+│           ├── sqlite-thread.ts          # Worker-thread runner for isolated MCP SQLite queries
+│           ├── statement-gate.ts         # Single-statement lexer gate & destructive-SQL classifier
+│           ├── tools.ts                  # 13 MCP tool schemas, input validators & dispatcher
+│           └── transport.ts              # Loopback HTTP transport (Host/Origin/peer/rate-limit guards)
 ├── tests/                                # Local gitignored Vitest unit, property-based & E2E suites (excluded from release payload)
 └── vitest.config.ts                      # Local gitignored Vitest & v8 coverage configuration
 ```

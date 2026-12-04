@@ -1,21 +1,26 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import {
+  BACKGROUND_COUNT_DRIVERS,
   sanitizeJsonPayload,
   type ConnectionProfile,
   type SchemaCatalogObjectsResult,
   type SchemaErGraph,
   type SchemaObject,
   type SchemaObjectKind,
+  type TableBrowseChunkResult,
   type TableBrowseResult,
   type TableDetails,
 } from '../protocol'
 import { sanitizeSchemaFileName } from '../drivers/common/schema'
+import type { IDatabaseSession } from '../drivers/common/driver'
+import { SqliteSession } from '../drivers/sqlite/driver'
 import {
   buildSchemaErGraphFromTableDetails,
   ER_LITE_FALLBACK_MAX_TABLES,
 } from '../drivers/common/schema-er-graph'
 import {
   isMutatingStatement,
+  quoteIdentForDialect,
   reconstructTableDdl,
   sanitizeFilterClause,
   stripCommentsAndLiterals,
@@ -23,6 +28,7 @@ import {
 import type { WorkerSchemaMetadataCache } from './ai-sql-context'
 import { COPY_IMPORT_MAX_CHUNK_BYTES, type CopyImportRegistry } from './copy-import-registry'
 import type { ErLayoutStateStore } from './er-layout-state-store'
+import { PageChunkStore } from './page-chunk-store'
 import { SchemaCatalog } from './schema-catalog'
 import type { SessionManager } from './session-manager'
 import type { TableDisplayStateStore } from './table-display-state-store'
@@ -40,6 +46,78 @@ import {
 
 const MAX_PANEL_BROADCAST_BYTES = 256 * 1024
 export const MAX_TABLE_DISPLAY_KEY_BYTES = 2048
+const COUNT_ROWS_TIMEOUT_MS = 2000
+const MAX_SAFE_COUNT = BigInt(Number.MAX_SAFE_INTEGER)
+
+function parseBackgroundCountValue(raw: unknown): number | null {
+  if (typeof raw === 'number') {
+    return Number.isSafeInteger(raw) && raw >= 0 ? raw : null
+  }
+  if (typeof raw === 'bigint') {
+    return raw >= 0n && raw <= MAX_SAFE_COUNT ? Number(raw) : null
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    if (!/^\d+$/.test(trimmed)) return null
+    const asBigInt = BigInt(trimmed)
+    return asBigInt <= MAX_SAFE_COUNT ? Number(asBigInt) : null
+  }
+  return null
+}
+
+function quoteBackgroundCountTarget(
+  table: string,
+  schema: string | undefined,
+  driver: ConnectionProfile['driver']
+): string {
+  const quotedTable = quoteIdentForDialect(table, driver)
+  if (!schema) return quotedTable
+  return `${quoteIdentForDialect(schema, driver)}.${quotedTable}`
+}
+
+async function runBackgroundCount(
+  session: IDatabaseSession,
+  queryId: string,
+  table: string,
+  schema: string | undefined,
+  signal: AbortSignal
+): Promise<number | null> {
+  if (signal.aborted) return null
+  if (session.countRowsOutsideTransaction) {
+    try {
+      return parseBackgroundCountValue(
+        await session.countRowsOutsideTransaction(table, schema, COUNT_ROWS_TIMEOUT_MS, signal)
+      )
+    } catch {
+      return null
+    }
+  }
+  if (session.driverType === 'mongodb') return null
+  // SQLite cancellation restarts its worker. Give this read its own worker.
+  const reader = session.driverType === 'sqlite'
+    ? new SqliteSession({ ...session.profile, readOnly: true })
+    : null
+  const cancel = () => {
+    if (reader) void reader.close().catch(() => {})
+    else void session.cancelQuery(queryId).catch(() => {})
+  }
+  signal.addEventListener('abort', cancel, { once: true })
+  try {
+    if (reader) await reader.init()
+    if (signal.aborted) return null
+    const target = quoteBackgroundCountTarget(table, schema, session.driverType)
+    const sql = `SELECT COUNT(*) AS row_count FROM ${target};`
+    const result = await (reader ?? session).runQuery(queryId, sql, 1, COUNT_ROWS_TIMEOUT_MS)
+    const row = result.rows?.[0]
+    if (signal.aborted || !row) return null
+    return parseBackgroundCountValue(Array.isArray(row) ? row[0] : Object.values(row)[0])
+  } catch {
+    return null
+  } finally {
+    signal.removeEventListener('abort', cancel)
+    if (reader) await reader.close().catch(() => {})
+  }
+}
 
 function assertValidTableDisplayKey(rawKey: unknown, required = true): string {
   if (typeof rawKey !== 'string' || rawKey.trim().length === 0) {
@@ -109,6 +187,7 @@ export interface DataSchemaHandlersDeps {
   copyImportRegistry?: CopyImportRegistry
   tableDisplayStateStore?: TableDisplayStateStore
   erLayoutStateStore?: ErLayoutStateStore
+  pageChunkStore?: PageChunkStore
 }
 
 const ALLOWED_SCHEMA_OBJECT_KINDS: readonly SchemaObjectKind[] = [
@@ -157,8 +236,11 @@ export function registerDataAndSchemaHandlers({
   copyImportRegistry,
   tableDisplayStateStore,
   erLayoutStateStore,
+  pageChunkStore,
 }: DataSchemaHandlersDeps): void {
   const tx = txOwnership ?? new TxOwnershipController()
+  const chunkStore = pageChunkStore ?? new PageChunkStore()
+  const activeBackgroundCounts = new Set<string>()
   const catalog = schemaCache instanceof SchemaCatalog ? schemaCache : null
   const registerHandler = ((
     name: Parameters<WorkerRegisterHandler>[0],
@@ -335,6 +417,68 @@ export function registerDataAndSchemaHandlers({
     return { ddl }
   })
 
+  registerHandler(
+    'schema.countRows',
+    async (input, ctx): Promise<number | null> => {
+      if (typeof input?.connectionId !== 'string' || input.connectionId.trim().length === 0) {
+        throw createHostError('invalid_params', 'connectionId parameter is required')
+      }
+      if (typeof input?.table !== 'string' || input.table.trim().length === 0) {
+        throw createHostError('invalid_params', 'Table parameter is required')
+      }
+      if (input.schema !== undefined && typeof input.schema !== 'string') {
+        throw createHostError('invalid_params', 'schema parameter must be a string')
+      }
+
+      const connectionId = input.connectionId.trim()
+      const table = input.table
+      const schema = input.schema || undefined
+      const signal = ctx?.signal
+      if (signal?.aborted) return null
+
+      const session = sessionManager.getActiveSessions().get(connectionId)
+      if (!session?.isAlive()) return null
+      const { driverType: driver, profile } = session
+      if (!BACKGROUND_COUNT_DRIVERS.has(driver)) return null
+      if (driver === 'sqlite' &&
+          (!profile.filePath || profile.filePath === ':memory:' || (schema && schema !== 'main'))) return null
+      const queryId = `count_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+
+      const deadline = AbortSignal.timeout(COUNT_ROWS_TIMEOUT_MS)
+      const countSignal = signal ? AbortSignal.any([signal, deadline]) : deadline
+      let finishAborted: () => void = () => {}
+      const aborted = new Promise<null>((resolve) => {
+        finishAborted = () => resolve(null)
+        countSignal.addEventListener('abort', finishAborted, { once: true })
+      })
+      const count = tx.withLock(connectionId, async () => {
+        if (countSignal.aborted || activeBackgroundCounts.has(connectionId) ||
+            sessionManager.getActiveSessions().get(connectionId) !== session || !session.isAlive()) return null
+        try {
+          copyImportRegistry?.assertNoActiveImport(connectionId)
+        } catch {
+          return null
+        }
+        const txState =
+          typeof session.getTransactionState === 'function'
+            ? session.getTransactionState()
+            : undefined
+        if (txState?.active || txState?.autoCommit === false) return null
+
+        activeBackgroundCounts.add(connectionId)
+        // Start while auto-commit is stable. Await the isolated read after releasing the lock.
+        const result = runBackgroundCount(session, queryId, table, schema, countSignal)
+          .finally(() => activeBackgroundCounts.delete(connectionId))
+        return { result }
+      }).then((started) => started?.result ?? null)
+      try {
+        return await Promise.race([count, aborted])
+      } finally {
+        countSignal.removeEventListener('abort', finishAborted)
+      }
+    }
+  )
+
   registerHandler('schema.exportSchemaDdl', async (input) => {
     if (typeof input?.connectionId !== 'string' || input.connectionId.trim().length === 0) {
       throw createHostError('invalid_params', 'connectionId parameter is required')
@@ -394,8 +538,11 @@ export function registerDataAndSchemaHandlers({
         Number.isFinite(rawPageSize) && rawPageSize >= 1
           ? Math.max(1, Math.min(10000, Math.floor(rawPageSize)))
           : 50
-      const session = await sessionManager.getSession(input.connectionId)
       const panelId = tx.getPanelId(ctx)
+      const requestGeneration = panelId
+        ? chunkStore.beginBrowseRequest({ connectionId: input.connectionId, panelId })
+        : undefined
+      const session = await sessionManager.getSession(input.connectionId)
       const fetchDecision = await tx.withLock(input.connectionId, async () => {
         copyImportRegistry?.assertNoActiveImport(input.connectionId)
         const txState =
@@ -416,22 +563,70 @@ export function registerDataAndSchemaHandlers({
           })
           return { executed: true as const, result }
         }
-        return { executed: false as const, bypassTransaction }
+        const releaseAutocommit = bypassTransaction
+          ? undefined
+          : tx.acquireAutocommitLease(input.connectionId)
+        return { executed: false as const, bypassTransaction, releaseAutocommit }
       })
-      if (fetchDecision.executed) {
-        return fetchDecision.result
+      const pageResult = fetchDecision.executed
+        ? fetchDecision.result
+        : await (async () => {
+            try {
+              return await session.fetchPage({
+                table: input.table,
+                schema: input.schema,
+                page,
+                pageSize,
+                sortColumn: input.sortColumn,
+                sortDirection: input.sortDirection,
+                whereClause,
+                orderByClause,
+                bypassTransaction: fetchDecision.bypassTransaction,
+              })
+            } finally {
+              fetchDecision.releaseAutocommit?.()
+            }
+          })()
+      if (!panelId) {
+        return pageResult
       }
-      return await session.fetchPage({
-        table: input.table,
-        schema: input.schema,
-        page,
-        pageSize,
-        sortColumn: input.sortColumn,
-        sortDirection: input.sortDirection,
-        whereClause,
-        orderByClause,
-        bypassTransaction: fetchDecision.bypassTransaction,
+      return chunkStore.prepareBrowseResult(pageResult, {
+        connectionId: input.connectionId,
+        panelId,
+        requestGeneration,
       })
+    }
+  )
+
+  registerHandler(
+    'data.fetchPageChunk',
+    async (input, ctx): Promise<TableBrowseChunkResult> => {
+      if (!input?.transferId) {
+        throw createHostError('invalid_params', 'transferId parameter is required')
+      }
+      const panelId = tx.getPanelId(ctx)
+      if (!panelId) {
+        throw createHostError('forbidden', 'Panel identity is required to read page chunks')
+      }
+      return chunkStore.takeChunk({
+        transferId: input.transferId,
+        chunkIndex: Number(input.chunkIndex),
+        panelId,
+      })
+    }
+  )
+
+  registerHandler(
+    'data.releasePageChunks',
+    async (input, ctx): Promise<{ ok: boolean }> => {
+      if (!input?.transferId || typeof input.transferId !== 'string') {
+        return { ok: false }
+      }
+      const panelId = tx.getPanelId(ctx)
+      if (!panelId) {
+        return { ok: false }
+      }
+      return { ok: chunkStore.releaseTransfer(input.transferId, panelId) }
     }
   )
 
@@ -756,14 +951,16 @@ export function registerDataAndSchemaHandlers({
       if (input?.tableKey !== undefined) {
         assertValidTableDisplayKey(input.tableKey, true)
       }
-      if (
-        typeof input?.connectionId === 'string' &&
-        Buffer.byteLength(input.connectionId, 'utf8') > MAX_TABLE_DISPLAY_KEY_BYTES
-      ) {
-        throw createHostError(
-          'invalid_params',
-          `connectionId exceeds maximum ${MAX_TABLE_DISPLAY_KEY_BYTES} UTF-8 byte limit`
-        )
+      if (input?.connectionId !== undefined) {
+        if (typeof input.connectionId !== 'string' || input.connectionId.trim().length === 0) {
+          throw createHostError('invalid_params', 'connectionId must be a non-empty string')
+        }
+        if (Buffer.byteLength(input.connectionId, 'utf8') > MAX_TABLE_DISPLAY_KEY_BYTES) {
+          throw createHostError(
+            'invalid_params',
+            `connectionId exceeds maximum ${MAX_TABLE_DISPLAY_KEY_BYTES} UTF-8 byte limit`
+          )
+        }
       }
       return await tableDisplayStateStore.reset(input ?? {})
     })
@@ -804,14 +1001,16 @@ export function registerDataAndSchemaHandlers({
       if (input?.schemaKey !== undefined) {
         assertValidErSchemaKey(input.schemaKey)
       }
-      if (
-        typeof input?.connectionId === 'string' &&
-        Buffer.byteLength(input.connectionId, 'utf8') > MAX_TABLE_DISPLAY_KEY_BYTES
-      ) {
-        throw createHostError(
-          'invalid_params',
-          `connectionId exceeds maximum ${MAX_TABLE_DISPLAY_KEY_BYTES} UTF-8 byte limit`
-        )
+      if (input?.connectionId !== undefined) {
+        if (typeof input.connectionId !== 'string' || input.connectionId.trim().length === 0) {
+          throw createHostError('invalid_params', 'connectionId must be a non-empty string')
+        }
+        if (Buffer.byteLength(input.connectionId, 'utf8') > MAX_TABLE_DISPLAY_KEY_BYTES) {
+          throw createHostError(
+            'invalid_params',
+            `connectionId exceeds maximum ${MAX_TABLE_DISPLAY_KEY_BYTES} UTF-8 byte limit`
+          )
+        }
       }
       return await erLayoutStateStore.reset(input ?? {})
     })

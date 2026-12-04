@@ -6,7 +6,6 @@
 import type {
   ErLayoutStateEntry,
   ErNodePosition,
-  SchemaErEdge,
   SchemaErGraph,
 } from '../protocol.js'
 import { normalizeErGraph, type NormalizedErGraph } from '../shared-er-diagram.js'
@@ -31,6 +30,7 @@ import {
   downloadBinaryFile,
   downloadTextFile,
   setButtonLoading,
+  updateLoadingButtonOriginalLabel,
 } from './db-icons.js'
 import { copyTextToClipboardAsync } from './grid-formatters.js'
 
@@ -105,7 +105,19 @@ function resolveErThemePalette(): ErThemePalette {
 }
 
 export function buildErSchemaKey(connectionId: string, schema?: string): string {
-  return `${connectionId}:${schema || ''}`
+  const schemaPart = schema || ''
+  if (
+    connectionId === 'v2' ||
+    connectionId.includes(':') ||
+    connectionId.includes('%') ||
+    /^\s|\s$/.test(connectionId) ||
+    schemaPart.includes(':') ||
+    schemaPart.includes('%') ||
+    /^\s|\s$/.test(schemaPart)
+  ) {
+    return `v2:${encodeURIComponent(connectionId)}:${encodeURIComponent(schemaPart)}`
+  }
+  return `${connectionId}:${schemaPart}`
 }
 
 export function rebaseManualPositionsOriginClamp(
@@ -221,7 +233,6 @@ export class ErDiagramView {
   private readonly onOpenTable: ErDiagramViewOptions['onOpenTable']
   private readonly onUpdateStatus: ErDiagramViewOptions['onUpdateStatus']
 
-  private toolbarEl: HTMLDivElement | null = null
   private searchInputEl: HTMLInputElement | null = null
   private compactWrapEl: HTMLLabelElement | null = null
   private compactTextEl: HTMLSpanElement | null = null
@@ -344,8 +355,11 @@ export class ErDiagramView {
       this.fitBtnEl.title = t('studio.er.fitTitle')
     }
     if (this.resetBtnEl) this.resetBtnEl.textContent = t('studio.er.resetLayout')
-    if (this.refreshBtnEl && !this.isLoadingGraph) {
-      this.refreshBtnEl.textContent = t('common.refresh')
+    if (this.refreshBtnEl) {
+      const refreshLabel = t('common.refresh')
+      if (!updateLoadingButtonOriginalLabel(this.refreshBtnEl, refreshLabel) && !this.isLoadingGraph) {
+        this.refreshBtnEl.textContent = refreshLabel
+      }
     }
     if (this.copyMermaidBtnEl) {
       const origCopyLabel = t('studio.er.copyMermaid')
@@ -591,7 +605,6 @@ export class ErDiagramView {
 
     toolbar.appendChild(leftGroup)
     toolbar.appendChild(rightGroup)
-    this.toolbarEl = toolbar
 
     const viewport = document.createElement('div')
     viewport.className = 'datanoa-er-viewport'

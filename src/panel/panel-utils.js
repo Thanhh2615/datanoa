@@ -11,6 +11,13 @@ import {
 import { createCollapsibleSelectController } from '../shared-collapsible-select.js'
 import { openSharedFilePickerModal } from '../shared-file-picker.js'
 import { applyI18nToDom, t } from '../shared-i18n.js'
+import { createPanelRpcScheduler, inferDefaultRpcPriority } from '../shared-rpc-scheduler.js'
+import {
+  buildInjectiveTableDisplayKey,
+  canUseLegacyTableDisplayKeyFallback,
+  normalizeTableDisplayKey,
+  tableDisplayKeyMatchesConnection,
+} from '../shared-table-display.js'
 import { sanitizeJson, srgbLin } from './panel-core.js'
 
 if (
@@ -36,30 +43,66 @@ export function setDbLogoElement(container, driver, size = 14) {
   container.innerHTML = getDbLogoSvg(driver, size)
 }
 
+const panelRpcScheduler = createPanelRpcScheduler({
+  maxConcurrent: 4,
+  maxBackgroundConcurrent: 1,
+})
+
+export function resetPanelRpcScheduler() {
+  panelRpcScheduler.reset()
+}
+
 export async function rpc(name, input, options) {
   const payload = input === undefined ? undefined : sanitizeJson(input)
-  if (window.orca?.plugin?.request) {
-    if (options) {
-      return await window.orca.plugin.request(name, payload === undefined ? {} : payload, options)
+  const priority = options?.priority || inferDefaultRpcPriority(name)
+  const transportOptions =
+    options && (options.timeoutMs !== undefined || options.signal !== undefined)
+      ? {
+          ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+          ...(options.signal !== undefined ? { signal: options.signal } : {}),
+        }
+      : undefined
+
+  if (!window.orca?.plugin?.request && !window.orca?.host?.call) {
+    throw new Error('Orca IPC bridge is unavailable')
+  }
+
+  const invokeBridge = async () => {
+    if (window.orca?.plugin?.request) {
+      if (transportOptions) {
+        return await window.orca.plugin.request(
+          name,
+          payload === undefined ? {} : payload,
+          transportOptions
+        )
+      }
+      return payload === undefined
+        ? await window.orca.plugin.request(name)
+        : await window.orca.plugin.request(name, payload)
     }
-    return payload === undefined
-      ? await window.orca.plugin.request(name)
-      : await window.orca.plugin.request(name, payload)
+    if (window.orca?.host?.call) {
+      const params = { name }
+      if (payload !== undefined) params.input = payload
+      if (transportOptions?.timeoutMs) params.timeoutMs = transportOptions.timeoutMs
+      const callOpts = {}
+      if (transportOptions?.signal !== undefined) callOpts.signal = transportOptions.signal
+      if (transportOptions?.timeoutMs !== undefined) callOpts.timeoutMs = transportOptions.timeoutMs
+      const res =
+        Object.keys(callOpts).length > 0
+          ? await window.orca.host.call('plugin.request', params, callOpts)
+          : await window.orca.host.call('plugin.request', params)
+      return res?.output
+    }
+    throw new Error('Orca IPC bridge is unavailable')
   }
-  if (window.orca?.host?.call) {
-    const params = { name }
-    if (payload !== undefined) params.input = payload
-    if (options?.timeoutMs) params.timeoutMs = options.timeoutMs
-    const callOpts = {}
-    if (options?.signal !== undefined) callOpts.signal = options.signal
-    if (options?.timeoutMs !== undefined) callOpts.timeoutMs = options.timeoutMs
-    const res =
-      Object.keys(callOpts).length > 0
-        ? await window.orca.host.call('plugin.request', params, callOpts)
-        : await window.orca.host.call('plugin.request', params)
-    return res?.output
-  }
-  throw new Error('Orca IPC bridge is unavailable')
+
+  return await panelRpcScheduler.schedule(invokeBridge, {
+    method: name,
+    priority,
+    signal: transportOptions?.signal,
+    timeoutMs: transportOptions?.timeoutMs,
+    ...(options?.maxRetries !== undefined ? { maxRetries: options.maxRetries } : {}),
+  })
 }
 
 const SIDEBAR_NEAR_BLACK_MAX_CHANNEL = 24
@@ -226,22 +269,8 @@ export async function syncOrcaTypography() {
   } catch {}
 }
 
-const V2_TABLE_KEY_COMPONENT_RE = /[:%|]|^\s|\s$/
-
 export function makeTableKey(connectionId, tableName, schemaName) {
-  const rawConn = connectionId == null ? '' : String(connectionId)
-  const conn = rawConn.trim().length > 0 ? rawConn : 'none'
-  const sch = schemaName == null ? '' : String(schemaName)
-  const tbl = tableName == null ? '' : String(tableName)
-  if (
-    conn === 'v2' ||
-    V2_TABLE_KEY_COMPONENT_RE.test(conn) ||
-    V2_TABLE_KEY_COMPONENT_RE.test(sch) ||
-    V2_TABLE_KEY_COMPONENT_RE.test(tbl)
-  ) {
-    return `v2:${encodeURIComponent(conn)}:${encodeURIComponent(sch)}:${encodeURIComponent(tbl)}`
-  }
-  return `${conn}:${sch}:${tbl}`
+  return buildInjectiveTableDisplayKey(connectionId, schemaName, tableName)
 }
 
 export function makeLegacyTableKey(connectionId, tableName, schemaName) {
@@ -249,51 +278,12 @@ export function makeLegacyTableKey(connectionId, tableName, schemaName) {
 }
 
 export function canUseLegacyTableKeyFallback(connectionId, tableName, schemaName) {
-  const rawConn = connectionId == null ? '' : String(connectionId)
-  const conn = rawConn.trim().length > 0 ? rawConn : 'none'
-  const sch = schemaName == null ? '' : String(schemaName)
-  const tbl = tableName == null ? '' : String(tableName)
-  return (
-    conn !== 'v2' &&
-    !V2_TABLE_KEY_COMPONENT_RE.test(conn) &&
-    !V2_TABLE_KEY_COMPONENT_RE.test(sch) &&
-    !V2_TABLE_KEY_COMPONENT_RE.test(tbl)
-  )
+  return canUseLegacyTableDisplayKeyFallback(connectionId, schemaName, tableName)
 }
 
-export function normalizeTableKey(rawKey) {
-  const raw = rawKey == null ? '' : String(rawKey)
-  if (!raw.startsWith('v2:')) return raw
-  const parts = raw.slice(3).split(':')
-  if (parts.length !== 3) return raw
-  try {
-    return makeTableKey(
-      decodeURIComponent(parts[0]),
-      decodeURIComponent(parts[2]),
-      decodeURIComponent(parts[1])
-    )
-  } catch {
-    return raw
-  }
-}
-
-export function tableKeyMatchesConnection(key, connectionId) {
-  if (typeof key !== 'string' || !key || typeof connectionId !== 'string' || !connectionId) {
-    return false
-  }
-  const conn = connectionId.trim()
-  if (!conn) return false
-  if (key.startsWith('v2:')) {
-    const parts = key.slice(3).split(':')
-    if (parts.length !== 3) return false
-    try {
-      const decodedConn = decodeURIComponent(parts[0])
-      return decodedConn === connectionId || decodedConn === conn
-    } catch {
-      return false
-    }
-  }
-  return key.startsWith(`${connectionId}:`) || key.startsWith(`${conn}:`)
+export {
+  normalizeTableDisplayKey as normalizeTableKey,
+  tableDisplayKeyMatchesConnection as tableKeyMatchesConnection,
 }
 
 export function encodeTableSelectValue(schemaName, tableName) {

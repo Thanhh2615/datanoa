@@ -2,7 +2,12 @@
 // Schema Explorer sidebar rendering, horizontal topbar pills, SQL template builders,
 // and object context menu for DatanoaStudioEditor.
 
-import { quoteIdentForDialect } from '../drivers/common/sql-tools.js'
+import {
+  buildDialectQueryTemplate,
+  buildDialectSelectPreview,
+  buildDialectTableRef,
+} from '../shared-sql-core.js'
+import { getDriverCapabilities } from '../shared-driver-capabilities.js'
 import type {
   ConnectionProfile,
   DatabaseDriverType,
@@ -12,8 +17,25 @@ import type {
   TableDetails,
 } from '../protocol.js'
 import { copyTextFallback, createSvgElement } from './db-icons.js'
-import { t } from '../shared-i18n.js'
+import { formatNumber, t, tp } from '../shared-i18n.js'
+import { resolveColumnTypeBadge } from '../shared-table-display.js'
 import { isGridVisibleMode } from './result-set-controller.js'
+
+function normalizeStudioSchema(
+  schema: string | undefined,
+  driver: DatabaseDriverType
+): string | undefined {
+  if (
+    !schema ||
+    schema === 'main' ||
+    driver === 'sqlite' ||
+    driver === 'libsql' ||
+    driver === 'd1'
+  ) {
+    return undefined
+  }
+  return schema
+}
 
 export function getObjectKindShortLabel(kind: SchemaObjectKind): string {
   switch (kind) {
@@ -41,40 +63,16 @@ export function isTabularObjectKind(kind: SchemaObjectKind): boolean {
 }
 
 export function formatQualifiedSqlTable(item: SchemaObject, driver: DatabaseDriverType): string {
-  const quotedName = quoteIdentForDialect(item.name, driver)
-  if (
-    item.schema &&
-    item.schema !== 'main' &&
-    driver !== 'sqlite' &&
-    driver !== 'libsql' &&
-    driver !== 'd1' &&
-    driver !== 'redis' &&
-    driver !== 'mongodb'
-  ) {
-    return `${quoteIdentForDialect(item.schema, driver)}.${quotedName}`
-  }
-  return quotedName
+  return buildDialectTableRef(driver, normalizeStudioSchema(item.schema, driver), item.name)
 }
 
 export function buildSelectPreviewSql(item: SchemaObject, driver: DatabaseDriverType): string {
-  if (driver === 'mongodb') {
-    return `db.getCollection(${JSON.stringify(item.name)}).find({}).limit(100);`
-  }
-  const tableRef = formatQualifiedSqlTable(item, driver)
-  if (driver === 'mssql') {
-    return `SELECT TOP 100 *\nFROM ${tableRef};`
-  }
-  if (driver === 'oracle') {
-    return `SELECT *\nFROM ${tableRef}\nFETCH FIRST 100 ROWS ONLY;`
-  }
-  return `SELECT *\nFROM ${tableRef} LIMIT 100;`
-}
-
-function buildMongoSampleValue(type: string): unknown {
-  if (/INT|NUMBER|DECIMAL|NUMERIC|DOUBLE|FLOAT|LONG/i.test(type)) return 0
-  if (/BOOL/i.test(type)) return false
-  if (/DATE|TIME/i.test(type)) return ''
-  return ''
+  return buildDialectSelectPreview(
+    driver,
+    normalizeStudioSchema(item.schema, driver),
+    item.name,
+    100
+  )
 }
 
 export function buildSqlTemplateForObject(
@@ -84,80 +82,22 @@ export function buildSqlTemplateForObject(
   columns: TableDetails['columns'],
   primaryKey: string[]
 ): string {
-  if (driver === 'mongodb') {
-    const colCall = `db.getCollection(${JSON.stringify(item.name)})`
-    if (kind === 'select') {
-      return `${colCall}.find({}).limit(100);`
-    }
-    const sampleDoc: Record<string, unknown> = {}
-    const writableCols = columns.filter((c) => c.name !== '_id' && !c.isAutoIncrement)
-    for (const c of writableCols.length > 0 ? writableCols : [{ name: 'name', type: 'String' }]) {
-      sampleDoc[c.name] = buildMongoSampleValue(c.type)
-    }
-    if (kind === 'insert') {
-      return `${colCall}.insertOne(${JSON.stringify(sampleDoc, null, 2)});`
-    }
-    return `${colCall}.updateOne({ _id: "" }, { $set: ${JSON.stringify(sampleDoc, null, 2)} });`
-  }
+  return buildDialectQueryTemplate(
+    kind,
+    driver,
+    normalizeStudioSchema(item.schema, driver),
+    item.name,
+    columns,
+    primaryKey
+  )
+}
 
-  const tableRef = formatQualifiedSqlTable(item, driver)
-  const colNames = columns.map((c) => c.name)
-
-  if (kind === 'select') {
-    const colList =
-      colNames.length > 0
-        ? colNames.map((name) => quoteIdentForDialect(name, driver)).join(', ')
-        : '*'
-    if (driver === 'mssql') {
-      return `SELECT TOP 100 ${colList}\nFROM ${tableRef};`
-    }
-    if (driver === 'oracle') {
-      return `SELECT ${colList}\nFROM ${tableRef}\nFETCH FIRST 100 ROWS ONLY;`
-    }
-    return `SELECT ${colList}\nFROM ${tableRef}\nLIMIT 100;`
-  }
-
-  if (kind === 'insert') {
-    const editableCols = columns.filter((c) => !c.isAutoIncrement)
-    const targetCols = editableCols.length > 0 ? editableCols : columns
-    if (targetCols.length > 0) {
-      const colsSql = targetCols.map((c) => quoteIdentForDialect(c.name, driver)).join(', ')
-      const valsSql = targetCols
-        .map((c) =>
-          /INT|REAL|FLOAT|NUMERIC|DECIMAL/i.test(c.type)
-            ? '0'
-            : /BOOL/i.test(c.type)
-              ? 'false'
-              : "''"
-        )
-        .join(', ')
-      return `INSERT INTO ${tableRef} (${colsSql})\nVALUES (${valsSql});`
-    }
-    return `INSERT INTO ${tableRef} ()\nVALUES ();`
-  }
-
-  const pkSet = new Set(primaryKey)
-  const setCols = columns.filter((c) => !pkSet.has(c.name) && !c.isAutoIncrement)
-  const effectiveSetCols = setCols.length > 0 ? setCols : columns
-  const setSql =
-    effectiveSetCols.length > 0
-      ? effectiveSetCols
-          .map((c) => {
-            const val = /INT|REAL|FLOAT|NUMERIC|DECIMAL/i.test(c.type)
-              ? '0'
-              : /BOOL/i.test(c.type)
-                ? 'false'
-                : "''"
-            return `${quoteIdentForDialect(c.name, driver)} = ${val}`
-          })
-          .join(',\n  ')
-      : `${quoteIdentForDialect('column_name', driver)} = ''`
-  const whereCols = primaryKey.length > 0 ? primaryKey : colNames.slice(0, 1)
-  const whereSql =
-    whereCols.length > 0
-      ? whereCols.map((c) => `${quoteIdentForDialect(c, driver)} = ''`).join(' AND ')
-      : '1 = 0'
-  return `UPDATE ${tableRef}\nSET ${setSql}\nWHERE ${whereSql};`
+export interface ContextMenuItem {
+  label: string
+  onClick: () => void
+  danger?: boolean
+  disabled?: boolean
+  title?: string
 }
 
 export interface SidebarContextMenuCallbacks {
@@ -215,7 +155,7 @@ export function createSidebarContextMenu(opts: SidebarContextMenuCallbacks): HTM
   const addItem = (
     label: string,
     onClick: () => void,
-    itemOpts?: { danger?: boolean; disabled?: boolean }
+    itemOpts?: { danger?: boolean; disabled?: boolean; title?: string }
   ): void => {
     const btn = document.createElement('button')
     btn.type = 'button'
@@ -223,6 +163,10 @@ export function createSidebarContextMenu(opts: SidebarContextMenuCallbacks): HTM
     btn.textContent = label
     if (itemOpts?.disabled) {
       btn.disabled = true
+      btn.setAttribute('aria-disabled', 'true')
+    }
+    if (itemOpts?.title) {
+      btn.title = itemOpts.title
     }
     btn.addEventListener('click', () => {
       if (itemOpts?.disabled) return
@@ -250,8 +194,39 @@ export function createSidebarContextMenu(opts: SidebarContextMenuCallbacks): HTM
     return menu
   }
 
-  const isRedis = driver === 'redis'
-  const isMongo = driver === 'mongodb'
+  const effectiveDriver = driver || 'sqlite'
+  const isRedis = effectiveDriver === 'redis'
+  const isMongo = effectiveDriver === 'mongodb'
+  const caps = getDriverCapabilities(effectiveDriver, {
+    readOnly: isReadOnly,
+    objectKind: item.kind,
+  })
+  const roTip = t('studio.cap.readOnlyConnection')
+  const writeQueryTip = !caps.canGenerateWriteQuery
+    ? isReadOnly
+      ? roTip
+      : t('studio.cap.writeQueryUnsupported')
+    : undefined
+  const structEditTip = !caps.canEditStructure
+    ? isReadOnly
+      ? roTip
+      : t('studio.cap.structureEditUnsupported')
+    : undefined
+  const importTip = !caps.canImport
+    ? isReadOnly
+      ? roTip
+      : t('studio.cap.importUnsupported')
+    : undefined
+  const truncateTip = !caps.canTruncate
+    ? isReadOnly
+      ? roTip
+      : t('studio.cap.truncateUnsupported')
+    : undefined
+  const dropTip = !caps.canDrop
+    ? isReadOnly
+      ? roTip
+      : t('studio.cap.dropUnsupported')
+    : undefined
 
   if (NON_TABULAR_KINDS.includes(item.kind)) {
     addItem(t('studio.sidebar.ctxViewDdl'), () => onSelectReadOnlyObject(item))
@@ -283,7 +258,7 @@ export function createSidebarContextMenu(opts: SidebarContextMenuCallbacks): HTM
       })
     })
     addItem(t('studio.sidebar.ctxCopySelect'), () => {
-      const selectSql = buildSelectPreviewSql(item, driver)
+      const selectSql = buildSelectPreviewSql(item, effectiveDriver)
       void copyTextFallback(selectSql).then((copied) => {
         if (copied) {
           onUpdateStatus(t('studio.sidebar.copiedSelectSql', { sql: selectSql }))
@@ -302,7 +277,10 @@ export function createSidebarContextMenu(opts: SidebarContextMenuCallbacks): HTM
   addItem(
     isMongo ? t('studio.sidebar.ctxCountDocs') : t('studio.sidebar.ctxCountRows'),
     () => onCountRows(item),
-    { disabled: isRedis }
+    {
+      disabled: isRedis,
+      title: isRedis ? t('studio.cap.unsupportedEngine') : undefined,
+    }
   )
   addSep()
   addItem(
@@ -311,11 +289,19 @@ export function createSidebarContextMenu(opts: SidebarContextMenuCallbacks): HTM
   )
   addItem(
     isMongo ? t('studio.sidebar.ctxGenInsert') : t('studio.sidebar.ctxGenInsertSql'),
-    () => onGenerateSql(item, 'insert')
+    () => onGenerateSql(item, 'insert'),
+    {
+      disabled: !caps.canGenerateWriteQuery,
+      title: writeQueryTip,
+    }
   )
   addItem(
     isMongo ? t('studio.sidebar.ctxGenUpdate') : t('studio.sidebar.ctxGenUpdateSql'),
-    () => onGenerateSql(item, 'update')
+    () => onGenerateSql(item, 'update'),
+    {
+      disabled: !caps.canGenerateWriteQuery,
+      title: writeQueryTip,
+    }
   )
   addSep()
   addItem(
@@ -327,14 +313,22 @@ export function createSidebarContextMenu(opts: SidebarContextMenuCallbacks): HTM
   )
   if (item.kind === 'table') {
     if (!isRedis && !isMongo) {
-      addItem(t('studio.sidebar.ctxEditStructure'), () => {
-        onSelectSidebarObject(item)
-        onSwitchMode('inspector')
-      })
+      addItem(
+        t('studio.sidebar.ctxEditStructure'),
+        () => {
+          onSelectSidebarObject(item)
+          onSwitchMode('inspector')
+        },
+        {
+          disabled: !caps.canEditStructure,
+          title: structEditTip,
+        }
+      )
     }
     if (!isRedis) {
       addItem(t('studio.sidebar.ctxImportFile'), () => onOpenImportModal(item), {
-        disabled: isReadOnly,
+        disabled: !caps.canImport,
+        title: importTip,
       })
     }
   }
@@ -351,14 +345,17 @@ export function createSidebarContextMenu(opts: SidebarContextMenuCallbacks): HTM
   addItem(
     isMongo ? t('studio.sidebar.ctxCopyFind') : t('studio.sidebar.ctxCopySelect'),
     () => {
-      const selectSql = buildSelectPreviewSql(item, driver)
+      const selectSql = buildSelectPreviewSql(item, effectiveDriver)
       void copyTextFallback(selectSql).then((copied) => {
         if (copied) {
           onUpdateStatus(t('studio.sidebar.copiedSelectSql', { sql: selectSql }))
         }
       })
     },
-    { disabled: isRedis }
+    {
+      disabled: isRedis,
+      title: isRedis ? t('studio.cap.unsupportedEngine') : undefined,
+    }
   )
 
   if (!isRedis) {
@@ -369,7 +366,8 @@ export function createSidebarContextMenu(opts: SidebarContextMenuCallbacks): HTM
         () => onOpenDangerModal('truncate', item),
         {
           danger: true,
-          disabled: isReadOnly,
+          disabled: !caps.canTruncate,
+          title: truncateTip,
         }
       )
     }
@@ -380,7 +378,11 @@ export function createSidebarContextMenu(opts: SidebarContextMenuCallbacks): HTM
           ? t('studio.sidebar.ctxDropView')
           : t('studio.sidebar.ctxDropTable'),
       () => onOpenDangerModal('drop', item),
-      { danger: true, disabled: isReadOnly }
+      {
+        danger: true,
+        disabled: !caps.canDrop,
+        title: dropTip,
+      }
     )
   }
 
@@ -819,13 +821,21 @@ export interface RenderSidebarObjectsOptions {
   activeConnectionId: string | null
   activeConnection: ConnectionProfile | undefined
   collapsedGroups: Set<SchemaObjectKind>
+  expandedObjects?: Set<string>
+  getObjectExpandKey?: (item: SchemaObject) => string
+  getObjectDetails?: (item: SchemaObject) => TableDetails | undefined
+  isObjectDetailsLoading?: (item: SchemaObject) => boolean
+  getObjectDetailsError?: (item: SchemaObject) => string | undefined
+  renderRowCount?: (item: SchemaObject, label: HTMLSpanElement) => void
   isObjectActive: (name: string, schema: string | undefined, kind: SchemaObjectKind) => boolean
   onOpenConnectionModal: () => void
   onEditConnection?: (conn: ConnectionProfile) => void
   onRetrySchema?: () => void
   onOpenCreateTableModal: () => void
   onToggleGroup: (kind: SchemaObjectKind) => void
+  onToggleObjectExpand?: (item: SchemaObject) => void
   onActivateObject: (item: SchemaObject) => void
+  onInsertColumn?: (item: SchemaObject, columnName: string) => void
   onOpenContextMenu: (clientX: number, clientY: number, item: SchemaObject) => void
 }
 
@@ -854,6 +864,30 @@ export function getSidebarObjectGroupLabel(
     return t('studio.sidebar.groupTables')
   }
   return SCHEMA_OBJECT_GROUPS.find((g) => g.kind === kind)?.label ?? kind
+}
+
+export function renderStudioSidebarRowCount(
+  item: SchemaObject,
+  label: HTMLSpanElement,
+  exact?: number
+): void {
+  const estimate = item.estimatedRows
+  const count = exact ?? (typeof estimate === 'number' && Number.isFinite(estimate) && estimate >= 0
+    ? Math.round(estimate)
+    : undefined)
+  const approximate = exact === undefined && count !== undefined
+  label.dataset.countState = exact !== undefined ? 'exact' : approximate ? 'estimate' : 'unknown'
+  if (count === 0) {
+    label.dataset.countZero = 'true'
+  } else {
+    delete label.dataset.countZero
+  }
+  label.textContent = count === undefined
+    ? '—'
+    : (approximate ? '≈' : '') + formatNumber(count, { notation: 'compact', maximumFractionDigits: 1 })
+  label.title = count === undefined ? '' : approximate
+    ? t('studio.sidebar.estRowsTitle', { count: formatNumber(count) })
+    : tp('studio.result.rowsCount', count, { count: formatNumber(count) })
 }
 
 export function renderStudioSidebarList(
@@ -991,8 +1025,9 @@ export function renderStudioSidebarList(
     if (
       !filterQuery &&
       activeConnection &&
-      !activeConnection.readOnly &&
-      activeConnection.driver !== 'redis'
+      getDriverCapabilities(activeConnection.driver, {
+        readOnly: Boolean(activeConnection.readOnly),
+      }).canCreateObject
     ) {
       const ctaWrap = document.createElement('div')
       ctaWrap.style.padding = '0 12px 12px'
@@ -1046,33 +1081,191 @@ export function renderStudioSidebarList(
     groupWrap.appendChild(header)
 
     if (!isCollapsed) {
+      const {
+        expandedObjects,
+        getObjectExpandKey,
+        getObjectDetails,
+        isObjectDetailsLoading,
+        getObjectDetailsError,
+        onToggleObjectExpand,
+        onInsertColumn,
+      } = opts
       const itemsWrap = document.createElement('div')
       itemsWrap.className = 'datanoa-sidebar-group-items'
       for (const item of group.items) {
+        const canExpandCols =
+          Boolean(onToggleObjectExpand) &&
+          isTabularObjectKind(item.kind) &&
+          activeConnection?.driver !== 'redis'
+        const expandKey = getObjectExpandKey ? getObjectExpandKey(item) : `${item.schema || ''}:${item.name}`
+        const isObjExpanded = canExpandCols && Boolean(expandedObjects?.has(expandKey))
+
+        const entryWrap = document.createElement('div')
+        entryWrap.className = 'datanoa-sidebar-entry'
+
+        const isActive = isObjectActive(item.name, item.schema, item.kind)
+        const rowWrap = document.createElement('div')
+        rowWrap.className = `datanoa-sidebar-row${isActive ? ' active' : ''}`
+
+        if (canExpandCols && onToggleObjectExpand) {
+          const expandBtn = document.createElement('button')
+          expandBtn.type = 'button'
+          expandBtn.className = `datanoa-sidebar-expand-btn${isObjExpanded ? ' open' : ''}`
+          expandBtn.setAttribute('aria-expanded', isObjExpanded ? 'true' : 'false')
+          const ariaLabel = t(
+            isObjExpanded ? 'studio.sidebar.collapseColumnsAria' : 'studio.sidebar.expandColumnsAria',
+            { name: item.name }
+          )
+          expandBtn.setAttribute('aria-label', ariaLabel)
+          expandBtn.title = ariaLabel
+          const chevSvg = createSvgElement('svg', {
+            width: '10',
+            height: '10',
+            viewBox: '0 0 24 24',
+            fill: 'none',
+            stroke: 'currentColor',
+            'stroke-width': '2.25',
+            'stroke-linecap': 'round',
+            'stroke-linejoin': 'round',
+            'aria-hidden': 'true',
+          })
+          chevSvg.appendChild(createSvgElement('polyline', { points: '9 18 15 12 9 6' }))
+          expandBtn.appendChild(chevSvg)
+          expandBtn.addEventListener('click', (e) => {
+            e.stopPropagation()
+            onToggleObjectExpand(item)
+          })
+          rowWrap.appendChild(expandBtn)
+        }
+
         const btn = document.createElement('button')
         btn.type = 'button'
-        const isActive = isObjectActive(item.name, item.schema, item.kind)
         btn.className = `datanoa-sidebar-item${isActive ? ' active' : ''}`
         if (btn.dataset) {
           btn.dataset.tableName = item.name
           btn.dataset.tableSchema = item.schema || ''
           btn.dataset.objectKind = item.kind
         }
-        btn.title = item.detail ? `${item.name} (${item.detail})` : item.name
+        btn.title = [item.name, item.detail ? `(${item.detail})` : '']
+          .filter(Boolean)
+          .join(' ')
+
         const nameSpan = document.createElement('span')
         nameSpan.className = 'datanoa-sidebar-item-name'
         nameSpan.textContent = item.name
+        btn.appendChild(nameSpan)
+
+        if (activeConnection?.driver !== 'redis' && (item.kind === 'table' || item.kind === 'materialized_view')) {
+          const rowsSpan = document.createElement('span')
+          rowsSpan.className = 'datanoa-sidebar-item-rows'
+          btn.appendChild(rowsSpan)
+          if (opts.renderRowCount) opts.renderRowCount(item, rowsSpan)
+          else renderStudioSidebarRowCount(item, rowsSpan)
+        }
+
         const kindSpan = document.createElement('span')
         kindSpan.className = `datanoa-sidebar-item-kind datanoa-object-kind-badge datanoa-kind-${item.kind}`
         kindSpan.textContent = group.badge
-        btn.appendChild(nameSpan)
         btn.appendChild(kindSpan)
+
         btn.addEventListener('click', () => onActivateObject(item))
         btn.addEventListener('contextmenu', (e) => {
           e.preventDefault()
           onOpenContextMenu(e.clientX, e.clientY, item)
         })
-        itemsWrap.appendChild(btn)
+        rowWrap.appendChild(btn)
+        entryWrap.appendChild(rowWrap)
+
+        if (isObjExpanded) {
+          const childrenBox = document.createElement('div')
+          childrenBox.className = 'datanoa-sidebar-children'
+          const details = getObjectDetails?.(item)
+          const isLoading = Boolean(isObjectDetailsLoading?.(item))
+          const loadErr = getObjectDetailsError?.(item)
+
+          if (details && details.columns.length > 0) {
+            const fkByCol = new Map<string, string>()
+            for (const fk of details.foreignKeys || []) {
+              if (!fkByCol.has(fk.column)) {
+                fkByCol.set(fk.column, `${fk.referencedTable}.${fk.referencedColumn}`)
+              }
+            }
+            for (const col of details.columns) {
+              const colBtn = document.createElement('button')
+              colBtn.type = 'button'
+              colBtn.className = 'datanoa-sidebar-col-leaf'
+              const badge = resolveColumnTypeBadge(col.type || col.nativeType)
+              const fkRef = fkByCol.get(col.name)
+              const metaParts = [
+                col.name,
+                badge?.label || col.type || col.nativeType || '',
+                col.isPrimaryKey ? 'PK' : '',
+                fkRef ? `FK -> ${fkRef}` : '',
+                col.nullable ? 'NULL' : 'NOT NULL',
+              ].filter(Boolean)
+              colBtn.title = metaParts.join(' · ')
+
+              const left = document.createElement('span')
+              left.className = 'datanoa-sidebar-col-left'
+              const cName = document.createElement('span')
+              cName.className = 'datanoa-sidebar-col-name'
+              cName.textContent = col.name
+              left.appendChild(cName)
+
+              if (col.isPrimaryKey) {
+                const pkTag = document.createElement('span')
+                pkTag.className = 'datanoa-sidebar-col-key is-pk'
+                pkTag.textContent = 'PK' // i18n-ignore: Primary key abbreviation
+                left.appendChild(pkTag)
+              } else if (fkRef) {
+                const fkTag = document.createElement('span')
+                fkTag.className = 'datanoa-sidebar-col-key is-fk'
+                fkTag.textContent = 'FK' // i18n-ignore: Foreign key abbreviation
+                left.appendChild(fkTag)
+              }
+
+              colBtn.appendChild(left)
+              if (badge) {
+                const cType = document.createElement('span')
+                cType.className = 'datanoa-sidebar-col-type'
+                cType.dataset.typeTone = badge.tone
+                cType.textContent = badge.label
+                colBtn.appendChild(cType)
+              }
+              colBtn.addEventListener('click', (e) => {
+                e.stopPropagation()
+                onInsertColumn?.(item, col.name)
+              })
+              childrenBox.appendChild(colBtn)
+            }
+          } else if (details) {
+            const noColsEl = document.createElement('div')
+            noColsEl.className = 'datanoa-sidebar-col-empty'
+            noColsEl.textContent = t('studio.columnsPopover.empty')
+            childrenBox.appendChild(noColsEl)
+          } else if (isLoading) {
+            for (const w of ['62%', '78%', '54%']) {
+              const sk = document.createElement('div')
+              sk.className = 'datanoa-sidebar-col-skeleton'
+              sk.style.width = w
+              childrenBox.appendChild(sk)
+            }
+          } else if (loadErr !== undefined) {
+            const errEl = document.createElement('div')
+            errEl.className = 'datanoa-sidebar-col-empty is-error'
+            errEl.textContent = loadErr || t('studio.sidebar.failedColumns')
+            childrenBox.appendChild(errEl)
+          } else {
+            const emptyEl = document.createElement('div')
+            emptyEl.className = 'datanoa-sidebar-col-empty'
+            emptyEl.textContent = t('studio.sidebar.loadingColumns')
+            childrenBox.appendChild(emptyEl)
+          }
+
+          entryWrap.appendChild(childrenBox)
+        }
+
+        itemsWrap.appendChild(entryWrap)
       }
       groupWrap.appendChild(itemsWrap)
     }

@@ -1,7 +1,7 @@
 import type { DatabaseDriverType, ParsedExplainPlan } from './protocol'
 
 export interface ExplainParserOptions {
-  dialect?: DatabaseDriverType
+  dialect?: DatabaseDriverType | (string & {})
   format?: string
 }
 
@@ -52,9 +52,15 @@ export declare function parseOracleXplanExplain(input: unknown): ParsedExplainPl
 export declare function parseMssqlShowplanXmlExplain(input: unknown): ParsedExplainPlan | null
 export declare function parseMssqlShowplanAllExplain(input: unknown): ParsedExplainPlan | null
 export declare function parseDamengTextExplain(input: unknown): ParsedExplainPlan | null
+export declare function parseElasticsearchSqlExplain(
+  input: unknown,
+  dialect?: DatabaseDriverType | (string & {})
+): ParsedExplainPlan | null
+export declare function parseElasticsearchProfileExplain(input: unknown): ParsedExplainPlan | null
+export declare function parseNeo4jExplain(input: unknown): ParsedExplainPlan | null
 export declare function parseIndentedTextExplain(
   input: unknown,
-  dialect?: DatabaseDriverType
+  dialect?: DatabaseDriverType | (string & {})
 ): ParsedExplainPlan | null
 export declare function parseMongoExplain(input: unknown): ParsedExplainPlan | null
 export declare function parseRawExplainInput(

@@ -2,29 +2,275 @@
 // Single canonical source of truth for BYOD starter adapters conforming 100% to
 // IDatabaseDriver + IDatabaseSession (TableDetails, TableBrowseResult, QueryResult, ApplyChangesResult, TransactionState).
 
-const BYOD_SQL_READONLY_GUARD_SNIPPET = String.raw`function stripLeadingSqlComments(raw) {
-  let s = String(raw || '')
-  let prev = ''
-  while (s !== prev) {
-    prev = s
-    s = s.replace(/^\s+/, '').replace(/^--[^\r\n]*/, '').replace(/^\/\*[\s\S]*?\*\//, '')
+const BYOD_SQL_READONLY_GUARD_SNIPPET = String.raw`function scanSqlForReadOnlyGuard(sql, allowBackslash, commentOpts) {
+  const opts = commentOpts || { slash: true, hash: true, nestedBlock: true, dollarQuote: true, bracketIdent: false, oracleQQuote: false }
+  const len = sql.length
+  let out = ''
+  let i = 0
+  const dangerousQuotedFnRe = /^(?:read_text|read_blob|read_csv(?:_auto)?|read_parquet|read_json(?:_auto|_objects|_objects_auto)?|read_ndjson(?:_auto|_objects)?|parquet_(?:scan|metadata|schema|file_metadata|kv_metadata)|glob|sniff_csv|http_(?:get|post|put|delete|head|patch)|sqlite_(?:scan|attach)|postgres_(?:scan|attach)|mysql_(?:scan|attach)|iceberg_scan|delta_scan)$/i
+  const oracleQClose = { '[': ']', '(': ')', '{': '}', '<': '>' }
+  const isIdentCont = (ch) => /[A-Za-z0-9_\u0080-\uFFFF]/.test(ch)
+  const scanLineCommentStrict = (startBody) => {
+    let k = startBody
+    while (k < len && sql[k] !== '\n') {
+      if (sql[k] === '\r' && (k + 1 >= len || sql[k + 1] !== '\n')) {
+        throw new Error('Connection is read-only.')
+      }
+      k++
+    }
+    return k < len ? k + 1 : len
   }
-  return s.trim()
+  const scanBlockCommentStrict = (startIdx) => {
+    let k = startIdx + 2
+    let depth = 1
+    while (k < len && depth > 0) {
+      if (opts.nestedBlock && sql[k] === '/' && k + 1 < len && sql[k + 1] === '*') {
+        depth++
+        k += 2
+        continue
+      }
+      if (sql[k] === '*' && k + 1 < len && sql[k + 1] === '/') {
+        depth--
+        k += 2
+        continue
+      }
+      k++
+    }
+    if (depth !== 0) throw new Error('Connection is read-only.')
+    return k
+  }
+  const nextIsOpenParen = (idx) => {
+    let k = idx
+    while (k < len) {
+      if (/\s/.test(sql[k])) {
+        k++
+        continue
+      }
+      if (sql[k] === '-' && k + 1 < len && sql[k + 1] === '-') {
+        k = scanLineCommentStrict(k + 2)
+        continue
+      }
+      if (opts.slash && sql[k] === '/' && k + 1 < len && sql[k + 1] === '/') {
+        k = scanLineCommentStrict(k + 2)
+        continue
+      }
+      if (opts.hash && sql[k] === '#') {
+        k = scanLineCommentStrict(k + 1)
+        continue
+      }
+      if (sql[k] === '/' && k + 1 < len && sql[k + 1] === '*') {
+        k = scanBlockCommentStrict(k)
+        continue
+      }
+      break
+    }
+    return sql[k] === '('
+  }
+  while (i < len) {
+    const ch = sql[i]
+    if (ch === '\0') throw new Error('Connection is read-only.')
+    if (ch === '-' && i + 1 < len && sql[i + 1] === '-') {
+      i = scanLineCommentStrict(i + 2)
+      out += ' '
+      continue
+    }
+    if (opts.slash && ch === '/' && i + 1 < len && sql[i + 1] === '/') {
+      i = scanLineCommentStrict(i + 2)
+      out += ' '
+      continue
+    }
+    if (opts.hash && ch === '#') {
+      i = scanLineCommentStrict(i + 1)
+      out += ' '
+      continue
+    }
+    if (ch === '/' && i + 1 < len && sql[i + 1] === '*') {
+      i = scanBlockCommentStrict(i)
+      out += ' '
+      continue
+    }
+    if (opts.oracleQQuote && (ch === 'q' || ch === 'Q' || ch === 'n' || ch === 'N')) {
+      const prevBad = i > 0 && (isIdentCont(sql[i - 1]) || sql[i - 1] === '$' || sql[i - 1] === '#')
+      if (!prevBad) {
+        let qIdx = i
+        if ((ch === 'n' || ch === 'N') && i + 2 < len && (sql[i + 1] === 'q' || sql[i + 1] === 'Q')) {
+          qIdx = i + 1
+        }
+        if ((sql[qIdx] === 'q' || sql[qIdx] === 'Q') && qIdx + 2 < len && sql[qIdx + 1] === "'" && !/\s/.test(sql[qIdx + 2])) {
+          const openDelim = sql[qIdx + 2]
+          const closeDelim = oracleQClose[openDelim] || openDelim
+          const closeIdx = sql.indexOf(closeDelim + "'", qIdx + 3)
+          if (closeIdx < 0) throw new Error('Connection is read-only.')
+          i = closeIdx + 2
+          out += ' '
+          continue
+        }
+      }
+    }
+    if (opts.pgEscapeStrings && (ch === 'e' || ch === 'E') && i + 1 < len && sql[i + 1] === "'" && !(i > 0 && isIdentCont(sql[i - 1]))) {
+      i += 2
+      let closed = false
+      while (i < len) {
+        if (sql[i] === '\\') {
+          i += 2
+          continue
+        }
+        if (sql[i] === "'") {
+          if (i + 1 < len && sql[i + 1] === "'") {
+            i += 2
+            continue
+          }
+          closed = true
+          i++
+          break
+        }
+        i++
+      }
+      if (!closed) throw new Error('Connection is read-only.')
+      out += ' '
+      continue
+    }
+    if (opts.tripleQuotes && (ch === "'" || ch === '"') && i + 2 < len && sql[i + 1] === ch && sql[i + 2] === ch) {
+      const delim = ch + ch + ch
+      i += 3
+      let closed = false
+      while (i < len) {
+        if (allowBackslash && sql[i] === '\\') {
+          i += 2
+          continue
+        }
+        if (sql.slice(i, i + 3) === delim) {
+          i += 3
+          closed = true
+          break
+        }
+        i++
+      }
+      if (!closed) throw new Error('Connection is read-only.')
+      out += ' '
+      continue
+    }
+    if (ch === "'") {
+      i++
+      let closed = false
+      while (i < len) {
+        if (allowBackslash && sql[i] === '\\') {
+          i += 2
+          continue
+        }
+        if (sql[i] === "'") {
+          if (i + 1 < len && sql[i + 1] === "'") {
+            i += 2
+            continue
+          }
+          closed = true
+          i++
+          break
+        }
+        i++
+      }
+      if (!closed) throw new Error('Connection is read-only.')
+      out += ' '
+      continue
+    }
+    if (opts.bracketIdent && ch === '[') {
+      const startInner = i + 1
+      i++
+      let closed = false
+      while (i < len) {
+        if (sql[i] === ']') {
+          if (i + 1 < len && sql[i + 1] === ']') {
+            i += 2
+            continue
+          }
+          closed = true
+          i++
+          break
+        }
+        i++
+      }
+      if (!closed) throw new Error('Connection is read-only.')
+      const unquoted = sql.slice(startInner, i - 1).replace(/\]\]/g, ']')
+      if (dangerousQuotedFnRe.test(unquoted) && nextIsOpenParen(i)) {
+        out += ' ' + unquoted + ' '
+      } else {
+        out += ' x '
+      }
+      continue
+    }
+    if (ch === '"' || ch === String.fromCharCode(96)) {
+      const q = ch
+      const startInner = i + 1
+      i++
+      let closed = false
+      while (i < len) {
+        if (allowBackslash && q === '"' && sql[i] === '\\') {
+          i += 2
+          continue
+        }
+        if (sql[i] === q) {
+          if (i + 1 < len && sql[i + 1] === q) {
+            i += 2
+            continue
+          }
+          closed = true
+          i++
+          break
+        }
+        i++
+      }
+      if (!closed) throw new Error('Connection is read-only.')
+      const rawInner = sql.slice(startInner, i - 1)
+      const backtick = String.fromCharCode(96)
+      const unquoted = q === '"' ? rawInner.replace(/""/g, '"') : rawInner.replaceAll(backtick + backtick, backtick)
+      if (dangerousQuotedFnRe.test(unquoted) && nextIsOpenParen(i)) {
+        out += ' ' + unquoted + ' '
+      } else {
+        out += ' x '
+      }
+      continue
+    }
+    if (opts.dollarQuote && ch === '$' && !(i > 0 && isIdentCont(sql[i - 1]))) {
+      const rest = sql.slice(i)
+      const tagMatch = /^\$(?:[A-Za-z_\u0080-\uFFFF][A-Za-z0-9_\u0080-\uFFFF]*)?\$/.exec(rest)
+      if (tagMatch) {
+        const tag = tagMatch[0]
+        const closeIdx = sql.indexOf(tag, i + tag.length)
+        if (closeIdx < 0) throw new Error('Connection is read-only.')
+        i = closeIdx + tag.length
+        out += ' '
+        continue
+      }
+    }
+    out += ch
+    i++
+  }
+  return out
 }
 function assertReadOnlySql(sql, allowedLeadRe) {
-  const clean = stripLeadingSqlComments(sql)
-  if (!clean) throw new Error('Connection is read-only.')
-  const stripCommentsOnly = clean.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/--[^\r\n]*/g, ' ')
-  if (/\/\*/.test(stripCommentsOnly)) throw new Error('Connection is read-only.')
-  const blockedRe = /\b(?:INSERT|UPDATE|DELETE|MERGE|DROP|ALTER|CREATE|TRUNCATE|COPY|ATTACH|DETACH|PUT|GET|BATCH|EXEC|EXECUTE|CALL|GRANT|REVOKE|VACUUM|INTO|DBCC|BACKUP|RESTORE|BEGIN|SET|PRAGMA\s+\w+\s*=)\b/i
-  for (const strRe of [/'(?:''|[^'])*'/g, /'(?:''|\\.|[^'\\])*'/g]) {
-    const stripped = stripCommentsOnly.replace(strRe, "''")
-    if (stripped.includes("'")) throw new Error('Connection is read-only.')
-    const parts = stripped.split(';').map((p) => p.trim()).filter(Boolean)
-    if (parts.length === 0) throw new Error('Connection is read-only.')
-    for (const part of parts) {
-      if (!allowedLeadRe.test(part) || blockedRe.test(part)) {
-        throw new Error('Connection is read-only.')
+  const raw = String(sql || '')
+  if (!raw.trim()) throw new Error('Connection is read-only.')
+  const blockedRe = /\b(?:INSERT|UPDATE|DELETE|MERGE|DROP|ALTER|CREATE|TRUNCATE|COPY|ATTACH|DETACH|PUT|GET|BATCH|EXEC|EXECUTE|CALL|GRANT|REVOKE|VACUUM|INTO|DBCC|BACKUP|RESTORE|BEGIN|COMMIT|ROLLBACK|SET|INSTALL|LOAD|EXPORT|PRAGMA\s+\w+\s*=)\b|\b(?:read_text|read_blob|read_csv(?:_auto)?|read_parquet|read_json(?:_auto|_objects|_objects_auto)?|read_ndjson(?:_auto|_objects)?|parquet_(?:scan|metadata|schema|file_metadata|kv_metadata)|glob|sniff_csv|http_(?:get|post|put|delete|head|patch)|sqlite_(?:scan|attach)|postgres_(?:scan|attach)|mysql_(?:scan|attach)|iceberg_scan|delta_scan)\s*\(/i
+  const modes = [
+    { slash: true, hash: true, nestedBlock: true, dollarQuote: true, bracketIdent: false, oracleQQuote: false, tripleQuotes: true, pgEscapeStrings: true },
+    { slash: false, hash: false, nestedBlock: true, dollarQuote: true, bracketIdent: false, oracleQQuote: false, tripleQuotes: false, pgEscapeStrings: true },
+    { slash: false, hash: false, nestedBlock: true, dollarQuote: true, bracketIdent: false, oracleQQuote: false, tripleQuotes: false, pgEscapeStrings: false },
+    { slash: false, hash: false, nestedBlock: false, dollarQuote: true, bracketIdent: false, oracleQQuote: false, tripleQuotes: false, pgEscapeStrings: false },
+    { slash: true, hash: false, nestedBlock: false, dollarQuote: true, bracketIdent: false, oracleQQuote: false, tripleQuotes: false, pgEscapeStrings: false },
+    { slash: true, hash: true, nestedBlock: false, dollarQuote: false, bracketIdent: false, oracleQQuote: false, tripleQuotes: true, pgEscapeStrings: false },
+    { slash: false, hash: false, nestedBlock: true, dollarQuote: false, bracketIdent: true, oracleQQuote: false, tripleQuotes: false, pgEscapeStrings: false },
+    { slash: false, hash: true, nestedBlock: false, dollarQuote: false, bracketIdent: false, oracleQQuote: false, tripleQuotes: false, pgEscapeStrings: false },
+    { slash: false, hash: false, nestedBlock: false, dollarQuote: false, bracketIdent: false, oracleQQuote: true, tripleQuotes: false, pgEscapeStrings: false },
+  ]
+  for (const commentOpts of modes) {
+    for (const allowBackslash of [false, true]) {
+      const stripped = scanSqlForReadOnlyGuard(raw, allowBackslash, commentOpts)
+      const parts = stripped.split(';').map((p) => p.trim()).filter(Boolean)
+      if (parts.length === 0) throw new Error('Connection is read-only.')
+      for (const part of parts) {
+        if (!allowedLeadRe.test(part) || blockedRe.test(part)) {
+          throw new Error('Connection is read-only.')
+        }
       }
     }
   }
@@ -109,6 +355,7 @@ import { DuckDBInstance } from '@duckdb/node-api'
 
 const TX_UNSUPPORTED = { supported: false, autoCommit: true, active: false, statementCount: 0 }
 
+${BYOD_OPTIONS_PARSER_SNIPPET}
 ${BYOD_SQL_READONLY_GUARD_SNIPPET}
 
 function quoteDuckIdent(ident) {
@@ -126,6 +373,11 @@ function normalizeDuckValue(val) {
 export default {
   type: 'duckdb',
   async createSession(profile) {
+    const duckOpts = parseKeyValueOrJsonOptions(profile.options)
+    const rawAccessMode = duckOpts.access_mode ?? duckOpts.ACCESS_MODE ?? duckOpts.accessMode
+    if (profile.readOnly && rawAccessMode !== undefined && String(rawAccessMode).trim().toUpperCase() !== 'READ_ONLY') {
+      throw new Error('Read-Only mode conflicts with DuckDB option access_mode=' + String(rawAccessMode))
+    }
     const dbPath = (profile.filePath || profile.database || ':memory:').trim() || ':memory:'
     const instance = await DuckDBInstance.create(
       dbPath,
@@ -491,6 +743,8 @@ export default {
       },
       getTableDetails: async (table, schema = defaultDataset) => {
         const [meta] = await bq.dataset(schema).table(table).getMetadata()
+        const rawType = String(meta?.type || '').toUpperCase()
+        const kind = rawType === 'MATERIALIZED_VIEW' ? 'materialized_view' : rawType.includes('VIEW') ? 'view' : 'table'
         const fields = meta?.schema?.fields || []
         const columns = fields.map((f) => ({
           name: String(f.name),
@@ -501,7 +755,7 @@ export default {
           isPrimaryKey: false,
           isAutoIncrement: false,
         }))
-        return { name: table, schema, kind: 'table', columns, primaryKey: [], indexes: [], foreignKeys: [] }
+        return { name: table, schema, kind, columns, primaryKey: [], indexes: [], foreignKeys: [] }
       },
       fetchPage: async (params) => {
         const schema = params.schema || defaultDataset
@@ -792,6 +1046,57 @@ export default {
       return cols
     }
 
+    const mappingColumnsCache = new Map()
+    const parseEsOrderByClause = (rawOrderBy) => {
+      const cleaned = String(rawOrderBy || '').trim().replace(/^ORDER\\s+BY\\s+/i, '').trim()
+      if (!cleaned) return []
+      const specs = []
+      for (const segment of cleaned.split(',')) {
+        const trimmed = segment.trim()
+        if (!trimmed) continue
+        const parts = trimmed.split(/\\s+/)
+        const field = parts[0].replace(/^["'\`]|["'\`]$/g, '')
+        if (!field) continue
+        const dir = String(parts[1] || 'ASC').toUpperCase() === 'DESC' ? 'desc' : 'asc'
+        specs.push({ [field]: { order: dir } })
+      }
+      return specs
+    }
+    const loadMappingColumns = async (table) => {
+      if (mappingColumnsCache.has(table)) return mappingColumnsCache.get(table)
+      if (typeof client.indices?.getMapping !== 'function') return null
+      try {
+        const mapping = await client.indices.getMapping({ index: table })
+        const idxEntry = mapping?.[table] || Object.values(mapping || {})[0] || {}
+        const props = idxEntry?.mappings?.properties || {}
+        // Use top-level properties to match flat _source keys in browse rows (avoids phantom dotted columns)
+        const topLevelCols = Object.entries(props || {}).map(([name, def]) => {
+          const typeStr = String(def?.type || (def?.properties ? 'object' : 'text'))
+          return {
+            name,
+            type: typeStr,
+            nativeType: typeStr,
+            nullable: true,
+            defaultValue: null,
+            isPrimaryKey: false,
+            isAutoIncrement: false,
+          }
+        })
+        const cols = [
+          { name: '_id', type: 'keyword', nativeType: 'keyword', nullable: false, defaultValue: null, isPrimaryKey: true, isAutoIncrement: false },
+          ...topLevelCols,
+        ]
+        if (mappingColumnsCache.size >= 200) {
+          const firstKey = mappingColumnsCache.keys().next().value
+          if (firstKey !== undefined) mappingColumnsCache.delete(firstKey)
+        }
+        mappingColumnsCache.set(table, cols)
+        return cols
+      } catch {
+        return null
+      }
+    }
+
     return {
       driverType: 'elasticsearch',
       profile,
@@ -810,6 +1115,7 @@ export default {
       close: async () => {
         if (closed) return
         closed = true
+        mappingColumnsCache.clear()
         await client.close()
       },
       listObjects: async () => {
@@ -844,7 +1150,7 @@ export default {
         const idxEntry = mapping?.[table] || Object.values(mapping || {})[0] || {}
         const props = idxEntry?.mappings?.properties || {}
         const columns = [
-          { name: '_id', type: 'keyword', nativeType: '_id', nullable: false, defaultValue: null, isPrimaryKey: true, isAutoIncrement: false },
+          { name: '_id', type: 'keyword', nativeType: 'keyword', nullable: false, defaultValue: null, isPrimaryKey: true, isAutoIncrement: false },
           ...flattenProps(props),
         ]
         return { name: table, schema, kind: 'table', columns, primaryKey: ['_id'], indexes: [], foreignKeys: [] }
@@ -854,34 +1160,57 @@ export default {
         const pageSize = Math.max(1, Math.min(10000, Math.floor(Number(params.pageSize || params.limit) || 100)))
         const offset = params.offset !== undefined ? Math.max(0, Number(params.offset) || 0) : (page - 1) * pageSize
         let query = { match_all: {} }
+        let isMatchAll = true
         if (params.whereClause && String(params.whereClause).trim().startsWith('{')) {
           query = JSON.parse(String(params.whereClause).trim())
+          isMatchAll = false
         }
-        const sort = params.sortColumn
-          ? [{ [params.sortColumn]: { order: String(params.sortDirection || 'ASC').toUpperCase() === 'DESC' ? 'desc' : 'asc' } }]
-          : undefined
-        const res = await client.search({
-          index: params.table,
-          from: offset,
-          size: pageSize,
-          query,
-          ...(sort ? { sort } : {}),
-        })
+        const orderBySpecs = parseEsOrderByClause(params.orderByClause)
+        const sort =
+          orderBySpecs.length > 0
+            ? orderBySpecs
+            : params.sortColumn
+              ? [{ [params.sortColumn]: { order: String(params.sortDirection || 'ASC').toUpperCase() === 'DESC' ? 'desc' : 'asc' } }]
+              : isMatchAll
+                ? ['_doc']
+                : undefined
+        const [mappedCols, res] = await Promise.all([
+          loadMappingColumns(params.table),
+          client.search({
+            index: params.table,
+            from: offset,
+            size: pageSize,
+            track_total_hits: true,
+            track_scores: false,
+            query,
+            ...(sort ? { sort } : {}),
+          }),
+        ])
         const hits = res?.hits?.hits || []
         const rawTotal = res?.hits?.total
         const totalRows = typeof rawTotal === 'number' ? rawTotal : Number(rawTotal?.value ?? hits.length)
         const rows = hits.map((h) => ({ _id: h._id, ...(h._source || {}) }))
-        const keySet = new Set(['_id'])
-        for (const r of rows) Object.keys(r).forEach((k) => keySet.add(k))
-        const columns = Array.from(keySet).map((name) => ({
-          name,
-          type: name === '_id' ? 'keyword' : 'text',
-          nativeType: name === '_id' ? 'keyword' : 'text',
-          nullable: name !== '_id',
-          defaultValue: null,
-          isPrimaryKey: name === '_id',
-          isAutoIncrement: false,
-        }))
+        const mappedByName = new Map((mappedCols || []).map((c) => [c.name, c]))
+        const columns = mappedCols ? [...mappedCols] : [
+          { name: '_id', type: 'keyword', nativeType: 'keyword', nullable: false, defaultValue: null, isPrimaryKey: true, isAutoIncrement: false },
+        ]
+        if (!mappedByName.has('_id')) mappedByName.set('_id', columns[0])
+        for (const r of rows) {
+          for (const k of Object.keys(r)) {
+            if (mappedByName.has(k)) continue
+            const col = {
+              name: k,
+              type: 'text',
+              nativeType: 'text',
+              nullable: true,
+              defaultValue: null,
+              isPrimaryKey: false,
+              isAutoIncrement: false,
+            }
+            mappedByName.set(k, col)
+            columns.push(col)
+          }
+        }
         return { columns, rows, totalRows, page, pageSize, primaryKey: ['_id'], canEdit: false }
       },
       updateCell: async () => { throw new Error('Direct cell update requires DSL console in Elasticsearch BYOD adapter') },
@@ -904,7 +1233,19 @@ export default {
             from: payload.from || 0,
             size: Math.min(Number(payload.size || maxRows || 100), maxRows || 1000),
             query: payload.query || { match_all: {} },
+            ...(payload.profile ? { profile: true } : {}),
           })
+          if (payload.profile && searchRes?.profile) {
+            return {
+              columns: [{ name: 'profile', type: 'json' }],
+              rows: [[JSON.stringify({ took: searchRes.took, timed_out: searchRes.timed_out, hits: { total: searchRes.hits?.total }, profile: searchRes.profile }, null, 2)]],
+              rowCount: 1,
+              affectedRows: 0,
+              executionTimeMs: Math.round(performance.now() - start),
+              truncated: false,
+              isSelect: true,
+            }
+          }
           const hits = searchRes?.hits?.hits || []
           const rowsObj = hits.map((h) => ({ _id: h._id, _index: h._index, ...(h._source || {}) }))
           const colNames = Array.from(rowsObj.reduce((s, r) => { Object.keys(r).forEach((k) => s.add(k)); return s }, new Set()))
@@ -978,9 +1319,91 @@ function quoteLabel(label) {
   return '\`' + String(label).replace(/\`/g, '\`\`') + '\`'
 }
 
+${BYOD_OPTIONS_PARSER_SNIPPET}
+
+function assertReadOnlyCypher(cypher) {
+  const src = String(cypher || '')
+  const len = src.length
+  let stripped = ''
+  let i = 0
+  while (i < len) {
+    const ch = src[i]
+    if (ch === '\\0') throw new Error('Connection is read-only.')
+    if (ch === '/' && i + 1 < len && src[i + 1] === '/') {
+      i += 2
+      while (i < len && src[i] !== '\\n' && src[i] !== '\\r') i++
+      stripped += ' '
+      continue
+    }
+    if (ch === '/' && i + 1 < len && src[i + 1] === '*') {
+      const closeIdx = src.indexOf('*/', i + 2)
+      if (closeIdx < 0) throw new Error('Connection is read-only.')
+      i = closeIdx + 2
+      stripped += ' '
+      continue
+    }
+    if (ch === "'" || ch === '"') {
+      const q = ch
+      i++
+      let closed = false
+      while (i < len) {
+        if (src[i] === '\\\\') {
+          i += 2
+          continue
+        }
+        if (src[i] === q) {
+          closed = true
+          i++
+          break
+        }
+        i++
+      }
+      if (!closed) throw new Error('Connection is read-only.')
+      stripped += ' '
+      continue
+    }
+    if (ch === String.fromCharCode(96)) {
+      const bt = String.fromCharCode(96)
+      i++
+      let closed = false
+      while (i < len) {
+        if (src[i] === bt) {
+          if (i + 1 < len && src[i + 1] === bt) {
+            i += 2
+            continue
+          }
+          closed = true
+          i++
+          break
+        }
+        i++
+      }
+      if (!closed) throw new Error('Connection is read-only.')
+      stripped += ' x '
+      continue
+    }
+    stripped += ch
+    i++
+  }
+  const trimmed = stripped.trim()
+  const callMatches = trimmed.match(/\\bCALL\\b/gi) || []
+  const cypherBlocked =
+    !trimmed ||
+    /\\b(?:CREATE|MERGE|DELETE|DETACH|SET|REMOVE|DROP|ALTER|GRANT|REVOKE|DENY|TERMINATE|LOAD\\s+CSV|FOREACH)\\b/i.test(trimmed) ||
+    (callMatches.length > 0 && (callMatches.length > 1 || !/^CALL\\s+db\\.labels\\s*\\(\\s*\\)(?:\\s+YIELD\\b[\\s\\S]*)?$/i.test(trimmed)))
+  if (cypherBlocked) {
+    throw new Error('Connection is read-only.')
+  }
+}
+
 export default {
   type: 'neo4j',
   async createSession(profile, password) {
+    const neoOpts = parseKeyValueOrJsonOptions(profile.options)
+    const rawAccessMode = neoOpts.defaultAccessMode ?? neoOpts.accessMode ?? neoOpts.default_access_mode ?? neoOpts.access_mode
+    if (profile.readOnly && rawAccessMode !== undefined && /^(?:WRITE|READ_WRITE|READWRITE)$/i.test(String(rawAccessMode).trim())) {
+      throw new Error('Read-Only mode conflicts with Neo4j option accessMode=' + String(rawAccessMode))
+    }
     const uri =
       profile.url ||
       (profile.ssl ? 'neo4j+s' : 'bolt') + '://' + (profile.host || 'localhost') + ':' + (Number(profile.port) || 7687)
@@ -1074,21 +1497,21 @@ export default {
       runQuery: async (_queryId, cypher, maxRows = 1000) => {
         const start = performance.now()
         if (profile.readOnly) {
-          const strippedCypher = String(cypher || '')
-            .replace(/\\/\\*[\\s\\S]*?\\*\\//g, ' ')
-            .replace(/\\/\\/[^\\r\\n]*/g, ' ')
-            .replace(/'(?:\\\\.|[^'\\\\])*'/g, "''")
-            .replace(/"(?:\\\\.|[^"\\\\])*"/g, '""')
-            .replace(/\\x60(?:\\x60\\x60|[^\\x60])*\\x60/g, ' x ')
-          const cypherBlocked = /\\/\\*|['"]/.test(strippedCypher) ||
-            /\\b(?:CREATE|MERGE|DELETE|DETACH|SET|REMOVE|DROP|ALTER|GRANT|REVOKE|DENY|TERMINATE|LOAD\\s+CSV|FOREACH)\\b/i.test(strippedCypher) ||
-            (/\\bCALL\\b/i.test(strippedCypher) && !/^\\s*CALL\\s+db\\.labels\\s*\\(\\s*\\)(?:\\s+YIELD\\b[\\s\\S]*)?$/i.test(strippedCypher.trim()))
-          if (cypherBlocked) {
-            throw new Error('Connection is read-only.')
-          }
+          assertReadOnlyCypher(cypher)
         }
         const res = await runCypher(cypher)
         const recs = res.records || []
+        if (res.summary?.profile || res.summary?.plan) {
+          return {
+            columns: [{ name: 'plan', type: 'json' }],
+            rows: [[JSON.stringify(res.summary.profile || res.summary.plan, null, 2)]],
+            rowCount: 1,
+            affectedRows: 0,
+            executionTimeMs: Math.round(performance.now() - start),
+            truncated: false,
+            isSelect: true,
+          }
+        }
         const keys = recs.length > 0 ? recs[0].keys.map((k) => String(k)) : []
         const limit = maxRows > 0 ? maxRows : recs.length
         const truncated = recs.length > limit
@@ -1408,6 +1831,7 @@ ${BYOD_TEST_CONNECTION_SNIPPET}
 
   if (id === 'mongodb') {
     return `// Datanoa BYOD Adapter for MongoDB (npm install mongodb)
+import fs from 'node:fs'
 import { MongoClient } from 'mongodb'
 
 const TX_UNSUPPORTED = { supported: false, autoCommit: true, active: false, statementCount: 0 }
@@ -1484,15 +1908,90 @@ function buildMongoUri(profile, password) {
     }
   }
   const auth = profile.user ? \`\${encodeURIComponent(profile.user)}:\${encodeURIComponent(password || '')}@\` : ''
-  return \`mongodb://\${auth}\${profile.host || 'localhost'}:\${Number(profile.port) || 27017}/\${dbName}\`
+  return \`mongodb://\${auth}\${profile.host || 'localhost'}:\${Number(profile.port) || 27017}/\${encodeURIComponent(dbName)}\`
 }
 
 export default {
   type: 'mongodb',
-  async createSession(profile, password) {
+  async createSession(profile, password, tlsOptions) {
     const dbName = profile.database || 'admin'
     const uri = buildMongoUri(profile, password)
-    const client = new MongoClient(uri)
+    const clientOptions = {}
+    const tlsServername =
+      (tlsOptions && typeof tlsOptions === 'object' ? tlsOptions.tlsServername ?? tlsOptions.servername : undefined) ||
+      (typeof profile.tlsServername === 'string' && profile.tlsServername.trim() ? profile.tlsServername.trim() : undefined)
+    const tlsPassphrase =
+      tlsOptions && typeof tlsOptions === 'object'
+        ? tlsOptions.sslKeyPassphrase ?? tlsOptions.passphrase
+        : undefined
+    const tlsCaPath =
+      typeof profile.sslCaPath === 'string' && profile.sslCaPath.trim() ? profile.sslCaPath.trim() : undefined
+    const tlsCertPath =
+      typeof profile.sslCertPath === 'string' && profile.sslCertPath.trim() ? profile.sslCertPath.trim() : undefined
+    const tlsKeyPath =
+      typeof profile.sslKeyPath === 'string' && profile.sslKeyPath.trim() ? profile.sslKeyPath.trim() : undefined
+    const hasDefinedTlsOption = Boolean(
+      (tlsOptions &&
+        typeof tlsOptions === 'object' &&
+        (tlsOptions.ca !== undefined ||
+          tlsOptions.cert !== undefined ||
+          tlsOptions.key !== undefined)) ||
+        tlsPassphrase !== undefined ||
+        tlsServername !== undefined ||
+        tlsCaPath !== undefined ||
+        tlsCertPath !== undefined ||
+        tlsKeyPath !== undefined
+    )
+    const sslExplicitlyDisabled = profile.ssl === false || profile.sslMode === 'disable'
+    const sslModeEnabled =
+      profile.sslMode === 'require' ||
+      profile.sslMode === 'verify-ca' ||
+      profile.sslMode === 'verify-full' ||
+      profile.sslMode === 'strict'
+    if (sslExplicitlyDisabled) {
+      clientOptions.tls = false
+    } else if (profile.ssl || sslModeEnabled || hasDefinedTlsOption) {
+      if (profile.sslMode === 'require' && tlsCaPath && profile.sslRejectUnauthorized !== true) {
+        throw new Error(
+          'sslMode "require" with a custom CA requires verify-ca or verify-full (tls.ca_requires_verify)'
+        )
+      }
+      clientOptions.tls = true
+      const rejectUnauthorized = profile.sslRejectUnauthorized ?? (profile.sslMode !== 'require')
+      clientOptions.tlsAllowInvalidCertificates = !Boolean(rejectUnauthorized)
+      if (tlsOptions && typeof tlsOptions === 'object') {
+        if (tlsOptions.ca !== undefined) clientOptions.ca = tlsOptions.ca
+        if (tlsOptions.cert !== undefined) clientOptions.cert = tlsOptions.cert
+        if (tlsOptions.key !== undefined) clientOptions.key = tlsOptions.key
+      }
+      if (tlsCaPath !== undefined && clientOptions.ca === undefined) {
+        clientOptions.tlsCAFile = tlsCaPath
+      }
+      if (
+        tlsCertPath !== undefined &&
+        tlsKeyPath !== undefined &&
+        tlsCertPath !== tlsKeyPath &&
+        clientOptions.cert === undefined &&
+        clientOptions.key === undefined
+      ) {
+        clientOptions.cert = fs.readFileSync(tlsCertPath)
+        clientOptions.key = fs.readFileSync(tlsKeyPath)
+        if (tlsPassphrase !== undefined) clientOptions.passphrase = tlsPassphrase
+      } else if (
+        (tlsCertPath !== undefined || tlsKeyPath !== undefined) &&
+        clientOptions.cert === undefined &&
+        clientOptions.key === undefined
+      ) {
+        clientOptions.tlsCertificateKeyFile = tlsCertPath || tlsKeyPath
+        if (tlsPassphrase !== undefined) {
+          clientOptions.tlsCertificateKeyFilePassword = tlsPassphrase
+        }
+      } else if (tlsPassphrase !== undefined) {
+        clientOptions.passphrase = tlsPassphrase
+      }
+      if (tlsServername !== undefined) clientOptions.servername = tlsServername
+    }
+    const client = new MongoClient(uri, clientOptions)
     await client.connect()
     const db = client.db(dbName)
     let closed = false

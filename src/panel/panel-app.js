@@ -1,18 +1,22 @@
 // src/panel/panel-app.js
 // Docked Side Panel runtime controller (extracted from panel.html)
 
+import { localizeConnectionCredentialError } from '../shared-connection-credential.js'
+import {
+  createSessionSnapshotCoalescer,
+  isPanelRateLimitError,
+  isUnsupportedRpcMethodError,
+} from '../shared-rpc-scheduler.js'
 import {
   ENGINE_BY_ID,
   PANEL_COL_TYPES,
   PANEL_TYPE_SUGGESTIONS_BY_DRIVER,
   quoteIdent,
-  quoteTableRef,
   formatSqlLiteral,
   formatPanelSql,
   buildDdlFallback,
   coerceTypedCellInput,
   buildCreateObjectCommand,
-  buildCreateTableSql,
   buildInitialCreateTableDraftColumns,
   buildSelectPreviewQuery,
   buildTruncateOrDropSql,
@@ -29,6 +33,7 @@ import {
   $,
   setDbLogoElement,
   rpc,
+  resetPanelRpcScheduler,
   syncThemeFromTokens,
   syncSidebarBackgroundFromTokens,
   applyTypographySnapshot,
@@ -74,6 +79,10 @@ import {
   openSharedLanguagePicker,
 } from '../shared-language-picker.js'
 import {
+  createLogsBadgeController,
+  openSharedPluginLogsModal,
+} from '../shared-logs-ui.js'
+import {
   openSharedSshHostKeyModal,
   closeByChallengeId,
   closeAllSshHostKeyModals,
@@ -82,7 +91,6 @@ import {
 } from '../shared-ssh-hostkey-modal.js'
 import {
   HIGHLIGHT_TONES,
-  HIGHLIGHT_CSS_CLASSES,
   CONDITIONAL_HIGHLIGHT_OPERATORS,
   areHighlightRulesEqual,
   areTableDisplayStateEntriesEquivalent,
@@ -90,10 +98,8 @@ import {
   parseOccurrenceColumnKey,
   resolveEffectiveColumnLayout,
   reorderColumnInEntry,
-  setUserColumnWidthInEntry,
   normalizeTableDisplayStateEntry,
   rebaseTableDisplayStateEntry,
-  scrubSensitiveTableFilterText,
 } from '../shared-table-display.js'
 import {
   clampWrapMaxLines,
@@ -102,8 +108,8 @@ import {
 import { formatJsonPreservingNumbers } from '../shared-grid-paste.js'
 import {
   containsSensitiveSqlText,
-  sanitizeSqlResultForStorage,
   scrubConnectionNameForStorage,
+  scrubLibsqlUrl,
 } from '../shared-sql-safety.js'
 import {
   UNGROUPED_FOLDER_ORDER_KEY,
@@ -116,7 +122,10 @@ import {
 } from '../shared-connection-order.js'
 import { createPanelStructureController } from './panel-structure.js'
 import { createPanelFeedbackAndPaletteController } from './panel-feedback-palette.js'
+import { createPanelSavedQueriesController } from './panel-saved-queries.js'
+import { createPanelTransactionController } from './panel-sql-tx.js'
 import { createPanelDataGridController } from './panel-data-grid.js'
+import { createPanelMcpController } from './mcp-panel.js'
 import {
   initI18n,
   setLocale,
@@ -124,9 +133,9 @@ import {
   onLocaleChange,
   applyI18nToDom,
   t,
-  tp,
   formatNumber,
 } from '../shared-i18n.js'
+import { getDriverCapabilities } from '../shared-driver-capabilities.js'
 
 const QUERY_TIMEOUT_MS = 115000
 const MULTI_SCHEMA_DRIVERS = new Set([
@@ -145,6 +154,13 @@ const MULTI_SCHEMA_DRIVERS = new Set([
 
 // Application state
 let currentUiLanguageSetting = 'auto'
+let currentHostWorkspaceId =
+  typeof window !== 'undefined' && typeof window.orca?.context?.workspace?.id === 'string'
+    ? window.orca.context.workspace.id.trim()
+    : ''
+let currentWorkspacePinScope = null
+let workspacePinScopeSeq = 0
+let lastAutoOpenedWorkspaceKey = ''
 const state = {
   tab: 'explorer',
   connections: [],
@@ -180,6 +196,7 @@ const state = {
   whereClause: '',
   orderByClause: '',
   transposed: false,
+  gridViewLayout: 'rail',
   selectedRowKey: null,
   selectedCol: null,
   inspectorOpen: false,
@@ -273,12 +290,35 @@ function isPanelActive() {
   return !panelDisposed && typeof document !== 'undefined' && document === ownDocument
 }
 let dataPageLoadSeq = 0
+let activePanelChunkTransferId = null
 let dmlPreviewSeq = 0
 let lastLoadedPanelTableKey = null
 let refreshConnectionsPending = false
-const schemaRefreshPending = new Set()
+let refreshConnectionsInFlightPromise = null
+let pendingSelfConnChangedEvents = 0
+const schemaRefreshPending = new Map()
 const schemaLoadSeqByConn = new Map()
+const schemaInFlightByConn = new Map()
+const queuedSchemaConnIds = new Set()
 const tableDetailsSeqByKey = new Map()
+const tableDetailsInFlightByKey = new Map()
+let isFlushingPanelSnapshot = false
+const panelSnapshotCoalescer = createSessionSnapshotCoalescer((patch, meta) =>
+  rpc(
+    'ui.saveSessionSnapshot',
+    { surface: 'panel', ...patch },
+    { priority: meta?.sync ? 'bypass' : 'background' }
+  ).catch(() => {})
+)
+
+function flushPanelSnapshotNow() {
+  isFlushingPanelSnapshot = true
+  try {
+    panelSnapshotCoalescer.flushSync()
+  } finally {
+    isFlushingPanelSnapshot = false
+  }
+}
 const orcaDisposables = []
 let pendingDeleteConnId = null
 let suppressSortClickUntil = 0
@@ -302,8 +342,17 @@ let consumedSelfChangedEvents = 0
 let refreshConnectionsAfterReorder = false
 
 function isAnyModalOpen() {
-  if (document.querySelector('.datanoa-ai-backdrop')) return true
+  if (
+    document.querySelector(
+      '.datanoa-ai-backdrop, .datanoa-logs-backdrop, .datanoa-mcp-backdrop, .datanoa-fp-overlay, .panel-fp-backdrop, .datanoa-bind-params-overlay, .datanoa-ssh-trust-overlay, .modal-backdrop:not([hidden])'
+    )
+  ) {
+    return true
+  }
   const modalIds = [
+    'mcpApprovalModal',
+    'mcpSettingsModal',
+    'savedQueriesModal',
     'confirmDeleteModal',
     'confirmMigrationModal',
     'bulkFillModal',
@@ -335,23 +384,35 @@ function sanitizeWarmPanelConnections(list) {
     delete copy.sslKeyPassphrase
     delete copy.sshJumpHopSecrets
     if (Array.isArray(copy.sshJumpHosts)) {
-      copy.sshJumpHosts = copy.sshJumpHosts.map((hop) => {
-        if (!hop || typeof hop !== 'object') return hop
-        const cleanHop = { ...hop }
-        delete cleanHop.sshPassword
-        delete cleanHop.sshPassphrase
-        delete cleanHop.password
-        delete cleanHop.passphrase
-        delete cleanHop.authToken
-        delete cleanHop.secret
-        return cleanHop
-      })
+      const safeHops = []
+      for (const hop of copy.sshJumpHosts) {
+        if (!hop || typeof hop !== 'object') continue
+        const hopId = typeof hop.hopId === 'string' ? hop.hopId.trim() : ''
+        const host = typeof hop.host === 'string' ? hop.host.trim() : ''
+        if (!hopId && !host) continue
+        safeHops.push({
+          hopId,
+          host,
+          ...(typeof hop.port === 'number' && Number.isFinite(hop.port) ? { port: hop.port } : {}),
+          ...(typeof hop.user === 'string' ? { user: hop.user } : {}),
+          ...(hop.authMethod === 'agent' || hop.authMethod === 'key' || hop.authMethod === 'password'
+            ? { authMethod: hop.authMethod }
+            : {}),
+          ...(typeof hop.privateKeyPath === 'string' ? { privateKeyPath: hop.privateKeyPath } : {}),
+          ...(typeof hop.hasPassphrase === 'boolean' ? { hasPassphrase: hop.hasPassphrase } : {}),
+          ...(typeof hop.hasPassword === 'boolean' ? { hasPassword: hop.hasPassword } : {}),
+        })
+      }
+      copy.sshJumpHosts = safeHops
     }
     if (typeof copy.name === 'string') {
       copy.name = scrubConnectionNameForStorage(copy.name)
     }
     if (typeof copy.url === 'string') {
-      copy.url = scrubDraftUrlForLocalStorage(copy.url)
+      copy.url =
+        copy.driver === 'libsql'
+          ? scrubLibsqlDraftUrlForLocalStorage(copy.url)
+          : scrubDraftUrlForLocalStorage(copy.url)
     }
     if (typeof copy.options === 'string') {
       copy.options = scrubDraftUrlForLocalStorage(copy.options)
@@ -364,6 +425,10 @@ const utf8Encoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : nul
 function measureUtf8Bytes(str) {
   if (!str) return 0
   return utf8Encoder ? utf8Encoder.encode(str).length : str.length * 3
+}
+
+function scrubLibsqlDraftUrlForLocalStorage(raw) {
+  return scrubLibsqlUrl(raw, scrubDraftUrlForLocalStorage)
 }
 
 function scrubDraftUrlForLocalStorage(raw) {
@@ -493,6 +558,7 @@ function clearConnectionSchemaCache(connectionId) {
   if (!connectionId) return
   delete state.schemaObjects[connectionId]
   delete state.schemaErrors[connectionId]
+  delete state.schemaStaleByConn[connectionId]
   delete state.availableSchemasByConn[connectionId]
   delete state.defaultSchemaByConn[connectionId]
   delete state.selectedSchemaByConn[connectionId]
@@ -503,6 +569,220 @@ function clearConnectionSchemaCache(connectionId) {
       delete state.schemaObjectsByConnSchema[key]
     }
   }
+  for (const tKey of Object.keys(state.tableDetails)) {
+    if (tableKeyMatchesConnection(tKey, connectionId)) {
+      delete state.tableDetails[tKey]
+    }
+  }
+  for (const tKey of Object.keys(state.tableDetailsErrors)) {
+    if (tableKeyMatchesConnection(tKey, connectionId)) {
+      delete state.tableDetailsErrors[tKey]
+    }
+  }
+  for (const tKey of Array.from(tableDetailsSeqByKey.keys())) {
+    if (tableKeyMatchesConnection(tKey, connectionId)) {
+      tableDetailsSeqByKey.delete(tKey)
+    }
+  }
+}
+
+/** Clears the Data tab WHERE/ORDER BY filter (state + inputs) so it never survives a connection switch/delete. */
+function clearPanelDataFilters() {
+  state.whereClause = ''
+  state.orderByClause = ''
+  const whereInput = $('dataWhereInput')
+  if (whereInput) whereInput.value = ''
+  const orderInput = $('dataOrderInput')
+  if (orderInput) orderInput.value = ''
+  const clearFilterBtn = $('clearFilterBtn')
+  if (clearFilterBtn) clearFilterBtn.hidden = true
+}
+
+function pruneStalePanelConnectionCaches(liveConnIds) {
+  let pruned = false
+  const liveConnIdList = Array.from(liveConnIds)
+  if (
+    (state.whereClause || state.orderByClause) &&
+    !(state.activeConnectionId && liveConnIds.has(state.activeConnectionId))
+  ) {
+    clearPanelDataFilters()
+    pruned = true
+  }
+  const matchesAnyLiveTable = (tKey) =>
+    liveConnIdList.some((cid) => tableKeyMatchesConnection(tKey, cid))
+  const matchesAnyLiveMeta = (mKey) => {
+    if (matchesAnyLiveTable(mKey)) return true
+    const stripped = mKey.replace(/:[^:]+$/, '')
+    return stripped !== mKey && matchesAnyLiveTable(stripped)
+  }
+
+  for (const mapObj of [
+    state.availableSchemasByConn,
+    state.defaultSchemaByConn,
+    state.selectedSchemaByConn,
+    state.selectedSchemaUpdatedAtByConn,
+    state.schemaObjects,
+    state.schemaErrors,
+    state.schemaStaleByConn,
+  ]) {
+    if (!mapObj || typeof mapObj !== 'object') continue
+    for (const cid of Object.keys(mapObj)) {
+      if (!liveConnIds.has(cid)) {
+        delete mapObj[cid]
+        pruned = true
+      }
+    }
+  }
+  for (const key of Object.keys(state.schemaObjectsByConnSchema)) {
+    const sepIdx = key.indexOf(':')
+    let rawCid = ''
+    if (sepIdx >= 0) {
+      try {
+        rawCid = decodeURIComponent(key.slice(0, sepIdx))
+      } catch {
+        rawCid = ''
+      }
+    }
+    if (!rawCid || !liveConnIds.has(rawCid)) {
+      delete state.schemaObjectsByConnSchema[key]
+      pruned = true
+    }
+  }
+  for (const mapObj of [
+    state.tableDetails,
+    state.tableDetailsErrors,
+    state.columnWidthsByTable,
+    state.userResizedColKeysByTable,
+    state.transposeWidthsByTable,
+    state.hiddenColsByTable,
+    state.pinnedColsByTable,
+    state.tableDisplayByTable,
+    state.tableDisplayRevisionByTable,
+  ]) {
+    if (!mapObj || typeof mapObj !== 'object') continue
+    for (const tKey of Object.keys(mapObj)) {
+      if (!matchesAnyLiveTable(tKey)) {
+        delete mapObj[tKey]
+        pruned = true
+      }
+    }
+  }
+  for (const tKey of Array.from(tableDetailsSeqByKey.keys())) {
+    if (!matchesAnyLiveTable(tKey)) {
+      tableDetailsSeqByKey.delete(tKey)
+      pruned = true
+    }
+  }
+  if (state.structDraftKey && !matchesAnyLiveTable(state.structDraftKey)) {
+    state.structDraftKey = null
+    state.structDraft = null
+    state.structPreviewOpen = false
+    pruned = true
+  }
+  for (const cid of Array.from(state.expandedConns)) {
+    if (!liveConnIds.has(cid)) {
+      state.expandedConns.delete(cid)
+      pruned = true
+    }
+  }
+  for (const tKey of Array.from(state.expandedTables)) {
+    if (!matchesAnyLiveTable(tKey)) {
+      state.expandedTables.delete(tKey)
+      pruned = true
+    }
+  }
+  for (const mKey of Array.from(state.expandedMeta)) {
+    if (!matchesAnyLiveMeta(mKey)) {
+      state.expandedMeta.delete(mKey)
+      pruned = true
+    }
+  }
+  const hasStaleConnMapKey = (mapObj) =>
+    Boolean(mapObj && typeof mapObj === 'object' && Object.keys(mapObj).some((cid) => !liveConnIds.has(cid)))
+  const hasStaleConnSchemaMapKey = (mapObj) => {
+    if (!mapObj || typeof mapObj !== 'object') return false
+    for (const key of Object.keys(mapObj)) {
+      const sepIdx = key.indexOf(':')
+      let rawCid = ''
+      if (sepIdx >= 0) {
+        try {
+          rawCid = decodeURIComponent(key.slice(0, sepIdx))
+        } catch {
+          rawCid = ''
+        }
+      }
+      if (!rawCid || !liveConnIds.has(rawCid)) return true
+    }
+    return false
+  }
+  try {
+    const rawWarm = window.localStorage?.getItem(PANEL_WARM_CACHE_STORAGE_KEY)
+    if (rawWarm) {
+      const localWarm = JSON.parse(rawWarm)
+      if (localWarm && typeof localWarm === 'object') {
+        const noActiveLiveWarm = liveConnIds.size === 0 || !localWarm.activeConnectionId
+        if (
+          (localWarm.activeConnectionId && !liveConnIds.has(localWarm.activeConnectionId)) ||
+          (Array.isArray(localWarm.connections) &&
+            localWarm.connections.some((c) => Boolean(c && c.id && !liveConnIds.has(c.id)))) ||
+          hasStaleConnMapKey(localWarm.availableSchemasByConn) ||
+          hasStaleConnMapKey(localWarm.defaultSchemaByConn) ||
+          hasStaleConnMapKey(localWarm.selectedSchemaByConn) ||
+          hasStaleConnMapKey(localWarm.schemaObjects) ||
+          hasStaleConnSchemaMapKey(localWarm.schemaObjectsByConnSchema) ||
+          (localWarm.tableDetails &&
+            typeof localWarm.tableDetails === 'object' &&
+            Object.keys(localWarm.tableDetails).some((tKey) => !matchesAnyLiveTable(tKey))) ||
+          (noActiveLiveWarm &&
+            (Boolean(localWarm.activeTable) ||
+              Boolean(localWarm.activeSchema) ||
+              Boolean(localWarm.whereClause) ||
+              Boolean(localWarm.orderByClause) ||
+              (localWarm.schemaObjects &&
+                typeof localWarm.schemaObjects === 'object' &&
+                Object.keys(localWarm.schemaObjects).length > 0) ||
+              (localWarm.tableDetails &&
+                typeof localWarm.tableDetails === 'object' &&
+                Object.keys(localWarm.tableDetails).length > 0)))
+        ) {
+          pruned = true
+        }
+      }
+    }
+  } catch {}
+  try {
+    const rawView = window.localStorage?.getItem(PANEL_VIEW_STATE_STORAGE_KEY)
+    if (rawView) {
+      const localView = JSON.parse(rawView)
+      if (localView && typeof localView === 'object') {
+        const staleLocalEditingId = Boolean(localView.editingId && !liveConnIds.has(localView.editingId))
+        if (staleLocalEditingId && !state.formOpen && !state.editingId && !state.hasUserInteraction) {
+          resetConnectionForm()
+        }
+        const noActiveLiveView = liveConnIds.size === 0 || !localView.activeConnectionId
+        if (
+          staleLocalEditingId ||
+          (localView.activeConnectionId && !liveConnIds.has(localView.activeConnectionId)) ||
+          hasStaleConnMapKey(localView.selectedSchemaByConn) ||
+          hasStaleConnMapKey(localView.selectedSchemaUpdatedAtByConn) ||
+          (Array.isArray(localView.expandedConns) &&
+            localView.expandedConns.some((cid) => !liveConnIds.has(cid))) ||
+          (Array.isArray(localView.expandedTables) &&
+            localView.expandedTables.some((tKey) => !matchesAnyLiveTable(tKey))) ||
+          (Array.isArray(localView.expandedMeta) &&
+            localView.expandedMeta.some((mKey) => !matchesAnyLiveMeta(mKey))) ||
+          (noActiveLiveView &&
+            (Boolean(localView.activeTable) ||
+              Boolean(localView.activeSchema) ||
+              Boolean(localView.whereClause) ||
+              Boolean(localView.orderByClause)))
+        ) {
+          pruned = true
+        }
+      }
+    }
+  } catch {}
+  return pruned
 }
 
 function sanitizeSchemaObjectList(raw) {
@@ -525,7 +805,7 @@ function serializeSchemaObjectsByConnSchema() {
   return Object.keys(out).length > 0 ? out : null
 }
 
-function reconcilePanelSelectedSchemasFromSnapshot(saved, forceOverwrite) {
+function reconcilePanelSelectedSchemasFromSnapshot(saved, forceOverwrite, allowedConnIds = null) {
   if (!saved || typeof saved !== 'object') return false
   const savedSchemas = sanitizeStringRecord(saved.selectedSchemaByConn)
   const hasTsMap =
@@ -540,6 +820,7 @@ function reconcilePanelSelectedSchemasFromSnapshot(saved, forceOverwrite) {
       : 0
   let upgradedActiveSchema = false
   for (const [cid, schema] of Object.entries(savedSchemas)) {
+    if (allowedConnIds && !allowedConnIds.has(cid)) continue
     const savedTs = hasTsMap ? (savedTsMap[cid] ?? 0) : fallbackTs
     const currentTs = state.selectedSchemaUpdatedAtByConn[cid] ?? -1
     if (forceOverwrite || !state.selectedSchemaByConn[cid] || savedTs > currentTs) {
@@ -609,40 +890,20 @@ function savePanelDataCache() {
     schemaObjects: activeSchemaObjs ? { [state.activeConnectionId]: activeSchemaObjs } : null,
     ...(schemaObjectsByConnSchema ? { schemaObjectsByConnSchema } : {}),
     tableDetails: activeDetails && activeKey ? { [activeKey]: activeDetails } : null,
-    pageData: state.pageData || null,
-    lastSqlResult: state.lastSqlResult ? sanitizeSqlResultForStorage(state.lastSqlResult) : null,
+    // Production data safety: never persist live table rows or SQL results in localStorage or worker RAM cache.
+    pageData: null,
+    lastSqlResult: null,
   }
 
   try {
-    const localWarmSqlResult = cache.lastSqlResult
-      ? {
-          ...cache.lastSqlResult,
-          rows: [],
-          ...(Array.isArray(cache.lastSqlResult.resultSets)
-            ? {
-                resultSets: cache.lastSqlResult.resultSets.map((rs) =>
-                  rs && typeof rs === 'object' ? { ...rs, rows: [] } : rs
-                ),
-              }
-            : {}),
-        }
-      : null
     const localWarm = {
       ...cache,
       pageData: null,
-      lastSqlResult: localWarmSqlResult,
+      lastSqlResult: null,
       connections: sanitizeWarmPanelConnections(state.connections),
       folderOrder: normalizeFolderOrder(state.folderOrder),
     }
     let localJson = JSON.stringify(localWarm)
-    if (measureUtf8Bytes(localJson) > MAX_PANEL_LOCAL_WARM_BYTES && localWarm.lastSqlResult) {
-      localWarm.lastSqlResult = null
-      localJson = JSON.stringify(localWarm)
-    }
-    if (measureUtf8Bytes(localJson) > MAX_PANEL_LOCAL_WARM_BYTES && localWarm.pageData) {
-      localWarm.pageData = null
-      localJson = JSON.stringify(localWarm)
-    }
     if (measureUtf8Bytes(localJson) > MAX_PANEL_LOCAL_WARM_BYTES && localWarm.tableDetails) {
       localWarm.tableDetails = null
       localJson = JSON.stringify(localWarm)
@@ -654,21 +915,21 @@ function savePanelDataCache() {
       delete localWarm.schemaObjectsByConnSchema
       localJson = JSON.stringify(localWarm)
     }
+    if (measureUtf8Bytes(localJson) > MAX_PANEL_LOCAL_WARM_BYTES && localWarm.schemaObjects) {
+      localWarm.schemaObjects = null
+      localJson = JSON.stringify(localWarm)
+    }
     if (measureUtf8Bytes(localJson) <= MAX_PANEL_LOCAL_WARM_BYTES) {
       window.localStorage?.setItem(PANEL_WARM_CACHE_STORAGE_KEY, localJson)
+    } else {
+      window.localStorage?.removeItem(PANEL_WARM_CACHE_STORAGE_KEY)
     }
-  } catch {}
+  } catch {
+    // Ignore localStorage quota/privacy exceptions
+  }
 
   try {
     let bytes = measureUtf8Bytes(JSON.stringify(cache))
-    if (bytes > MAX_PANEL_DATA_CACHE_BYTES && cache.lastSqlResult) {
-      cache.lastSqlResult = null
-      bytes = measureUtf8Bytes(JSON.stringify(cache))
-    }
-    if (bytes > MAX_PANEL_DATA_CACHE_BYTES && cache.pageData) {
-      cache.pageData = null
-      bytes = measureUtf8Bytes(JSON.stringify(cache))
-    }
     if (bytes > MAX_PANEL_DATA_CACHE_BYTES && cache.tableDetails) {
       cache.tableDetails = null
       bytes = measureUtf8Bytes(JSON.stringify(cache))
@@ -680,11 +941,10 @@ function savePanelDataCache() {
     if (bytes > MAX_PANEL_DATA_CACHE_BYTES && cache.schemaObjects) {
       cache.schemaObjects = null
     }
-    void rpc('ui.saveSessionSnapshot', {
-      surface: 'panel',
-      dataCache: cache,
-    }).catch(() => {})
-  } catch {}
+    panelSnapshotCoalescer.enqueue({ dataCache: cache })
+  } catch {
+    // Ignore snapshot serialization exceptions
+  }
 }
 
 function savePanelViewState() {
@@ -712,6 +972,7 @@ function savePanelViewState() {
     whereClause: containsSensitiveSqlText(state.whereClause || '') ? '' : state.whereClause,
     orderByClause: containsSensitiveSqlText(state.orderByClause || '') ? '' : state.orderByClause,
     transposed: state.transposed,
+    gridViewLayout: state.gridViewLayout === 'toolbar' ? 'toolbar' : 'rail',
     collapsedFolders: Array.from(state.collapsedFolders || []),
     expandedConns: Array.from(state.expandedConns),
     expandedTables: Array.from(state.expandedTables),
@@ -737,7 +998,7 @@ function savePanelViewState() {
           ? state.pendingWorkspaceScope
           : $('formWorkspaceScope')?.value || '',
       filePath: $('formFilePath')?.value || '',
-      libsqlUrl: scrubDraftUrlForLocalStorage($('formLibsqlUrl')?.value || ''),
+      libsqlUrl: scrubLibsqlDraftUrlForLocalStorage($('formLibsqlUrl')?.value || ''),
       libsqlDb: $('formLibsqlDb')?.value || '',
       host: $('formHost')?.value || '',
       port: $('formPort')?.value || '',
@@ -765,10 +1026,7 @@ function savePanelViewState() {
     window.localStorage?.setItem(PANEL_VIEW_STATE_STORAGE_KEY, serialized)
   } catch {}
   try {
-    void rpc('ui.saveSessionSnapshot', {
-      surface: 'panel',
-      viewState: snapshot,
-    }).catch(() => {})
+    panelSnapshotCoalescer.enqueue({ viewState: snapshot })
   } catch {}
 }
 
@@ -847,6 +1105,9 @@ function applyPanelViewStateSnapshot(saved, options = {}) {
     }
     if (typeof saved.transposed === 'boolean') {
       state.transposed = saved.transposed
+    }
+    if (saved.gridViewLayout === 'rail' || saved.gridViewLayout === 'toolbar') {
+      setPanelGridViewLayout(saved.gridViewLayout, false)
     }
     if (Array.isArray(saved.collapsedFolders)) {
       state.collapsedFolders = new Set(
@@ -945,7 +1206,8 @@ function applyPanelViewStateSnapshot(saved, options = {}) {
         fd.sslMode === 'disable' ||
         fd.sslMode === 'require' ||
         fd.sslMode === 'verify-ca' ||
-        fd.sslMode === 'verify-full'
+        fd.sslMode === 'verify-full' ||
+        fd.sslMode === 'strict'
       ) {
         state.formSslMode = fd.sslMode
       } else {
@@ -992,7 +1254,26 @@ function restorePanelWarmCacheFromLocal() {
     const raw = window.localStorage?.getItem(PANEL_WARM_CACHE_STORAGE_KEY)
     if (!raw) return false
     const dc = JSON.parse(raw)
-    if (!dc || typeof dc !== 'object' || !Array.isArray(dc.connections) || dc.connections.length === 0) {
+    if (!dc || typeof dc !== 'object') {
+      window.localStorage?.removeItem(PANEL_WARM_CACHE_STORAGE_KEY)
+      return false
+    }
+    // Immediately purge legacy pre-hardening table rows / SQL results persisted in localStorage
+    if (dc.pageData != null || dc.lastSqlResult != null) {
+      dc.pageData = null
+      dc.lastSqlResult = null
+      try {
+        const scrubbedJson = JSON.stringify(dc)
+        if (measureUtf8Bytes(scrubbedJson) <= MAX_PANEL_LOCAL_WARM_BYTES) {
+          window.localStorage?.setItem(PANEL_WARM_CACHE_STORAGE_KEY, scrubbedJson)
+        } else {
+          window.localStorage?.removeItem(PANEL_WARM_CACHE_STORAGE_KEY)
+        }
+      } catch {
+        window.localStorage?.removeItem(PANEL_WARM_CACHE_STORAGE_KEY)
+      }
+    }
+    if (!Array.isArray(dc.connections) || dc.connections.length === 0) {
       return false
     }
     state.connections = dc.connections
@@ -1047,34 +1328,6 @@ function restorePanelWarmCacheFromLocal() {
         }
       }
     }
-    const filterMatches =
-      (dc.whereClause || '') === (state.whereClause || '') &&
-      (dc.orderByClause || '') === (state.orderByClause || '') &&
-      (!dc.page || dc.page === state.page) &&
-      (!dc.pageSize || dc.pageSize === state.pageSize)
-    if (
-      dc.pageData &&
-      filterMatches &&
-      dc.activeConnectionId === state.activeConnectionId &&
-      dc.activeTable === state.activeTable &&
-      (dc.activeSchema || '') === (state.activeSchema || '')
-    ) {
-      state.pageData = dc.pageData
-      lastLoadedPanelTableKey = makeTableKey(
-        state.activeConnectionId,
-        state.activeTable,
-        state.activeSchema
-      )
-    }
-    let restoredSql = false
-    if (
-      dc.lastSqlResult &&
-      !state.lastSqlResult &&
-      dc.activeConnectionId === state.activeConnectionId
-    ) {
-      state.lastSqlResult = dc.lastSqlResult
-      restoredSql = true
-    }
     renderPanelFolderChips()
     renderConnectionsBar()
     renderStructureTableSelect()
@@ -1083,9 +1336,6 @@ function restorePanelWarmCacheFromLocal() {
     renderDataToolbar()
     renderDataGrid()
     renderSqlSafetyBanner()
-    if (restoredSql && state.lastSqlResult) {
-      renderQueryResult(state.lastSqlResult, { preserveScroll: true, skipCache: true })
-    }
     renderStructure()
     restorePendingScrollPositions(false)
     return true
@@ -1208,7 +1458,7 @@ function showConnectionBanner(connectionId, rawMessage, tone = 'danger', opts = 
   }
   const conn = getConnById(connectionId)
   const rawError = String(rawMessage || '').trim() || opts.fallback || t('panel.core.connErrorFallback')
-  const text = formatConnectionScopedMessage(conn, rawError, opts.fallback)
+  const text = formatConnectionScopedMessage(conn, localizeConnectionCredentialError(rawError) ?? rawError, opts.fallback)
   const isErrorTone = tone === 'danger' || tone === 'warn'
   const canEdit = isErrorTone && canEditConnection(conn)
   const isTlsRemedy = isErrorTone && isActionableTlsErrorMessage(rawError)
@@ -1587,6 +1837,7 @@ function switchTab(nextTab) {
     renderConsoleTabs()
     renderSqlSafetyBanner()
     syncPanelSqlSchema(state.activeConnectionId)
+    void txCtrl?.refreshState?.(state.activeConnectionId)
     if (typeof requestAnimationFrame === 'function') {
       requestAnimationFrame(() => applyClampedSqlEditorHeight?.())
     } else {
@@ -1633,6 +1884,7 @@ const {
   ensureUriParsedBeforeAction,
   ensureValidFolderBeforeSubmit,
   ensureRequiredPasswordBeforeSubmit,
+  ensureValidReadOnlyProfileBeforeSubmit,
 } = connFormCtrl
 
 const dataGridCtrl = createPanelDataGridController({
@@ -1696,6 +1948,8 @@ const {
   attachColumnResizeHandle,
   renderDataVirtualWindow,
   ensureDataVirtualRowVisible,
+  formatPanelPagerInfo,
+  appendStreamedDataRows,
   renderDataGrid,
   startInlineEdit,
   buildDataChangesPayload,
@@ -1727,12 +1981,16 @@ const sqlCtrl = createPanelSqlController({
   getAiStatus: () => state.aiStatus,
   openAiSettingsModal: (initialRole) => openAiSettingsModal(initialRole),
   onRefreshAiStatus: () => hydrateAiStatus(),
+  onSqlBusyChange: () => txCtrl?.updateToolbar?.(),
+  onAfterSqlRun: (connId) => void txCtrl?.refreshState?.(connId),
   setPanelViewportResizing: (active) => setPanelViewportResizing(active),
 })
 const {
   sqlVirt,
+  syncSqlToolbarCapabilities,
   getSqlText,
   setSqlText,
+  insertSqlAtCursor,
   focusSqlEditor,
   setSqlDialect,
   setSqlSchema,
@@ -1741,6 +1999,7 @@ const {
   openSqlFindReplace,
   destroySqlEditor,
   renderConsoleTabs,
+  addConsoleTab,
   restoreConsoleTabsState,
   getConsoleTabsPersistedState,
   clearSqlResultDisplay,
@@ -1750,6 +2009,9 @@ const {
   dismissActiveSqlSuccessBanner,
   dismissActiveSqlErrorBanner,
   getSortedSqlRows,
+  setSqlResultFilter,
+  openSqlCellInspector,
+  closeSqlCellInspector,
   renderSqlSelectionStats,
   copySqlSelection,
   exportCurrentSqlResult,
@@ -1808,6 +2070,7 @@ const explorerCtrl = createPanelExplorerController({
   copyText: (...a) => copyText(...a),
   exportCurrentDataPage: (...a) => exportCurrentDataPage(...a),
   exportCurrentSqlResult: (...a) => exportCurrentSqlResult(...a),
+  openSqlCellInspector: (r, c) => openSqlCellInspector(r, c),
   renderValueInspector: () => renderValueInspector(),
   renderStagingBar: () => renderStagingBar(),
   copyDataSelection: (...a) => copyDataSelection(...a),
@@ -1827,6 +2090,8 @@ const explorerCtrl = createPanelExplorerController({
   autoFitDataColumn: (...a) => autoFitDataColumn(...a),
   switchTab: (...a) => switchTab(...a),
   openFullStudio: (...a) => openFullStudio(...a),
+  getCurrentWorkspaceId: () => currentWorkspacePinScope?.currentScopeId || '',
+  getCurrentWorkspaceAlias: () => currentWorkspacePinScope?.currentScopeAlias || '',
   openDangerTableModal: (...a) => openDangerTableModal(...a),
   openCreateTableModal: () => openCreateTableModal(),
   persistActiveConnectionId: (...a) => persistActiveConnectionId(...a),
@@ -1834,6 +2099,7 @@ const explorerCtrl = createPanelExplorerController({
   renderSqlSafetyBanner: () => renderSqlSafetyBanner(),
   resetSqlSafetyBannerDismissal: () => resetSqlSafetyBannerDismissal(),
   setSqlText: (...a) => setSqlText(...a),
+  insertSqlAtCursor: (...a) => insertSqlAtCursor(...a),
   populateFormFromProfile: (...a) => populateFormFromProfile(...a),
   openDeleteConfirmModal: (...a) => openDeleteConfirmModal(...a),
   savePanelViewState: () => savePanelViewState(),
@@ -1860,12 +2126,18 @@ const feedbackPaletteCtrl = createPanelFeedbackAndPaletteController({
   openFullStudio: (...a) => openFullStudio(...a),
   switchTab: (...a) => switchTab(...a),
   formatSqlInEditor: () => formatSqlInEditor(),
+  openSqlFindReplace: () => openSqlFindReplace(),
+  openSavedQueriesModal: () => savedQueriesCtrl.open(),
   openCreateTableModal: () => openCreateTableModal(),
   refreshConnections: () => refreshConnections(),
   copyText: (...a) => copyText(...a),
   showBanner: (...a) => showBanner(...a),
   onThemeToggled: (isLight) => setSqlColorScheme(isLight),
   openLanguagePicker: () => openPanelLanguagePicker(),
+  openLogsModal: () => {
+    void openPanelLogsModal()
+  },
+  openMcpModal: () => mcpCtrl.openSettingsModal(),
 })
 const {
   closeFeedbackModal,
@@ -1875,6 +2147,14 @@ const {
   closeCmdPaletteModal,
 } = feedbackPaletteCtrl
 
+let refreshBtnSpinTimer = null
+trackOrcaDisposable(() => {
+  if (refreshBtnSpinTimer) {
+    clearTimeout(refreshBtnSpinTimer)
+    refreshBtnSpinTimer = null
+  }
+})
+
 async function refreshConnections(options = {}) {
   if (!isPanelActive()) return
   const bypassReorderGuard = Boolean(options?.bypassReorderGuard)
@@ -1883,23 +2163,31 @@ async function refreshConnections(options = {}) {
     return
   }
   if (state.refreshingConns) {
-    refreshConnectionsPending = true
-    return
+    if (options?.forceLive || options?.queued) {
+      refreshConnectionsPending = true
+    }
+    return refreshConnectionsInFlightPromise || undefined
   }
   const isBoot = Boolean(options?.isBoot)
   const forceLive = Boolean(options?.forceLive)
   const isSilentWarmBoot = isBoot && state.warmBootHydrated && !forceLive
   state.refreshingConns = true
-  const refBtn = $('refreshBtn')
-  if (refBtn && !isSilentWarmBoot) {
-    refBtn.disabled = true
-    refBtn.classList.add('is-spinning')
-    refBtn.setAttribute('aria-busy', 'true')
-  }
-  if (state.initialBootLoading && state.connections.length === 0) {
-    renderExplorer()
-  }
-  try {
+  const runRefresh = (async () => {
+    const refBtn = $('refreshBtn')
+    const spinStartedAt = Date.now()
+    if (refBtn && !isSilentWarmBoot) {
+      if (refreshBtnSpinTimer) {
+        clearTimeout(refreshBtnSpinTimer)
+        refreshBtnSpinTimer = null
+      }
+      refBtn.disabled = true
+      refBtn.classList.add('is-spinning')
+      refBtn.setAttribute('aria-busy', 'true')
+    }
+    if (state.initialBootLoading && state.connections.length === 0) {
+      renderExplorer()
+    }
+    try {
     const shouldFetchBootSnap = isBoot || state.initialBootLoading
     const [list, folderOrderRes, sessionSnap] = await Promise.all([
       rpc('connections.list'),
@@ -2014,67 +2302,63 @@ async function refreshConnections(options = {}) {
           }
         }
       }
-      if (
-        dc.pageData &&
-        !state.pageData &&
-        dc.activeConnectionId === state.activeConnectionId &&
-        dc.activeTable === state.activeTable &&
-        (dc.activeSchema || '') === (state.activeSchema || '')
-      ) {
-        state.pageData = dc.pageData
-      }
-      if (
-        dc.lastSqlResult &&
-        !state.lastSqlResult &&
-        dc.activeConnectionId === state.activeConnectionId
-      ) {
-        state.lastSqlResult = dc.lastSqlResult
-        restoredSqlResult = true
-      }
+      // Production data safety: never hydrate cached table rows or SQL results from worker snapshots.
     }
     const liveConnIds = new Set(state.connections.map((c) => c.id))
-    for (const mapObj of [
-      state.availableSchemasByConn,
-      state.defaultSchemaByConn,
-      state.selectedSchemaByConn,
-      state.selectedSchemaUpdatedAtByConn,
-    ]) {
-      for (const cid of Object.keys(mapObj)) {
-        if (!liveConnIds.has(cid)) {
-          delete mapObj[cid]
-        }
-      }
-    }
-    for (const key of Object.keys(state.schemaObjectsByConnSchema)) {
-      const sepIdx = key.indexOf(':')
-      const rawCid = sepIdx >= 0 ? decodeURIComponent(key.slice(0, sepIdx)) : ''
-      if (!rawCid || !liveConnIds.has(rawCid)) {
-        delete state.schemaObjectsByConnSchema[key]
-      }
-    }
+    let prunedStale = pruneStalePanelConnectionCaches(liveConnIds)
     const isFreshWarmResume =
       isBoot &&
       !forceLive &&
       effectiveWarmAt > 0 &&
       Date.now() - effectiveWarmAt < PANEL_WARM_CACHE_FRESH_MS
-    // Reconcile restored Edit Mode form metadata & stored credential flags
-    if (state.formOpen && state.editingId) {
+    // Reconcile restored Edit Mode form metadata & stored credential flags (including when form is closed)
+    if (state.editingId) {
       const editMatch = state.connections.find((c) => c && c.id === state.editingId)
       if (editMatch) {
-        state.formHadPassword = Boolean(editMatch.hasPassword)
-        state.formHadAuthToken = Boolean(editMatch.hasAuthToken)
-        if ($('connFormTitle')) {
-          $('connFormTitle').textContent = t('panel.form.titleEdit', { name: editMatch.name })
+        if (state.formOpen) {
+          state.formHadPassword = Boolean(editMatch.hasPassword)
+          state.formHadAuthToken = editMatch.hasAuthToken
+          if ($('connFormTitle')) {
+            $('connFormTitle').textContent = t('panel.form.titleEdit', { name: editMatch.name })
+          }
+          const saveFormBtnEl = $('saveFormBtn')
+          if (saveFormBtnEl) {
+            saveFormBtnEl.setAttribute('data-i18n', 'panel.form.updateConnection')
+            if (
+              !saveFormBtnEl.classList.contains('is-loading') &&
+              saveFormBtnEl.getAttribute('aria-busy') !== 'true'
+            ) {
+              saveFormBtnEl.textContent = t('panel.form.updateConnection')
+            }
+          }
+          if (editMatch.hasPassword && $('formPassword')) {
+            $('formPassword').placeholder = t('panel.form.passwordStoredPlaceholder')
+          }
+          if (editMatch.hasAuthToken && $('formAuthToken')) {
+            $('formAuthToken').placeholder = t('panel.form.authTokenStoredPlaceholder')
+          }
         }
-        if ($('saveFormBtn')) $('saveFormBtn').textContent = t('panel.form.updateConnection')
-        if (editMatch.hasPassword && $('formPassword')) {
-          $('formPassword').placeholder = t('panel.form.passwordStoredPlaceholder')
-        }
-        if (editMatch.hasAuthToken && $('formAuthToken')) {
-          $('formAuthToken').placeholder = t('panel.form.authTokenStoredPlaceholder')
-        }
+      } else if (!state.formOpen) {
+        resetConnectionForm()
+        prunedStale = true
       } else {
         state.editingId = null
+        state.formHadPassword = false
+        state.formHadAuthToken = undefined
+        prunedStale = true
+        if ($('connFormTitle')) {
+          $('connFormTitle').textContent = t('panel.form.titleNew')
+        }
+        const saveFormBtnEl = $('saveFormBtn')
+        if (saveFormBtnEl) {
+          saveFormBtnEl.setAttribute('data-i18n', 'panel.form.saveConnect')
+          if (
+            !saveFormBtnEl.classList.contains('is-loading') &&
+            saveFormBtnEl.getAttribute('aria-busy') !== 'true'
+          ) {
+            saveFormBtnEl.textContent = t('panel.form.saveConnect')
+          }
+        }
       }
     }
     if (state.formOpen && $('panelByodFolderInput') && $('panelByodCmdInput')) {
@@ -2089,16 +2373,28 @@ async function refreshConnections(options = {}) {
       const hasPersisted = Boolean(
         persistedId && state.connections.some((c) => c.id === persistedId)
       )
+      const prevBootConnId = state.activeConnectionId
       state.activeConnectionId = hasPersisted
         ? persistedId
         : (state.connections.length > 0 ? state.connections[0].id : null)
+      if (prevBootConnId && prevBootConnId !== state.activeConnectionId) {
+        prunedStale = true
+      }
+      txCtrl?.resetForConnectionSwitch?.(prevBootConnId)
+      if (state.activeConnectionId) {
+        void txCtrl?.refreshState?.(state.activeConnectionId)
+      }
       state.activeTable = null
+      clearPanelDataFilters()
       state.activeSchema = state.activeConnectionId
         ? state.selectedSchemaByConn[state.activeConnectionId] ||
           state.defaultSchemaByConn[state.activeConnectionId]
         : undefined
       if (workerView && !state.hasUserInteraction) {
-        reconcilePanelSelectedSchemasFromSnapshot(workerView, false)
+        reconcilePanelSelectedSchemasFromSnapshot(workerView, false, liveConnIds)
+      }
+      if (pruneStalePanelConnectionCaches(liveConnIds)) {
+        prunedStale = true
       }
       state.pageData = null
       state.page = 1
@@ -2151,6 +2447,7 @@ async function refreshConnections(options = {}) {
     if (state.activeConnectionId) {
       connsToLoad.add(state.activeConnectionId)
     }
+    const schemaTasks = []
     for (const cid of connsToLoad) {
       const conn = state.connections.find((c) => c.id === cid)
       if (!conn) continue
@@ -2177,30 +2474,75 @@ async function refreshConnections(options = {}) {
       if (isFreshWarmResume && hasSchemaMatchedObjs && !activeNeedsPage && !needsMultiSchemaList) {
         continue
       }
-      void loadSchema(cid, hasSchemaMatchedObjs ? { silent: true } : {})
+      schemaTasks.push({ cid, opts: hasSchemaMatchedObjs ? { silent: true } : {} })
     }
-    if (connsChanged) {
+    schemaTasks.sort((a, b) => {
+      if (a.cid === state.activeConnectionId) return -1
+      if (b.cid === state.activeConnectionId) return 1
+      return 0
+    })
+    if (schemaTasks.length > 0) {
+      for (const tTask of schemaTasks) {
+        queuedSchemaConnIds.add(tTask.cid)
+      }
+      void (async () => {
+        try {
+          for (const tTask of schemaTasks) {
+            queuedSchemaConnIds.delete(tTask.cid)
+            if (!isPanelActive() || !getConnById(tTask.cid)) continue
+            await loadSchema(tTask.cid, tTask.opts)
+          }
+        } finally {
+          for (const tTask of schemaTasks) {
+            queuedSchemaConnIds.delete(tTask.cid)
+          }
+        }
+      })()
+    }
+    if (connsChanged || prunedStale) {
       savePanelDataCache()
+      if (prunedStale) {
+        savePanelViewState()
+      }
     }
+    maybeAutoOpenPinnedStudioForCurrentWorkspace()
   } catch (err) {
     if (!isPanelActive()) return
     state.initialBootLoading = false
     showBanner(err?.message || t('panel.conn.loadFailed'), 'danger')
     renderExplorer()
   } finally {
+    if (refreshConnectionsInFlightPromise === runRefresh) {
+      refreshConnectionsInFlightPromise = null
+    }
     state.initialBootLoading = false
     state.refreshingConns = false
     if (!isPanelActive()) return
-    if (refBtn && !isSilentWarmBoot) {
-      refBtn.disabled = false
-      refBtn.classList.remove('is-spinning')
-      refBtn.removeAttribute('aria-busy')
+    const refBtnEl = $('refreshBtn')
+    if (refBtnEl && !isSilentWarmBoot) {
+      refBtnEl.disabled = false
+      const minSpinMs = forceLive ? 600 : 0
+      const remainingSpinMs = minSpinMs - (Date.now() - spinStartedAt)
+      if (remainingSpinMs > 0) {
+        refreshBtnSpinTimer = setTimeout(() => {
+          refreshBtnSpinTimer = null
+          if (!isPanelActive()) return
+          refBtnEl.classList.remove('is-spinning')
+          refBtnEl.removeAttribute('aria-busy')
+        }, remainingSpinMs)
+      } else {
+        refBtnEl.classList.remove('is-spinning')
+        refBtnEl.removeAttribute('aria-busy')
+      }
     }
     if (refreshConnectionsPending) {
       refreshConnectionsPending = false
       void refreshConnections({ forceLive: true })
     }
   }
+  })()
+  refreshConnectionsInFlightPromise = runRefresh
+  return runRefresh
 }
 
 function reorderConnectionsInFolder(folder, orderedIds) {
@@ -2431,6 +2773,7 @@ function renderConnectionsBar() {
 
   const active = getActiveConn()
   updateViewportLayout()
+  syncSqlToolbarCapabilities?.(Boolean(state.activeQueryId))
   if (!active) {
     closeActiveCustomDropdown()
     renderActiveSchemaBar()
@@ -2760,19 +3103,19 @@ async function prefetchPanelAutocompleteSchema(connectionId) {
   const missing = objs
     .filter((o) => {
       const k = makeTableKey(connectionId, o.name, o.schema)
-      return k !== activeTblKey && !state.tableDetails[k]
+      return k !== activeTblKey && !state.tableDetails[k] && !tableDetailsInFlightByKey.has(k)
     })
     .slice(0, 60)
   if (missing.length === 0) return
 
   let cursor = 0
-  const workers = Array.from({ length: Math.min(3, missing.length) }, async () => {
+  const workers = Array.from({ length: 1 }, async () => {
     while (cursor < missing.length) {
-      if (seq !== structureSchemaPrefetchSeq || state.activeConnectionId !== connectionId) return
+      if (!isPanelActive() || seq !== structureSchemaPrefetchSeq || state.activeConnectionId !== connectionId) return
       const target = missing[cursor++]
       if (!target) continue
       const key = makeTableKey(connectionId, target.name, target.schema)
-      if (state.tableDetails[key]) continue
+      if (state.tableDetails[key] || tableDetailsInFlightByKey.has(key)) continue
       try {
         const det = await rpc(
           'schema.tableDetails',
@@ -2781,9 +3124,9 @@ async function prefetchPanelAutocompleteSchema(connectionId) {
             table: target.name,
             ...(target.schema ? { schema: target.schema } : {}),
           },
-          { timeoutMs: QUERY_TIMEOUT_MS }
+          { timeoutMs: QUERY_TIMEOUT_MS, priority: 'background' }
         )
-        if (seq !== structureSchemaPrefetchSeq || state.activeConnectionId !== connectionId) return
+        if (!isPanelActive() || seq !== structureSchemaPrefetchSeq || state.activeConnectionId !== connectionId) return
         if (det) {
           const prevFksJson = JSON.stringify(state.tableDetails[key]?.foreignKeys || [])
           const nextFksJson = JSON.stringify(det.foreignKeys || [])
@@ -2792,11 +3135,13 @@ async function prefetchPanelAutocompleteSchema(connectionId) {
             renderDataGrid()
           }
         }
-      } catch {}
+      } catch (err) {
+        if (isPanelRateLimitError(err)) return
+      }
     }
   })
   await Promise.all(workers)
-  if (seq === structureSchemaPrefetchSeq && state.activeConnectionId === connectionId) {
+  if (isPanelActive() && seq === structureSchemaPrefetchSeq && state.activeConnectionId === connectionId) {
     syncPanelSqlSchema(connectionId)
   }
 }
@@ -2820,8 +3165,11 @@ async function fetchCatalogObjects(connectionId, schema, forceRefresh = false) {
     if (Array.isArray(res)) {
       return { objects: res, stale: false }
     }
-  } catch {
-    // Fallback to legacy schema.listObjects when catalog endpoint is unsupported
+  } catch (err) {
+    if (!isUnsupportedRpcMethodError(err)) {
+      throw err
+    }
+    // Fallback to legacy schema.listObjects only when catalog endpoint is unsupported
   }
   const fallback = await rpc(
     'schema.listObjects',
@@ -2836,10 +3184,37 @@ async function fetchCatalogObjects(connectionId, schema, forceRefresh = false) {
 
 async function loadSchema(connectionId, loadOpts = {}) {
   if (!connectionId || !isPanelActive()) return
-  if (state.schemaLoading.has(connectionId) && !loadOpts?.force) {
-    schemaRefreshPending.add(connectionId)
-    return
+  const requestedSchema =
+    typeof loadOpts?.schema === 'string'
+      ? loadOpts.schema
+      : state.selectedSchemaByConn[connectionId] ||
+        (connectionId === state.activeConnectionId ? state.activeSchema : undefined)
+  const forceRefresh = Boolean(loadOpts?.forceRefresh)
+  const normalizedReqSchema = requestedSchema || ''
+
+  const existingInFlight = schemaInFlightByConn.get(connectionId)
+  if (existingInFlight) {
+    const sameSchema = existingInFlight.schema === normalizedReqSchema
+    const coveredForce = !forceRefresh || existingInFlight.forceRefresh
+    if (!loadOpts?.force && sameSchema && coveredForce) {
+      return await existingInFlight.promise
+    }
+    if (!loadOpts?.force) {
+      const prevPending = schemaRefreshPending.get(connectionId)
+      schemaRefreshPending.set(connectionId, {
+        schema: requestedSchema,
+        forceRefresh: forceRefresh || Boolean(prevPending?.forceRefresh),
+        silent: Boolean(loadOpts?.silent) && Boolean(prevPending?.silent ?? true),
+        skipActiveTableReload:
+          prevPending?.skipActiveTableReload === false
+            ? false
+            : Boolean(loadOpts?.skipActiveTableReload),
+      })
+      return await existingInFlight.promise
+    }
+    schemaRefreshPending.delete(connectionId)
   }
+
   const loadSeq = (schemaLoadSeqByConn.get(connectionId) || 0) + 1
   schemaLoadSeqByConn.set(connectionId, loadSeq)
   const isSilentLoad = Boolean(
@@ -2862,13 +3237,9 @@ async function loadSchema(connectionId, loadOpts = {}) {
       }
     }
   }
-  try {
-    const requestedSchema =
-      typeof loadOpts?.schema === 'string'
-        ? loadOpts.schema
-        : state.selectedSchemaByConn[connectionId] ||
-          (connectionId === state.activeConnectionId ? state.activeSchema : undefined)
-    const forceRefresh = Boolean(loadOpts?.forceRefresh)
+
+  const runPromise = (async () => {
+    try {
     const [schemasResult, objectsOutcome] = await Promise.all([
       rpc('schema.listSchemas', { connectionId }, { timeoutMs: QUERY_TIMEOUT_MS }).catch(() => null),
       fetchCatalogObjects(connectionId, requestedSchema, forceRefresh).then(
@@ -3035,12 +3406,14 @@ async function loadSchema(connectionId, loadOpts = {}) {
         state.restoredPage = 1
         const canSilentRefresh = Boolean(state.pageData && state.pageData.columns?.length > 0)
         renderDataToolbar()
-        await Promise.all([
-          loadTablePage(connectionId, state.activeTable, targetPage, state.activeSchema, {
-            silent: canSilentRefresh,
-          }),
-          loadTableDetails(connectionId, state.activeTable, state.activeSchema),
-        ])
+        if (!loadOpts?.skipActiveTableReload) {
+          await Promise.all([
+            loadTablePage(connectionId, state.activeTable, targetPage, state.activeSchema, {
+              silent: canSilentRefresh,
+            }),
+            loadTableDetails(connectionId, state.activeTable, state.activeSchema),
+          ])
+        }
       } else {
         state.activeTable = null
         state.activeSchema = resolvedConnSchema
@@ -3063,6 +3436,25 @@ async function loadSchema(connectionId, loadOpts = {}) {
         savePanelViewState()
         savePanelDataCache()
       }
+      const restoredExpandedToFetch = tabularObjs
+        .filter((o) => {
+          if (
+            state.activeTable &&
+            o.name === state.activeTable &&
+            (o.schema || '') === (state.activeSchema || '')
+          ) {
+            return false
+          }
+          const k = makeTableKey(connectionId, o.name, o.schema)
+          return state.expandedTables.has(k) && !state.tableDetails[k]
+        })
+        .slice(0, 5)
+      if (restoredExpandedToFetch.length > 0) {
+        for (const o of restoredExpandedToFetch) {
+          if (!isPanelActive() || state.activeConnectionId !== connectionId) break
+          await loadTableDetails(connectionId, o.name, o.schema)
+        }
+      }
     }
   } catch (err) {
     if (!isPanelActive() || schemaLoadSeqByConn.get(connectionId) !== loadSeq) return
@@ -3074,16 +3466,37 @@ async function loadSchema(connectionId, loadOpts = {}) {
     }
   } finally {
     releaseLoadingIfCurrent()
+    const currentEntry = schemaInFlightByConn.get(connectionId)
+    if (currentEntry && currentEntry.loadSeq === loadSeq) {
+      schemaInFlightByConn.delete(connectionId)
+    }
     if (isPanelActive() && schemaLoadSeqByConn.get(connectionId) === loadSeq && schemaRefreshPending.has(connectionId)) {
+      const nextOpts = schemaRefreshPending.get(connectionId) || {}
       schemaRefreshPending.delete(connectionId)
       if (getConnById(connectionId)) {
-        void loadSchema(connectionId)
+        void loadSchema(connectionId, nextOpts)
       }
     }
   }
+  })()
+  schemaInFlightByConn.set(connectionId, {
+    promise: runPromise,
+    schema: normalizedReqSchema,
+    forceRefresh,
+    loadSeq,
+  })
+  return runPromise
+}
+
+function releaseActivePanelChunkTransfer() {
+  const transferId = activePanelChunkTransferId
+  if (!transferId) return
+  activePanelChunkTransferId = null
+  void rpc('data.releasePageChunks', { transferId }, { priority: 'background' }).catch(() => {})
 }
 
 function cancelPendingDataAndSchemaLoads() {
+  releaseActivePanelChunkTransfer()
   dataPageLoadSeq++
   dmlPreviewSeq++
   cancelPendingSqlRun()
@@ -3097,8 +3510,7 @@ function cancelPendingDataAndSchemaLoads() {
   if ($('dataRemoteChangeBanner')) $('dataRemoteChangeBanner').hidden = true
   if ($('runSqlBtn')) $('runSqlBtn').disabled = false
   if ($('runAllSqlBtn')) $('runAllSqlBtn').disabled = false
-  if ($('explainSqlBtn')) $('explainSqlBtn').disabled = false
-  if ($('formatSqlBtn')) $('formatSqlBtn').disabled = false
+  syncSqlToolbarCapabilities?.(false)
   const cancelBtn = $('cancelSqlBtn')
   if (cancelBtn) {
     setButtonLoading(cancelBtn, false)
@@ -3109,9 +3521,16 @@ function cancelPendingDataAndSchemaLoads() {
 }
 
 function activateConnection(connectionId) {
+  const prevConnId = state.activeConnectionId
   state.hasUserInteraction = true
   cancelPendingDataAndSchemaLoads()
   resetSqlSafetyBannerDismissal()
+  if (prevConnId && prevConnId !== connectionId) {
+    txCtrl?.resetForConnectionSwitch?.(prevConnId)
+  }
+  if (prevConnId !== connectionId) {
+    clearPanelDataFilters()
+  }
   if (connectionId && state.schemaErrors[connectionId]) {
     syncSchemaErrorBanner(connectionId)
   } else if (
@@ -3169,6 +3588,7 @@ function activateConnection(connectionId) {
   renderValueInspector()
   renderSqlSafetyBanner()
   renderStructure()
+  void txCtrl?.refreshState?.(state.activeConnectionId)
   if (state.activeConnectionId) {
     const cached = state.schemaObjects[state.activeConnectionId]
     const hasSchemas = Array.isArray(state.availableSchemasByConn[state.activeConnectionId])
@@ -3177,8 +3597,8 @@ function activateConnection(connectionId) {
       if (firstObj) {
         selectTableAndOpen(state.activeConnectionId, firstObj.name, firstObj.schema, false)
       }
-      if (!hasSchemas) {
-        void loadSchema(state.activeConnectionId, { silent: true })
+      if (!hasSchemas && !schemaInFlightByConn.has(state.activeConnectionId)) {
+        void loadSchema(state.activeConnectionId, { silent: true, skipActiveTableReload: true })
       }
       return
     }
@@ -3230,6 +3650,10 @@ function handlePanelSchemaChange(nextSchema) {
 
 async function loadTableDetails(connectionId, table, schema) {
   const detailsKey = makeTableKey(connectionId, table, schema)
+  const existing = tableDetailsInFlightByKey.get(detailsKey)
+  if (existing) {
+    return await existing
+  }
   const reqSeq = (tableDetailsSeqByKey.get(detailsKey) || 0) + 1
   tableDetailsSeqByKey.set(detailsKey, reqSeq)
   const normSchema = schema || ''
@@ -3246,62 +3670,73 @@ async function loadTableDetails(connectionId, table, schema) {
       renderStructure()
     }
   }
-  try {
-    const details = await rpc(
-      'schema.tableDetails',
-      { connectionId, table, ...(schema ? { schema } : {}) },
-      { timeoutMs: QUERY_TIMEOUT_MS }
-    )
-    if (tableDetailsSeqByKey.get(detailsKey) !== reqSeq || !getConnById(connectionId)) return
-    if (details) {
-      if (!details.ddl) {
-        try {
-          const ddlRes = await rpc(
-            'schema.generateDdl',
-            { connectionId, table, ...(schema ? { schema } : {}) },
-            { timeoutMs: QUERY_TIMEOUT_MS }
-          )
-          if (tableDetailsSeqByKey.get(detailsKey) !== reqSeq || !getConnById(connectionId)) return
-          if (ddlRes?.ddl) details.ddl = ddlRes.ddl
-        } catch {}
-      }
-      if (tableDetailsSeqByKey.get(detailsKey) !== reqSeq || !getConnById(connectionId)) return
-      if (!details.ddl) {
-        const conn = getConnById(connectionId)
-        details.ddl = buildDdlFallback(details, conn?.driver || 'sqlite')
-      }
-      const prevFksJson = JSON.stringify(state.tableDetails[detailsKey]?.foreignKeys || [])
-      const nextFksJson = JSON.stringify(details.foreignKeys || [])
-      state.tableDetails[detailsKey] = details
-      delete state.tableDetailsErrors[detailsKey]
-      renderExplorer()
-      if (isActiveTarget()) {
+  const runPromise = (async () => {
+    try {
+      const details = await rpc(
+        'schema.tableDetails',
+        { connectionId, table, ...(schema ? { schema } : {}) },
+        { timeoutMs: QUERY_TIMEOUT_MS }
+      )
+      if (!isPanelActive() || tableDetailsSeqByKey.get(detailsKey) !== reqSeq || !getConnById(connectionId)) return
+      if (details) {
+        if (!details.ddl) {
+          try {
+            const ddlRes = await rpc(
+              'schema.generateDdl',
+              { connectionId, table, ...(schema ? { schema } : {}) },
+              { timeoutMs: QUERY_TIMEOUT_MS }
+            )
+            if (!isPanelActive() || tableDetailsSeqByKey.get(detailsKey) !== reqSeq || !getConnById(connectionId)) return
+            if (ddlRes?.ddl) details.ddl = ddlRes.ddl
+          } catch {}
+        }
+        if (!isPanelActive() || tableDetailsSeqByKey.get(detailsKey) !== reqSeq || !getConnById(connectionId)) return
+        if (!details.ddl) {
+          const conn = getConnById(connectionId)
+          details.ddl = buildDdlFallback(details, conn?.driver || 'sqlite')
+        }
+        const prevFksJson = JSON.stringify(state.tableDetails[detailsKey]?.foreignKeys || [])
+        const nextFksJson = JSON.stringify(details.foreignKeys || [])
+        state.tableDetails[detailsKey] = details
+        delete state.tableDetailsErrors[detailsKey]
+        if (!isPanelActive()) return
+        renderExplorer()
+        if (isActiveTarget()) {
+          state.structureLoading = false
+          state.structureError = null
+          savePanelDataCache()
+          renderStructure()
+          syncPanelSqlSchema(connectionId)
+          if (state.pageData && prevFksJson !== nextFksJson) {
+            renderDataGrid()
+          }
+        }
+      } else if (isActiveTarget()) {
+        if (!isPanelActive()) return
         state.structureLoading = false
         state.structureError = null
-        savePanelDataCache()
         renderStructure()
-        syncPanelSqlSchema(connectionId)
-        if (state.pageData && prevFksJson !== nextFksJson) {
-          renderDataGrid()
+      }
+    } catch (err) {
+      if (!isPanelActive()) return
+      if (tableDetailsSeqByKey.get(detailsKey) === reqSeq) {
+        const msg = err?.message || t('panel.struct.loadFailedTitle', { table })
+        state.tableDetailsErrors[detailsKey] = msg
+        renderExplorer()
+        if (isActiveTarget()) {
+          state.structureLoading = false
+          state.structureError = msg
+          renderStructure()
         }
       }
-    } else if (isActiveTarget()) {
-      state.structureLoading = false
-      state.structureError = null
-      renderStructure()
-    }
-  } catch (err) {
-    if (tableDetailsSeqByKey.get(detailsKey) === reqSeq) {
-      const msg = err?.message || t('panel.struct.loadFailedTitle', { table })
-      state.tableDetailsErrors[detailsKey] = msg
-      renderExplorer()
-      if (isActiveTarget()) {
-        state.structureLoading = false
-        state.structureError = msg
-        renderStructure()
+    } finally {
+      if (tableDetailsInFlightByKey.get(detailsKey) === runPromise) {
+        tableDetailsInFlightByKey.delete(detailsKey)
       }
     }
-  }
+  })()
+  tableDetailsInFlightByKey.set(detailsKey, runPromise)
+  return runPromise
 }
 
 function syncDataControlsDisabled() {
@@ -3323,7 +3758,101 @@ function syncDataControlsDisabled() {
 
 let lastPanelCopiedText = ''
 
+async function streamRemainingPanelPageChunks({
+  chunkMeta,
+  activePageData,
+  connectionId,
+  table,
+  normSchema,
+  reqSeq,
+}) {
+  const isStale = () =>
+    !isPanelActive() ||
+    reqSeq !== dataPageLoadSeq ||
+    state.activeConnectionId !== connectionId ||
+    state.activeTable !== table ||
+    (state.activeSchema || '') !== normSchema ||
+    state.pageData !== activePageData
+
+  const pageSize = activePageData.pageSize || state.pageSize || 100
+  const expectedPageRows = Math.min(
+    pageSize,
+    Math.max(0, activePageData.totalRows - ((activePageData.page || 1) - 1) * pageSize)
+  )
+  let anyCellTruncated = Boolean(chunkMeta.cellTruncated)
+  let truncatedAfterLast = false
+
+  try {
+    for (let chunkIndex = 1; chunkIndex < chunkMeta.chunkCount; chunkIndex++) {
+      if (isStale()) {
+        if (activePanelChunkTransferId === chunkMeta.transferId) {
+          releaseActivePanelChunkTransfer()
+        } else {
+          void rpc(
+            'data.releasePageChunks',
+            { transferId: chunkMeta.transferId },
+            { priority: 'background' }
+          ).catch(() => {})
+        }
+        return
+      }
+      const chunk = await rpc(
+        'data.fetchPageChunk',
+        { transferId: chunkMeta.transferId, chunkIndex },
+        { timeoutMs: QUERY_TIMEOUT_MS }
+      )
+      if (isStale()) {
+        if (activePanelChunkTransferId === chunkMeta.transferId) {
+          activePanelChunkTransferId = null
+        }
+        if (!chunk?.done) {
+          void rpc(
+            'data.releasePageChunks',
+            { transferId: chunkMeta.transferId },
+            { priority: 'background' }
+          ).catch(() => {})
+        }
+        return
+      }
+      if (Array.isArray(chunk?.rows) && chunk.rows.length > 0) {
+        appendStreamedDataRows(chunk.rows)
+      }
+      if (chunk?.cellTruncated) anyCellTruncated = true
+      if (chunk?.truncated) truncatedAfterLast = true
+      const isLast = Boolean(chunk?.done) || chunkIndex === chunkMeta.chunkCount - 1
+      if (isLast) {
+        if (activePanelChunkTransferId === chunkMeta.transferId) {
+          activePanelChunkTransferId = null
+        }
+        const finalTruncated = Boolean(
+          anyCellTruncated || truncatedAfterLast || activePageData.rows.length < expectedPageRows
+        )
+        activePageData.truncated = finalTruncated
+        delete activePageData.chunkTransfer
+        const pagerInfo = $('dataPagerInfo')
+        if (pagerInfo) {
+          pagerInfo.textContent = formatPanelPagerInfo(activePageData)
+        }
+        savePanelDataCache()
+        return
+      }
+    }
+  } catch {
+    if (activePanelChunkTransferId === chunkMeta.transferId) {
+      releaseActivePanelChunkTransfer()
+    }
+    if (isStale()) return
+    activePageData.truncated = true
+    delete activePageData.chunkTransfer
+    const pagerInfo = $('dataPagerInfo')
+    if (pagerInfo) {
+      pagerInfo.textContent = formatPanelPagerInfo(activePageData)
+    }
+  }
+}
+
 async function loadTablePage(connectionId, table, page = 1, schema = state.activeSchema, opts = {}) {
+  releaseActivePanelChunkTransfer()
   const reqSeq = ++dataPageLoadSeq
   const normSchema = schema || ''
   const targetTableKey = makeTableKey(connectionId, table, schema)
@@ -3375,31 +3904,48 @@ async function loadTablePage(connectionId, table, page = 1, schema = state.activ
     }
     const res = await rpc('data.fetchPage', payload, { timeoutMs: QUERY_TIMEOUT_MS })
     if (
+      !isPanelActive() ||
       reqSeq !== dataPageLoadSeq ||
       state.activeConnectionId !== connectionId ||
       state.activeTable !== table ||
       (state.activeSchema || '') !== normSchema
     ) {
+      if (res?.chunkTransfer?.transferId) {
+        void rpc(
+          'data.releasePageChunks',
+          { transferId: res.chunkTransfer.transferId },
+          { priority: 'background' }
+        ).catch(() => {})
+      }
       return
     }
     if (dataLoadStopTimer) {
       dataLoadStopTimer()
       dataLoadStopTimer = null
     }
+    const activeRes = {
+      ...res,
+      rows: Array.isArray(res?.rows) ? [...res.rows] : [],
+    }
+    const chunkMeta =
+      activeRes.chunkTransfer && activeRes.chunkTransfer.chunkCount > 1
+        ? activeRes.chunkTransfer
+        : null
     const prevPageData = state.pageData
     const isUnchangedSilentPayload = Boolean(
       isSilent &&
         isSameTable &&
+        !chunkMeta &&
         prevPageData &&
-        res &&
-        prevPageData.totalRows === res.totalRows &&
-        prevPageData.page === res.page &&
-        prevPageData.pageSize === res.pageSize &&
+        activeRes &&
+        prevPageData.totalRows === activeRes.totalRows &&
+        prevPageData.page === activeRes.page &&
+        prevPageData.pageSize === activeRes.pageSize &&
         Array.isArray(prevPageData.rows) &&
-        Array.isArray(res.rows) &&
-        prevPageData.rows.length === res.rows.length &&
-        JSON.stringify(prevPageData.columns) === JSON.stringify(res.columns) &&
-        JSON.stringify(prevPageData.rows) === JSON.stringify(res.rows)
+        Array.isArray(activeRes.rows) &&
+        prevPageData.rows.length === activeRes.rows.length &&
+        JSON.stringify(prevPageData.columns) === JSON.stringify(activeRes.columns) &&
+        JSON.stringify(prevPageData.rows) === JSON.stringify(activeRes.rows)
     )
     state.dataLoading = false
     state.silentDataRefresh = false
@@ -3410,14 +3956,36 @@ async function loadTablePage(connectionId, table, page = 1, schema = state.activ
       const remoteBannerText = $('dataRemoteChangeText')
       if (remoteBannerText) {
         remoteBannerText.textContent = t('panel.conn.remoteChangeDetected', {
-          table: tableName,
+          table,
         })
       }
       if (remoteBanner) remoteBanner.hidden = false
+      if (chunkMeta) {
+        void rpc(
+          'data.releasePageChunks',
+          { transferId: chunkMeta.transferId },
+          { priority: 'background' }
+        ).catch(() => {})
+      }
       return
     }
-    state.pageData = res
+    state.pageData = activeRes
     state.page = page
+    if (!state.whereClause && typeof activeRes?.totalRows === 'number' && Number.isFinite(activeRes.totalRows)) {
+      const objs = state.schemaObjects[connectionId]
+      const targetObj = Array.isArray(objs)
+        ? objs.find(
+            (o) =>
+              o.name === table &&
+              (o.schema || '') === normSchema &&
+              (o.kind === 'table' || o.kind === 'materialized_view')
+          )
+        : null
+      if (targetObj && targetObj.estimatedRows !== activeRes.totalRows) {
+        targetObj.estimatedRows = Math.max(0, Math.round(activeRes.totalRows))
+        renderExplorer()
+      }
+    }
     if (state.tableDisplayByTable[targetTableKey]) {
       syncLegacySetsFromDisplayEntry(targetTableKey, state.tableDisplayByTable[targetTableKey])
     }
@@ -3448,8 +4016,20 @@ async function loadTablePage(connectionId, table, page = 1, schema = state.activ
     } else if (state.pendingScrollState) {
       restorePendingScrollPositions(true)
     }
+    if (chunkMeta) {
+      activePanelChunkTransferId = chunkMeta.transferId
+      void streamRemainingPanelPageChunks({
+        chunkMeta,
+        activePageData: activeRes,
+        connectionId,
+        table,
+        normSchema,
+        reqSeq,
+      })
+    }
   } catch (err) {
     if (
+      !isPanelActive() ||
       reqSeq !== dataPageLoadSeq ||
       state.activeConnectionId !== connectionId ||
       state.activeTable !== table ||
@@ -3468,13 +4048,7 @@ async function loadTablePage(connectionId, table, page = 1, schema = state.activ
     if (pager && pagerInfo) {
       const pd = state.pageData
       if (pd && pd.columns && pd.columns.length > 0) {
-        const totalPages = Math.max(1, Math.ceil(pd.totalRows / (pd.pageSize || state.pageSize || 100)))
-        pagerInfo.textContent = t('panel.data.pagerInfo', {
-          rows: formatNumber(pd.totalRows),
-          truncated: pd.truncated ? t('panel.data.pagerTruncatedSuffix') : '',
-          page: formatNumber(pd.page),
-          total: formatNumber(totalPages),
-        })
+        pagerInfo.textContent = formatPanelPagerInfo(pd)
       } else {
         pager.hidden = true
         if (footer) footer.hidden = true
@@ -4136,15 +4710,34 @@ function selectTableAndOpen(connectionId, tableName, schemaName, switchToData, o
   if (switchToData) switchTab('data')
 }
 
+const selfConnChangedDeadlines = []
+function markPendingSelfConnChanged() {
+  selfConnChangedDeadlines.push(Date.now() + 1500)
+}
+function consumePendingSelfConnChanged() {
+  const now = Date.now()
+  while (selfConnChangedDeadlines.length > 0 && selfConnChangedDeadlines[0] < now) {
+    selfConnChangedDeadlines.shift()
+  }
+  if (selfConnChangedDeadlines.length > 0) {
+    selfConnChangedDeadlines.shift()
+    return true
+  }
+  return false
+}
+
 async function deleteConnectionById(id) {
   if (!id) return
+  markPendingSelfConnChanged()
   try {
     await rpc('connection.delete', { id })
     if (state.activeConnectionId === id) {
+      txCtrl?.resetForConnectionSwitch?.(id)
       cancelPendingDataAndSchemaLoads()
       state.activeConnectionId = null
       state.activeTable = null
       state.activeSchema = undefined
+      clearPanelDataFilters()
       state.pageData = null
       state.page = 1
       state.sortCol = null
@@ -4157,6 +4750,30 @@ async function deleteConnectionById(id) {
       clearStagedChanges()
       void persistActiveConnectionId(null)
     }
+    if (state.editingId === id) {
+      if (!state.formOpen) {
+        resetConnectionForm()
+      } else {
+        state.editingId = null
+        state.formHadPassword = false
+        state.formHadAuthToken = undefined
+        if ($('connFormTitle')) {
+          $('connFormTitle').textContent = t('panel.form.titleNew')
+        }
+        const saveFormBtnEl = $('saveFormBtn')
+        if (saveFormBtnEl) {
+          saveFormBtnEl.setAttribute('data-i18n', 'panel.form.saveConnect')
+          if (
+            !saveFormBtnEl.classList.contains('is-loading') &&
+            saveFormBtnEl.getAttribute('aria-busy') !== 'true'
+          ) {
+            saveFormBtnEl.textContent = t('panel.form.saveConnect')
+          }
+        }
+      }
+      savePanelViewState()
+    }
+    panelSnapshotCoalescer.enqueue({ dataCache: null })
     state.hasUserInteraction = true
     state.expandedConns.delete(id)
     schemaRefreshPending.delete(id)
@@ -4222,12 +4839,105 @@ function closeDeleteConfirmModal(force = false) {
   $('confirmDeleteModal').hidden = true
 }
 
+async function resolveCurrentHostWorkspaceId(explicitWorkspaceId) {
+  if (typeof explicitWorkspaceId === 'string' && explicitWorkspaceId.trim()) {
+    return explicitWorkspaceId.trim()
+  }
+  try {
+    if (window.orca?.host?.has?.('workspace.readContext')) {
+      const ctx = await window.orca.host.call('workspace.readContext')
+      const wsId = ctx?.workspaceListId?.trim() || ctx?.workspaceId?.trim() || ''
+      if (wsId) {
+        return wsId
+      }
+    }
+  } catch {}
+  const syncCtxId =
+    typeof window !== 'undefined' &&
+    typeof window.orca?.context?.workspace?.id === 'string'
+      ? window.orca.context.workspace.id.trim()
+      : ''
+  if (syncCtxId) {
+    return syncCtxId
+  }
+  return currentHostWorkspaceId
+}
+
+function findPinnedConnectionForWorkspace(connections, workspaceId, workspaceAlias = '') {
+  if (!Array.isArray(connections) || !workspaceId) return null
+  return (
+    connections.find((conn) => {
+      const scope = conn?.workspaceScope?.trim()
+      if (!scope) return false
+      return scope === workspaceId || Boolean(workspaceAlias && scope === workspaceAlias)
+    }) || null
+  )
+}
+
+function maybeAutoOpenPinnedStudioForCurrentWorkspace() {
+  if (!currentHostWorkspaceId || state.formOpen || state.connections.length === 0) return
+  if (!currentWorkspacePinScope?.currentScopeVerified || !currentWorkspacePinScope?.currentScopeId) return
+  const scopeId = currentWorkspacePinScope.currentScopeId
+  const scopeAlias = currentWorkspacePinScope.currentScopeAlias || ''
+  const pinnedConn = findPinnedConnectionForWorkspace(state.connections, scopeId, scopeAlias)
+  if (!pinnedConn) return
+  const autoKey = `${scopeId}::${pinnedConn.id}`
+  if (lastAutoOpenedWorkspaceKey === autoKey) return
+  lastAutoOpenedWorkspaceKey = autoKey
+  if (state.activeConnectionId !== pinnedConn.id && !state.hasUserInteraction) {
+    const prevPinnedConnId = state.activeConnectionId
+    state.activeConnectionId = pinnedConn.id
+    txCtrl?.resetForConnectionSwitch?.(prevPinnedConnId)
+    void txCtrl?.refreshState?.(pinnedConn.id)
+    state.activeTable = null
+    clearPanelDataFilters()
+    state.activeSchema =
+      state.selectedSchemaByConn[pinnedConn.id] || state.defaultSchemaByConn[pinnedConn.id]
+    state.expandedConns.add(pinnedConn.id)
+    renderConnectionsBar()
+    renderStructureTableSelect()
+    syncPanelSqlSchema(pinnedConn.id)
+    renderExplorer()
+    if (!state.schemaObjects[pinnedConn.id] && !schemaInFlightByConn.has(pinnedConn.id) && !queuedSchemaConnIds.has(pinnedConn.id)) {
+      void loadSchema(pinnedConn.id, { silent: true })
+    }
+  }
+  void openFullStudio({ connectionId: pinnedConn.id, workspaceId: scopeId, silent: true })
+}
+
+async function refreshCurrentWorkspacePins(workspaceId) {
+  const seq = ++workspacePinScopeSeq
+  if (!workspaceId) return
+  const scope = await rpc('workspace.listScopes').catch(() => null)
+  if (seq !== workspacePinScopeSeq || workspaceId !== currentHostWorkspaceId) return
+  const nextScope = scope?.contextWorkspaceId === workspaceId && scope.currentScopeVerified && scope.currentScopeId
+    ? scope
+    : null
+  const previousId = currentWorkspacePinScope?.currentScopeId || ''
+  const previousAlias = currentWorkspacePinScope?.currentScopeAlias || ''
+  currentWorkspacePinScope = nextScope
+  if (state.connections.length &&
+      (previousId !== (nextScope?.currentScopeId || '') || previousAlias !== (nextScope?.currentScopeAlias || ''))) {
+    renderExplorer()
+  }
+  maybeAutoOpenPinnedStudioForCurrentWorkspace()
+}
+
+const STUDIO_WORKSPACE_ROUTING_CODES = new Set([
+  'workspace_required',
+  'workspace_not_found',
+  'workspace_ambiguous',
+])
+
 let openingStudio = false
 async function openFullStudio(override) {
   if (openingStudio) return
   openingStudio = true
+  const silent = Boolean(override?.silent)
   const openBtn = $('openStudioBtn')
-  setButtonLoading(openBtn, true, t('panel.header.openingStudio'))
+  if (!silent) {
+    setButtonLoading(openBtn, true, t('panel.header.openingStudio'))
+  }
 
   try {
     const cid = override?.connectionId ?? state.activeConnectionId
@@ -4247,6 +4957,7 @@ async function openFullStudio(override) {
     ) {
       sch = (cid && state.defaultSchemaByConn[cid]) || knownSchemas[0]
     }
+    const workspaceId = await resolveCurrentHostWorkspaceId(override?.workspaceId)
     const res = await rpc(
       'studio.open',
       {
@@ -4255,17 +4966,27 @@ async function openFullStudio(override) {
         ...(sch ? { schema: sch } : {}),
         ...(override?.viewMode ? { viewMode: override.viewMode } : {}),
         ...(override?.action ? { action: override.action } : {}),
+        ...(workspaceId ? { workspaceId } : {}),
       },
       { timeoutMs: QUERY_TIMEOUT_MS }
     )
-    if (!res?.ok) {
-      showBanner(res?.message || t('panel.conn.openWorkspaceStudioError'), 'danger')
+    if (!res?.ok && !silent) {
+      const errorText = res?.code === 'document_create_unavailable'
+        ? t('panel.conn.unableLaunchStudio')
+        : STUDIO_WORKSPACE_ROUTING_CODES.has(res?.code)
+          ? t('panel.conn.openWorkspaceStudioError')
+          : res?.message || t('panel.conn.openWorkspaceStudioError')
+      showBanner(errorText, 'danger')
     }
   } catch (err) {
-    showBanner(err?.message || t('panel.conn.unableLaunchStudio'), 'danger')
+    if (!silent) {
+      showBanner(err?.message || t('panel.conn.unableLaunchStudio'), 'danger')
+    }
   } finally {
     openingStudio = false
-    setButtonLoading(openBtn, false)
+    if (!silent) {
+      setButtonLoading(openBtn, false)
+    }
   }
 }
 
@@ -4771,6 +5492,10 @@ function openCreateTableModal() {
     showConnectionBanner(conn.id, t('panel.conn.roCreateBlocked'), 'danger')
     return
   }
+  if (!getDriverCapabilities(conn.driver, { readOnly: false }).canCreateObject) {
+    showConnectionBanner(conn.id, t('panel.cap.createObjectUnsupported'), 'warn')
+    return
+  }
   const isMongo = conn.driver === 'mongodb'
   if ($('createTableTitle')) {
     $('createTableTitle').textContent = isMongo
@@ -4798,9 +5523,11 @@ function openCreateTableModal() {
       : t('panel.modals.ddlPreviewField')
   }
   const execBtn = $('createTableExecuteBtn')
-  execBtn.textContent = isMongo
-    ? t('panel.modals.createCollectionBtn')
-    : t('panel.modals.createTableBtn')
+  const execBtnKey = isMongo
+    ? 'panel.modals.createCollectionBtn'
+    : 'panel.modals.createTableBtn'
+  execBtn.setAttribute('data-i18n', execBtnKey)
+  execBtn.textContent = t(execBtnKey)
   createTableDraftCols = buildInitialCreateTableDraftColumns(conn.driver).map((col) => ({
     id: `ct_${createTableColSeq++}`,
     ...col,
@@ -4825,6 +5552,18 @@ function openDangerTableModal(action, conn, obj) {
   if (!conn || !obj || conn.driver === 'redis') return
   if (conn.readOnly) {
     showConnectionBanner(conn.id, t('panel.conn.roDangerBlocked'), 'danger')
+    return
+  }
+  const caps = getDriverCapabilities(conn.driver, {
+    readOnly: false,
+    objectKind: obj.kind || 'table',
+  })
+  if (action === 'truncate' && !caps.canTruncate) {
+    showConnectionBanner(conn.id, t('panel.cap.truncateUnsupported'), 'warn')
+    return
+  }
+  if (action === 'drop' && !caps.canDrop) {
+    showConnectionBanner(conn.id, t('panel.cap.dropUnsupported'), 'warn')
     return
   }
   pendingDangerTableOp = { action, conn, obj }
@@ -4869,6 +5608,7 @@ function openDangerTableModal(action, conn, obj) {
   $('dangerTableError').hidden = true
   $('dangerTableError').textContent = ''
   const execBtn = $('dangerTableExecuteBtn')
+  execBtn.removeAttribute('data-i18n')
   setButtonLoading(execBtn, false)
   execBtn.textContent = actionLabel
   execBtn.disabled = true
@@ -5038,6 +5778,8 @@ sqlGridSel = new PanelGridSelection({
     openContextMenu(e.clientX, e.clientY, {
       type: 'sqlCell',
       colName,
+      rowIdx: info.kind === 'cell' ? info.rowIdx : null,
+      colIdx: info.kind === 'cell' ? info.colIdx : null,
       cellCount: sqlGridSel.getSelectedCoords(50000).length || 1,
     })
   },
@@ -5279,7 +6021,178 @@ $('globalBannerEditBtn')?.addEventListener('click', () => {
 $('formNoticeClose')?.addEventListener('click', clearFormNotice)
 $('sqlProdBannerClose')?.addEventListener('click', dismissSqlSafetyBanner)
 $('refreshBtn').addEventListener('click', () => void refreshConnections({ forceLive: true }))
+
+function isHeaderMoreMenuOpen() {
+  const menu = $('headerMoreMenu')
+  return Boolean(menu && !menu.hidden)
+}
+
+function getHeaderMoreMenuItems() {
+  const menu = $('headerMoreMenu')
+  if (!menu) return []
+  return Array.from(menu.querySelectorAll('button[role="menuitem"]')).filter(
+    (el) => !el.disabled && !el.hidden
+  )
+}
+
+function focusHeaderMoreItem(targetIndex) {
+  const items = getHeaderMoreMenuItems()
+  if (items.length === 0) return
+  const idx = ((targetIndex % items.length) + items.length) % items.length
+  const target = items[idx]
+  if (target && typeof target.focus === 'function') {
+    try {
+      target.focus({ preventScroll: true })
+    } catch {
+      target.focus()
+    }
+  }
+}
+
+function positionHeaderMoreMenu() {
+  const btn = $('headerMoreBtn')
+  const menu = $('headerMoreMenu')
+  if (!btn || !menu || menu.hidden) return
+  const vw =
+    (typeof window !== 'undefined' && window.innerWidth) ||
+    document.documentElement?.clientWidth ||
+    380
+  const vh =
+    (typeof window !== 'undefined' && window.innerHeight) ||
+    document.documentElement?.clientHeight ||
+    600
+  const btnRect = typeof btn.getBoundingClientRect === 'function' ? btn.getBoundingClientRect() : null
+  const menuRect = typeof menu.getBoundingClientRect === 'function' ? menu.getBoundingClientRect() : null
+  const menuW = menuRect && menuRect.width > 0 ? menuRect.width : 228
+  const menuH = menuRect && menuRect.height > 0 ? menuRect.height : 196
+  const margin = 8
+  const gap = 4
+  const hasBtnRect = Boolean(
+    btnRect && (btnRect.width > 0 || btnRect.height > 0 || btnRect.bottom > 0 || btnRect.right > 0)
+  )
+  const maxLeft = Math.max(margin, vw - menuW - margin)
+  const maxTop = Math.max(margin, vh - menuH - margin)
+  if (!hasBtnRect) {
+    menu.style.left = `${Math.max(margin, Math.min(maxLeft, vw - menuW - margin))}px`
+    menu.style.top = `${Math.max(margin, Math.min(maxTop, 40))}px`
+    return
+  }
+  const rawLeft = btnRect.right > 0 ? btnRect.right - menuW : btnRect.left
+  const left = Math.max(margin, Math.min(maxLeft, Math.round(rawLeft)))
+  const spaceBelow = vh - btnRect.bottom - gap - margin
+  const rawTop =
+    spaceBelow < menuH && btnRect.top > menuH + gap + margin
+      ? btnRect.top - menuH - gap
+      : btnRect.bottom + gap
+  const top = Math.max(margin, Math.min(maxTop, Math.round(rawTop)))
+  menu.style.left = `${left}px`
+  menu.style.top = `${top}px`
+}
+
+function closeHeaderMoreMenu({ restoreFocus = false } = {}) {
+  const menu = $('headerMoreMenu')
+  const btn = $('headerMoreBtn')
+  const wasOpen = Boolean(menu && !menu.hidden)
+  if (menu) menu.hidden = true
+  if (btn) btn.setAttribute('aria-expanded', 'false')
+  if (restoreFocus && wasOpen && btn && typeof btn.focus === 'function') {
+    try {
+      btn.focus({ preventScroll: true })
+    } catch {
+      btn.focus()
+    }
+  }
+  return wasOpen
+}
+
+function openHeaderMoreMenu({ focusFirst = false, focusLast = false } = {}) {
+  closeContextMenu()
+  closeDataColsPopover()
+  closePanelComboPopover()
+  closeActiveCustomDropdown()
+  closeActiveSharedLanguagePicker({ restoreFocus: false })
+  const btn = $('headerMoreBtn')
+  const menu = $('headerMoreMenu')
+  if (!btn || !menu) return
+  menu.hidden = false
+  btn.setAttribute('aria-expanded', 'true')
+  positionHeaderMoreMenu()
+  if (focusLast) {
+    focusHeaderMoreItem(-1)
+  } else if (focusFirst) {
+    focusHeaderMoreItem(0)
+  }
+}
+
+$('headerMoreBtn')?.addEventListener('click', () => {
+  if (isHeaderMoreMenuOpen()) {
+    closeHeaderMoreMenu({ restoreFocus: false })
+  } else {
+    openHeaderMoreMenu()
+  }
+})
+
+$('headerMoreBtn')?.addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowDown') {
+    e.preventDefault()
+    e.stopPropagation()
+    if (!isHeaderMoreMenuOpen()) {
+      openHeaderMoreMenu({ focusFirst: true })
+    } else {
+      focusHeaderMoreItem(0)
+    }
+  } else if (e.key === 'ArrowUp') {
+    e.preventDefault()
+    e.stopPropagation()
+    if (!isHeaderMoreMenuOpen()) {
+      openHeaderMoreMenu({ focusLast: true })
+    } else {
+      focusHeaderMoreItem(-1)
+    }
+  }
+})
+
+$('headerMoreMenu')?.addEventListener(
+  'click',
+  (e) => {
+    const target = e?.target
+    const item =
+      target && typeof target.closest === 'function' ? target.closest('.header-more-item') : null
+    if (!item || item.disabled) return
+    closeHeaderMoreMenu({ restoreFocus: false })
+  },
+  true
+)
+
+$('headerMoreMenu')?.addEventListener('keydown', (e) => {
+  const items = getHeaderMoreMenuItems()
+  if (items.length === 0) return
+  const activeIdx = items.indexOf(document.activeElement)
+  if (e.key === 'ArrowDown') {
+    e.preventDefault()
+    e.stopPropagation()
+    focusHeaderMoreItem(activeIdx >= 0 ? activeIdx + 1 : 0)
+  } else if (e.key === 'ArrowUp') {
+    e.preventDefault()
+    e.stopPropagation()
+    focusHeaderMoreItem(activeIdx >= 0 ? activeIdx - 1 : items.length - 1)
+  } else if (e.key === 'Home') {
+    e.preventDefault()
+    e.stopPropagation()
+    focusHeaderMoreItem(0)
+  } else if (e.key === 'End') {
+    e.preventDefault()
+    e.stopPropagation()
+    focusHeaderMoreItem(items.length - 1)
+  } else if (e.key === 'Tab') {
+    closeHeaderMoreMenu({ restoreFocus: false })
+  }
+})
+
 $('languageBtn')?.addEventListener('click', () => openPanelLanguagePicker())
+$('logsBtn')?.addEventListener('click', () => {
+  void openPanelLogsModal()
+})
 $('expandAllTreeBtn')?.addEventListener('click', () => expandAllExplorer())
 $('collapseAllTreeBtn')?.addEventListener('click', () => collapseAllExplorer())
 $('formFilePath').addEventListener('keydown', (e) => {
@@ -5391,6 +6304,7 @@ async function runPanelConnectionTest() {
     if (!ensureRequiredPasswordBeforeSubmit(state.editingId || state.sourceSecretConnId || '')) return
     showFormNotice(t('panel.form.testingConn'), 'neutral')
     const sub = buildFormSubmission(targetId)
+    if (!ensureValidReadOnlyProfileBeforeSubmit(sub.profile)) return
     try {
       const res = await executeConnectionTestWithHostKeyRetry(sub)
       if (!isPanelActive()) return
@@ -5398,7 +6312,8 @@ async function runPanelConnectionTest() {
         renderPanelTlsFailureRemedy(res.tlsFailure)
       }
       showFormNotice(
-        res?.message || (res?.ok ? t('panel.form.connVerified') : t('panel.form.connTestFailed')),
+        localizeConnectionCredentialError(res?.message) ||
+          res?.message || (res?.ok ? t('panel.form.connVerified') : t('panel.form.connTestFailed')),
         res?.ok ? 'success' : 'danger'
       )
     } catch (err) {
@@ -5406,7 +6321,8 @@ async function runPanelConnectionTest() {
       if (err && typeof err === 'object' && err.tlsFailure) {
         renderPanelTlsFailureRemedy(err.tlsFailure)
       }
-      showFormNotice(t('panel.form.errorPrefix', { error: err?.message || err }), 'danger')
+      showFormNotice(localizeConnectionCredentialError(err?.message) ??
+        t('panel.form.errorPrefix', { error: err?.message || err }), 'danger')
     } finally {
       // Inner block handles errors while keeping outer cleanup semantics
     }
@@ -5459,6 +6375,7 @@ $('saveFormBtn').addEventListener('click', async () => {
     if (!ensureRequiredPasswordBeforeSubmit(targetId)) return
     showFormNotice(t('panel.form.verifyingSaving'), 'neutral')
     const sub = buildFormSubmission(targetId)
+    if (!ensureValidReadOnlyProfileBeforeSubmit(sub.profile)) return
     try {
       const testRes = await executeConnectionTestWithHostKeyRetry(sub)
       if (!isPanelActive()) return
@@ -5466,7 +6383,8 @@ $('saveFormBtn').addEventListener('click', async () => {
         if (testRes.tlsFailure) {
           renderPanelTlsFailureRemedy(testRes.tlsFailure)
         }
-        showFormNotice(testRes.message || t('panel.form.connTestFailed'), 'danger')
+        showFormNotice(localizeConnectionCredentialError(testRes.message) ||
+          testRes.message || t('panel.form.connTestFailed'), 'danger')
         return
       }
     } catch (testErr) {
@@ -5475,22 +6393,36 @@ $('saveFormBtn').addEventListener('click', async () => {
         renderPanelTlsFailureRemedy(testErr.tlsFailure)
       }
       showFormNotice(
-        t('panel.form.connFailedDetail', { error: testErr?.message || testErr }),
+        localizeConnectionCredentialError(testErr?.message) ??
+          t('panel.form.connFailedDetail', { error: testErr?.message || testErr }),
         'danger'
       )
       return
     }
     savePhaseKey = 'panel.form.saving'
     updateButtonLoadingLabel(saveBtn, t('panel.form.saving'))
+    const wasEditingBeforeSave = Boolean(state.editingId)
+    const existingBeforeSave = state.editingId
+      ? state.connections.find((c) => c && c.id === state.editingId)
+      : null
+    const prevWorkspaceScope = (existingBeforeSave?.workspaceScope || '').trim()
+    const nextWorkspaceScope = (sub.profile.workspaceScope || '').trim()
+    markPendingSelfConnChanged()
     const res = await rpc('connection.save', sub, { timeoutMs: QUERY_TIMEOUT_MS })
     if (!isPanelActive()) return
     if (res?.ok) {
       state.hasUserInteraction = true
       const savedId = res.id || targetId
+      if (nextWorkspaceScope && (!wasEditingBeforeSave || nextWorkspaceScope !== prevWorkspaceScope)) {
+        lastAutoOpenedWorkspaceKey = `${nextWorkspaceScope}::${savedId}`
+      }
       cancelPendingDataAndSchemaLoads()
       resetSqlSafetyBannerDismissal()
       setFormOpen(false)
+      const prevSavedConnId = state.activeConnectionId
       state.activeConnectionId = savedId
+      txCtrl?.resetForConnectionSwitch?.(prevSavedConnId)
+      void txCtrl?.refreshState?.(savedId)
       void persistActiveConnectionId(savedId)
       state.expandedConns.add(savedId)
       schemaLoadSeqByConn.set(savedId, (schemaLoadSeqByConn.get(savedId) || 0) + 1)
@@ -5499,6 +6431,7 @@ $('saveFormBtn').addEventListener('click', async () => {
       clearConnectionSchemaCache(savedId)
       state.activeTable = null
       state.activeSchema = undefined
+      clearPanelDataFilters()
       state.pageData = null
       state.page = 1
       state.sortCol = null
@@ -5514,6 +6447,9 @@ $('saveFormBtn').addEventListener('click', async () => {
       if (!isPanelActive()) return
       if (!state.schemaErrors[savedId] && bannerActionContext?.source !== 'schema') {
         showBanner(t('panel.conn.connectedTo', { name: sub.profile.name }), 'success')
+      }
+      if (nextWorkspaceScope && (!wasEditingBeforeSave || nextWorkspaceScope !== prevWorkspaceScope)) {
+        void openFullStudio({ connectionId: savedId, workspaceId: nextWorkspaceScope })
       }
     } else {
       showFormNotice(t('panel.form.saveConnFailed'), 'danger')
@@ -5817,7 +6753,7 @@ $('createTableExecuteBtn')?.addEventListener('click', async () => {
     if (cancelBtn) cancelBtn.disabled = false
     closeCreateTableModal(true)
     showBanner(t('panel.conn.createdObj', { kind: objNoun, name: tblName }), 'success')
-    await loadSchema(targetConnId)
+    await loadSchema(targetConnId, { force: true, forceRefresh: true })
     if (state.activeConnectionId === targetConnId) {
       selectTableAndOpen(targetConnId, tblName, targetSchema, true)
     }
@@ -5922,7 +6858,7 @@ $('dangerTableExecuteBtn')?.addEventListener('click', async () => {
         : t('panel.conn.truncatedObj', { name: op.obj.name }),
       'success'
     )
-    await loadSchema(op.conn.id)
+    await loadSchema(op.conn.id, { force: true, forceRefresh: true })
     if (
       op.action === 'truncate' &&
       state.activeConnectionId === op.conn.id &&
@@ -5951,6 +6887,146 @@ $('transposeBtn').addEventListener('click', () => {
   }
   savePanelViewState()
   renderDataGrid()
+})
+
+function syncPanelGridRailToggleUi() {
+  const isRail = state.gridViewLayout !== 'toolbar'
+  const toggleBtn = $('gridRailToggleBtn')
+  if (toggleBtn) {
+    toggleBtn.classList.toggle('btn-active', isRail)
+    toggleBtn.setAttribute('aria-pressed', String(isRail))
+    const title = t(isRail ? 'panel.gridRail.switchToToolbarTitle' : 'panel.gridRail.switchToRailTitle')
+    toggleBtn.title = title
+    toggleBtn.setAttribute('aria-label', title)
+  }
+}
+
+function setPanelGridViewLayout(layout, persist = true) {
+  state.gridViewLayout = layout === 'toolbar' ? 'toolbar' : 'rail'
+  const isRail = state.gridViewLayout === 'rail'
+  const rail = $('panelGridViewRail')
+  const dataToolbar = $('dataToolbar')
+  const stage = $('dataGridStage')
+  const ioCluster = $('dataIoToolbarCluster')
+  const stageBar = $('dataStageBar')
+  const tableBtn = $('tableViewBtn')
+  const transposeBtn = $('transposeBtn')
+  const inspectBtn = $('inspectCellBtn')
+  const editStructBtn = $('editTableStructureBtn')
+  const colsBtn = $('dataColsBtn')
+  const importBtn = $('importDataBtn')
+  const exportSlot = $('exportRailSlot')
+  const exportSel = $('exportFormatSelect')
+  const downloadBtn = $('downloadDataBtn')
+  const sep = rail?.querySelector('.panel-grid-rail-sep') || null
+  const ioSep = $('panelGridRailIoSep')
+
+  if (dataToolbar) {
+    dataToolbar.dataset.gridViewLayout = state.gridViewLayout
+  }
+  if (stage) {
+    stage.dataset.gridViewLayout = state.gridViewLayout
+  }
+  if (rail) {
+    rail.hidden = !isRail
+  }
+  const railButtons = [transposeBtn, inspectBtn, editStructBtn, colsBtn, importBtn, downloadBtn]
+  if (isRail && rail) {
+    if (ioCluster) ioCluster.hidden = true
+    if (tableBtn) {
+      tableBtn.classList.add('panel-grid-rail-btn')
+      if (tableBtn.parentElement !== rail) rail.appendChild(tableBtn)
+    }
+    if (sep && sep.parentElement !== rail) {
+      rail.appendChild(sep)
+    }
+    for (const btn of [transposeBtn, inspectBtn, editStructBtn]) {
+      if (!btn) continue
+      btn.classList.add('panel-grid-rail-btn')
+      rail.appendChild(btn)
+    }
+    if (ioSep) rail.appendChild(ioSep)
+    for (const btn of [colsBtn, importBtn]) {
+      if (!btn) continue
+      btn.classList.add('panel-grid-rail-btn')
+      rail.appendChild(btn)
+    }
+    if (exportSlot) {
+      exportSlot.hidden = false
+      if (exportSel) {
+        exportSel.classList.add('panel-export-rail-select')
+        exportSlot.appendChild(exportSel)
+      }
+      rail.appendChild(exportSlot)
+    }
+    if (downloadBtn) {
+      downloadBtn.classList.add('panel-grid-rail-btn')
+      rail.appendChild(downloadBtn)
+    }
+  } else if (!isRail) {
+    for (const btn of railButtons) {
+      btn?.classList.remove('panel-grid-rail-btn')
+    }
+    if (exportSlot) exportSlot.hidden = true
+    exportSel?.classList.remove('panel-export-rail-select')
+    if (ioCluster) {
+      ioCluster.hidden = false
+      const ioBreak = ioCluster.querySelector('.panel-io-break')
+      for (const btn of [colsBtn, transposeBtn, editStructBtn]) {
+        if (!btn) continue
+        if (ioBreak && ioBreak.parentElement === ioCluster) {
+          ioCluster.insertBefore(btn, ioBreak)
+        } else {
+          ioCluster.appendChild(btn)
+        }
+      }
+      for (const ctrl of [importBtn, exportSel, downloadBtn]) {
+        if (ctrl) ioCluster.appendChild(ctrl)
+      }
+    }
+    const stageAnchor = stageBar?.querySelector('.panel-stage-break') || $('dmlPreviewBtn')
+    if (stageBar && inspectBtn) {
+      if (stageAnchor && stageAnchor.parentElement === stageBar) {
+        stageBar.insertBefore(inspectBtn, stageAnchor)
+      } else {
+        stageBar.appendChild(inspectBtn)
+      }
+    }
+  }
+  syncPanelGridRailToggleUi()
+  renderStagingBar()
+  if (persist) {
+    savePanelViewState()
+  }
+}
+
+$('gridRailToggleBtn')?.addEventListener('click', () => {
+  const next = state.gridViewLayout === 'rail' ? 'toolbar' : 'rail'
+  setPanelGridViewLayout(next, true)
+})
+
+$('tableViewBtn')?.addEventListener('click', () => {
+  let changed = false
+  if (state.transposed) {
+    state.transposed = false
+    changed = true
+  }
+  if (state.inspectorOpen) {
+    inspectorResizeCleanup?.()
+    state.inspectorOpen = false
+    renderValueInspector()
+    changed = true
+  }
+  const wrap = $('dataGridWrap')
+  if (wrap && changed) {
+    wrap.scrollTop = 0
+    wrap.scrollLeft = 0
+  }
+  if (changed) {
+    savePanelViewState()
+    renderDataGrid()
+  }
+  renderStagingBar()
 })
 
 $('editTableStructureBtn')?.addEventListener('click', () => {
@@ -6162,7 +7238,7 @@ $('addRowBtn').addEventListener('click', addBlankDataRow)
 
 function canHandlePanelGlobalDataGridPaste(target) {
   if (state.formOpen || state.tab !== 'data' || state.dataLoading || !state.pageData) return false
-  if (document.querySelector('.modal-backdrop:not([hidden])')) return false
+  if (isAnyModalOpen()) return false
   const ctxMenu = $('contextMenu')
   if (ctxMenu && !ctxMenu.hidden) return false
   const colsPop = $('dataColsPopover')
@@ -6177,7 +7253,7 @@ function canHandlePanelGlobalDataGridPaste(target) {
     ) {
       return true
     }
-    return Boolean(el.closest('#valueInspectorDrawer, #dmlPreviewDrawer, #explorerTree'))
+    return Boolean(el.closest('#valueInspectorDrawer, #dmlPreviewDrawer, #schemaTreeContainer'))
   }
   if (isBlockedEl(document.activeElement) || isBlockedEl(target)) return false
   return true
@@ -6593,8 +7669,13 @@ $('nextPageBtn').addEventListener('click', () => {
 })
 
 const formatSqlInEditor = () => {
+  const conn = getActiveConn()
+  if (conn && !getDriverCapabilities(conn.driver, { readOnly: Boolean(conn.readOnly) }).canFormatSql) {
+    showBanner(t('panel.cap.formatUnsupported'), 'warn')
+    return
+  }
   const current = getSqlText()
-  const formatted = formatPanelSql(current, getActiveConn()?.driver || 'sqlite')
+  const formatted = formatPanelSql(current, conn?.driver || 'sqlite')
   if (formatted && formatted !== current) {
     setSqlText(formatted, { focus: true })
     showBanner(t('panel.conn.sqlFormatted'), 'success')
@@ -6616,7 +7697,40 @@ $('sqlErrorCloseBtn')?.addEventListener('click', () => dismissActiveSqlErrorBann
 $('runSqlBtn').addEventListener('click', () => void runSql('caret'))
 $('runAllSqlBtn').addEventListener('click', () => void runSql('all'))
 $('explainSqlBtn').addEventListener('click', () => void runSql('explain'))
+const txCtrl = createPanelTransactionController({
+  rpc,
+  getActiveConn: () => getActiveConn(),
+  isReadOnly: () => Boolean(getActiveConn()?.readOnly),
+  isQueryRunning: () => Boolean(state.activeQueryId),
+  showBanner: (...a) => showBanner(...a),
+  onTransactionSettled: (connId) => {
+    if (connId && state.activeConnectionId === connId && state.activeTable && !state.dataLoading) {
+      void loadTablePage(connId, state.activeTable, state.page, state.activeSchema)
+    }
+  },
+})
+txCtrl.mount($('sqlTxMount'), $('sqlTxTrayMount'))
+
+const savedQueriesCtrl = createPanelSavedQueriesController({
+  rpc,
+  getActiveConn: () => getActiveConn(),
+  getSqlText: () => getSqlText(),
+  setSqlText: (sql, opts) => setSqlText(sql, opts),
+  addConsoleTab: (sql, title) => addConsoleTab(sql, title),
+  focusSqlEditor: () => focusSqlEditor(),
+  switchTab: (tab) => switchTab(tab),
+  showBanner: (...a) => showBanner(...a),
+  closeOverlays: () => {
+    closeContextMenu()
+    closeDataColsPopover()
+    closePanelComboPopover()
+    closeHeaderMoreMenu({ restoreFocus: false })
+  },
+})
+
 $('formatSqlBtn')?.addEventListener('click', formatSqlInEditor)
+$('findSqlBtn')?.addEventListener('click', () => openSqlFindReplace())
+$('savedQueriesBtn')?.addEventListener('click', () => savedQueriesCtrl.open())
 
 $('cancelSqlBtn').addEventListener('click', async () => {
   const targetQueryId = state.activeWorkerQueryId || state.activeQueryId
@@ -6639,6 +7753,7 @@ $('cancelSqlBtn').addEventListener('click', async () => {
 })
 
 $('sqlAiBtn')?.addEventListener('click', () => {
+  closeHeaderMoreMenu({ restoreFocus: false })
   void openAiSettingsModal()
 })
 $('toggleHistoryBtn').addEventListener('click', () => {
@@ -6728,15 +7843,43 @@ $('sqlResultWrap')?.addEventListener(
 )
 
 // Global context menu dismissal & shortcuts
-const onPanelDocumentClick = () => {
+const onPanelDocumentClick = (e) => {
   closeContextMenu()
   closeDataColsPopover()
+  const target = e?.target
+  const moreBtn = $('headerMoreBtn')
+  const moreMenu = $('headerMoreMenu')
+  if (
+    moreMenu &&
+    !moreMenu.hidden &&
+    !(target && ((moreBtn && moreBtn.contains(target)) || moreMenu.contains(target)))
+  ) {
+    closeHeaderMoreMenu({ restoreFocus: false })
+  }
 }
 document.addEventListener('click', onPanelDocumentClick)
 trackOrcaDisposable(() => document.removeEventListener('click', onPanelDocumentClick))
 
+const onPanelDocumentContextMenu = (e) => {
+  const target = e?.target
+  const moreBtn = $('headerMoreBtn')
+  const moreMenu = $('headerMoreMenu')
+  if (
+    moreMenu &&
+    !moreMenu.hidden &&
+    !(target && ((moreBtn && moreBtn.contains(target)) || moreMenu.contains(target)))
+  ) {
+    closeHeaderMoreMenu({ restoreFocus: false })
+  }
+}
+document.addEventListener('contextmenu', onPanelDocumentContextMenu, true)
+trackOrcaDisposable(() =>
+  document.removeEventListener('contextmenu', onPanelDocumentContextMenu, true)
+)
+
 const onPanelWindowResize = () => {
   closeActiveCustomDropdown()
+  closeHeaderMoreMenu({ restoreFocus: false })
 }
 window.addEventListener('resize', onPanelWindowResize)
 trackOrcaDisposable(() => window.removeEventListener('resize', onPanelWindowResize))
@@ -6746,6 +7889,7 @@ const onPanelWindowBlur = () => {
   closeContextMenu()
   closePanelComboPopover()
   closeDataColsPopover()
+  closeHeaderMoreMenu({ restoreFocus: false })
   if (typeof activeResizeCleanup === 'function') {
     activeResizeCleanup()
     activeResizeCleanup = null
@@ -6758,7 +7902,10 @@ window.addEventListener('blur', onPanelWindowBlur)
 trackOrcaDisposable(() => window.removeEventListener('blur', onPanelWindowBlur))
 
 const PANEL_MODAL_FOCUS_TRAP_IDS = [
+  'mcpApprovalModal',
+  'mcpSettingsModal',
   'bulkFillModal',
+  'savedQueriesModal',
   'createTableModal',
   'feedbackModal',
   'cmdPaletteModal',
@@ -6802,7 +7949,13 @@ function getActivePanelModalEl() {
 // Capture-phase Tab trap & Escape dismissal for overlays/popovers/modals
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Tab') {
-    if (document.querySelector('.datanoa-ai-backdrop') || document.querySelector('.panel-fp-backdrop')) {
+    if (
+      document.querySelector('.datanoa-ai-backdrop') ||
+      document.querySelector('.datanoa-logs-backdrop') ||
+      document.querySelector('.panel-fp-backdrop') ||
+      document.querySelector('.datanoa-ssh-trust-overlay') ||
+      document.querySelector('.datanoa-bind-params-overlay')
+    ) {
       return
     }
     const activeModal = getActivePanelModalEl()
@@ -6843,6 +7996,7 @@ document.addEventListener('keydown', (e) => {
   }
   if (
     document.querySelector('.panel-fp-backdrop') ||
+    document.querySelector('.datanoa-logs-backdrop') ||
     document.querySelector('.datanoa-bind-params-modal') ||
     document.querySelector('.datanoa-ssh-trust-modal')
   ) {
@@ -6876,6 +8030,18 @@ document.addEventListener('keydown', (e) => {
     closePanelComboPopover()
     return
   }
+  if ($('mcpApprovalModal') && !$('mcpApprovalModal').hidden) {
+    e.preventDefault()
+    e.stopPropagation()
+    mcpCtrl.denyActiveApproval()
+    return
+  }
+  if ($('mcpSettingsModal') && !$('mcpSettingsModal').hidden) {
+    e.preventDefault()
+    e.stopPropagation()
+    mcpCtrl.closeSettingsModal()
+    return
+  }
   if ($('dataColsPopover') && !$('dataColsPopover').hidden) {
     e.preventDefault()
     e.stopPropagation()
@@ -6886,6 +8052,14 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault()
     e.stopPropagation()
     closeBulkFillModal()
+    return
+  }
+  if (savedQueriesCtrl.isOpen()) {
+    e.preventDefault()
+    e.stopPropagation()
+    if (!savedQueriesCtrl.isBusy?.()) {
+      savedQueriesCtrl.close()
+    }
     return
   }
   if ($('createTableModal') && !$('createTableModal').hidden) {
@@ -6942,6 +8116,12 @@ document.addEventListener('keydown', (e) => {
     closeContextMenu()
     return
   }
+  if (isHeaderMoreMenuOpen()) {
+    e.preventDefault()
+    e.stopPropagation()
+    closeHeaderMoreMenu({ restoreFocus: true })
+    return
+  }
   if (state.formOpen && !state.formBusy) {
     e.preventDefault()
     e.stopPropagation()
@@ -6950,6 +8130,15 @@ document.addEventListener('keydown', (e) => {
 }, true)
 
 feedbackPaletteCtrl.bindEvents()
+const mcpCtrl = createPanelMcpController({
+  $,
+  rpc,
+  t,
+  isPanelActive,
+  trackOrcaDisposable,
+  copyText: writeTextToClipboard,
+})
+mcpCtrl.bindEvents()
 
 document.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
@@ -6960,6 +8149,7 @@ document.addEventListener('keydown', (e) => {
     }
     if (state.formOpen || isAnyModalOpen()) return
     e.preventDefault()
+    closeHeaderMoreMenu({ restoreFocus: false })
     openCmdPaletteModal()
     return
   }
@@ -6975,6 +8165,7 @@ document.addEventListener('keydown', (e) => {
     }
     if (state.formOpen || isAnyModalOpen()) return
     e.preventDefault()
+    closeHeaderMoreMenu({ restoreFocus: false })
     openShortcutsModal()
     return
   }
@@ -6990,7 +8181,8 @@ document.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 's') {
     if (state.formOpen || isAnyModalOpen()) return
     if (state.tab === 'structure') {
-      if (!state.isMigrating && countPanelStructChanges(state.structDraft) > 0 && !getActiveConn()?.readOnly) {
+      const structDriver = getActiveConn()?.driver || 'sqlite'
+      if (!state.isMigrating && countPanelStructChanges(state.structDraft, structDriver) > 0 && !getActiveConn()?.readOnly) {
         e.preventDefault()
         applyPanelStructChanges()
       }
@@ -7039,6 +8231,46 @@ if (window.orca?.on) {
       applyTypographySnapshot(typo)
       setSqlTypography(typo)
     }))
+    trackOrcaDisposable(window.orca.on('workspace.changed', (payload) => {
+      const nextWsId =
+        typeof payload?.context?.workspaceId === 'string'
+          ? payload.context.workspaceId.trim()
+          : ''
+      if (nextWsId === currentHostWorkspaceId) return
+      currentHostWorkspaceId = nextWsId
+      currentWorkspacePinScope = null
+      lastAutoOpenedWorkspaceKey = ''
+      if (state.connections.length) renderExplorer()
+      void refreshCurrentWorkspacePins(nextWsId)
+      if (state.formOpen) {
+        void refreshPanelByodAndWorkspaces()
+      }
+    }))
+    for (const event of ['workspace.created', 'workspace.removed']) {
+      trackOrcaDisposable(window.orca.on(event, () => {
+        void refreshCurrentWorkspacePins(currentHostWorkspaceId)
+      }))
+    }
+    if (window.orca?.host?.has?.('events.subscribe')) {
+      for (const event of ['workspace.changed', 'workspace.created', 'workspace.removed']) {
+        void window.orca.host.call('events.subscribe', { event }).catch(() => {})
+      }
+    }
+    if (currentHostWorkspaceId) {
+      void refreshCurrentWorkspacePins(currentHostWorkspaceId)
+    } else if (window.orca?.host?.has?.('workspace.readContext')) {
+      void window.orca.host
+        .call('workspace.readContext')
+        .then((ctx) => {
+          const wsId = typeof ctx?.workspaceId === 'string' ? ctx.workspaceId.trim() : ''
+          if (wsId && !currentHostWorkspaceId) {
+            currentHostWorkspaceId = wsId
+            if (state.connections.length) renderExplorer()
+            void refreshCurrentWorkspacePins(wsId)
+          }
+        })
+        .catch(() => {})
+    }
   } catch {}
 }
 if (typeof window.orca?.settings?.onDidChange === 'function') {
@@ -7089,10 +8321,22 @@ if (window.orca?.plugin?.on) {
           refreshConnectionsAfterReorder = true
           return
         }
-        void refreshConnections()
+        if (consumePendingSelfConnChanged()) {
+          return
+        }
+        void refreshConnections({ queued: true })
       })
     )
     trackOrcaDisposable(window.orca.plugin.on('ai.status.changed', (snapshot) => applyAiStatus(snapshot)))
+    trackOrcaDisposable(window.orca.plugin.on('logs.updated', (ev) => {
+      if (!isPanelActive() || !ev || typeof ev !== 'object') return
+      logsBadgeCtrl.onUpdated(ev)
+      for (const listener of Array.from(logsUpdateListeners)) {
+        try {
+          listener(ev)
+        } catch {}
+      }
+    }))
     trackOrcaDisposable(window.orca.plugin.on('data.cellUpdated', (payload) => {
       if (!state.activeConnectionId || !state.activeTable) return
       if (payload?.connectionId && payload.connectionId !== state.activeConnectionId) return
@@ -7230,10 +8474,24 @@ if (window.orca?.plugin?.on) {
   } catch {}
 }
 
+let isUnloading = false
+let unloadResetTimer = null
+const clearUnloadResetTimer = () => {
+  if (unloadResetTimer !== null) {
+    clearTimeout(unloadResetTimer)
+    unloadResetTimer = null
+  }
+}
+
 const onPanelVisibilityChange = () => {
+  mcpCtrl.onVisibilityChange()
   if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+    if (isUnloading) return
     flushPendingSavePanelViewState()
     savePanelDataCache()
+    flushPanelSnapshotNow()
+  } else {
+    isUnloading = false
   }
 }
 if (typeof document !== 'undefined') {
@@ -7244,29 +8502,62 @@ if (typeof document !== 'undefined') {
 }
 
 const onPanelBeforeUnload = () => {
+  isUnloading = true
+  clearUnloadResetTimer()
+  unloadResetTimer = setTimeout(() => {
+    unloadResetTimer = null
+    if (!panelDisposed && (typeof document === 'undefined' || document.visibilityState !== 'hidden')) {
+      isUnloading = false
+    }
+  }, 0)
+  txCtrl?.rollbackOnUnload?.({ includeInFlightOpen: true })
   flushPendingSavePanelViewState()
-  savePanelDataCache()
+  panelSnapshotCoalescer.enqueue({ dataCache: null })
+  flushPanelSnapshotNow()
 }
 window.addEventListener('beforeunload', onPanelBeforeUnload)
-trackOrcaDisposable(() => window.removeEventListener('beforeunload', onPanelBeforeUnload))
+trackOrcaDisposable(() => {
+  clearUnloadResetTimer()
+  window.removeEventListener('beforeunload', onPanelBeforeUnload)
+})
+
+const onPanelPageShow = () => {
+  clearUnloadResetTimer()
+  isUnloading = false
+}
+window.addEventListener('pageshow', onPanelPageShow)
+trackOrcaDisposable(() => window.removeEventListener('pageshow', onPanelPageShow))
 
 const onPanelPageHide = () => {
+  clearUnloadResetTimer()
+  isUnloading = true
+  closeHeaderMoreMenu({ restoreFocus: false })
   closeActiveSharedLanguagePicker({ restoreFocus: false })
   closeActiveCustomDropdown()
   closePanelComboPopover()
+  txCtrl?.rollbackOnUnload?.({ includeInFlightOpen: true })
   flushPendingSavePanelViewState()
-  savePanelDataCache()
+  panelSnapshotCoalescer.enqueue({ dataCache: null })
+  flushPanelSnapshotNow()
   panelDisposed = true
+  panelSnapshotCoalescer.reset()
+  resetPanelRpcScheduler()
   clearUriPasteTimer()
   connFormCtrl.clearFormImportSpotlight?.(true)
   refreshConnectionsPending = false
+  refreshConnectionsInFlightPromise = null
   refreshConnectionsAfterReorder = false
+  pendingSelfConnChangedEvents = 0
+  selfConnChangedDeadlines.length = 0
   expectedSelfChangedEvents = 0
   consumedSelfChangedEvents = 0
   reorderSeq++
   connReorderSeq++
   folderReorderSeq++
   schemaRefreshPending.clear()
+  schemaInFlightByConn.clear()
+  queuedSchemaConnIds.clear()
+  tableDetailsInFlightByKey.clear()
   for (const [cid, seq] of schemaLoadSeqByConn.entries()) {
     schemaLoadSeqByConn.set(cid, seq + 1)
   }
@@ -7297,7 +8588,14 @@ const onPanelPageHide = () => {
   sqlGridSel?.destroy?.()
   aiSettingsModalOpenSeq += 1
   closeExistingAiSettingsBackdrops()
+  logsModalOpenSeq += 1
+  closeExistingPanelLogsBackdrops()
+  logsUpdateListeners.clear()
   closeAllSshHostKeyModals()
+  savedQueriesCtrl.close()
+  txCtrl?.rollbackOnUnload?.()
+  txCtrl?.destroy?.()
+  mcpCtrl.dispose()
   destroySqlEditor()
   while (orcaDisposables.length > 0) {
     const d = orcaDisposables.pop()
@@ -7345,6 +8643,130 @@ async function hydratePanelKeymapSettings() {
   } catch {
     // Non-blocking when settings API is absent
   }
+}
+
+let logsModalOpenSeq = 0
+const logsUpdateListeners = new Set()
+const rawLogsBadgeCtrl = createLogsBadgeController(() => $('logsBtnBadgeDot'))
+
+function syncHeaderMoreLogsDot() {
+  const sourceDot = $('logsBtnBadgeDot')
+  const moreDot = $('headerMoreDot')
+  if (!sourceDot || !moreDot) return
+  moreDot.hidden = Boolean(sourceDot.hidden)
+  moreDot.className = sourceDot.className
+}
+
+const logsBadgeCtrl = {
+  onUpdated(summary) {
+    rawLogsBadgeCtrl.onUpdated(summary)
+    syncHeaderMoreLogsDot()
+  },
+  markViewed(summary) {
+    rawLogsBadgeCtrl.markViewed(summary)
+    syncHeaderMoreLogsDot()
+  },
+  setOpen(open) {
+    rawLogsBadgeCtrl.setOpen(open)
+    syncHeaderMoreLogsDot()
+  },
+}
+syncHeaderMoreLogsDot()
+
+function closeExistingPanelLogsBackdrops() {
+  if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') {
+    return
+  }
+  for (const existing of document.querySelectorAll('.datanoa-logs-backdrop')) {
+    if (typeof existing._closeLogsModal === 'function') {
+      try {
+        existing._closeLogsModal()
+      } catch {
+        // Ignore modal teardown errors
+      }
+    }
+    if (existing.parentNode) {
+      existing.parentNode.removeChild(existing)
+    }
+  }
+}
+
+async function hydratePanelLogsBadge() {
+  if (!isPanelActive() || typeof window === 'undefined' || !window.orca?.plugin?.request) return
+  try {
+    const snap = await rpc('logs.list', { limit: 1 })
+    if (!isPanelActive() || !snap || typeof snap !== 'object') return
+    logsBadgeCtrl.onUpdated({
+      latestSeq: snap.latestSeq,
+      totalCount: snap.totalCount,
+      errorCount: snap.errorCount,
+      warnCount: snap.warnCount,
+    })
+  } catch {
+    // Non-blocking when worker is booting or mocked minimally
+  }
+}
+
+async function openPanelLogsModal() {
+  if (!isPanelActive()) return
+  const openSeq = ++logsModalOpenSeq
+  closeExistingPanelLogsBackdrops()
+  logsBadgeCtrl.setOpen(true)
+  await openSharedPluginLogsModal({
+    rpc,
+    onSubscribeUpdated: (handler) => {
+      logsUpdateListeners.add(handler)
+      return () => logsUpdateListeners.delete(handler)
+    },
+    onViewed: (summary) => logsBadgeCtrl.markViewed(summary),
+    copyText: (text) => writeTextToClipboard(text),
+    mountModal: (card, _canClose, onDismiss) => {
+      if (openSeq !== logsModalOpenSeq || !isPanelActive()) {
+        logsBadgeCtrl.setOpen(false)
+        onDismiss?.()
+        return null
+      }
+      closeExistingPanelLogsBackdrops()
+      const backdrop = document.createElement('div')
+      backdrop.className = 'modal-backdrop datanoa-logs-backdrop'
+      const closeBackdrop = () => {
+        logsBadgeCtrl.setOpen(false)
+        onDismiss?.()
+        if (backdrop.parentNode) {
+          backdrop.parentNode.removeChild(backdrop)
+        }
+      }
+      backdrop._closeLogsModal = closeBackdrop
+      let pointerDownTarget = null
+      backdrop.addEventListener(
+        'pointerdown',
+        (e) => {
+          pointerDownTarget = e.target
+        },
+        true
+      )
+      backdrop.addEventListener(
+        'mousedown',
+        (e) => {
+          pointerDownTarget = e.target
+        },
+        true
+      )
+      backdrop.addEventListener('click', (e) => {
+        const startedOnBackdrop = !pointerDownTarget || pointerDownTarget === backdrop
+        pointerDownTarget = null
+        if (e.target === backdrop && startedOnBackdrop) closeBackdrop()
+      })
+      backdrop.appendChild(card)
+      document.body.appendChild(backdrop)
+      card.focus()
+      return backdrop
+    },
+    closeModal: () => {
+      logsBadgeCtrl.setOpen(false)
+      closeExistingPanelLogsBackdrops()
+    },
+  })
 }
 
 let aiSettingsModalOpenSeq = 0
@@ -7426,6 +8848,7 @@ function applyPanelLocale() {
   renderDataToolbar()
   renderDataGrid()
   renderStagingBar()
+  syncPanelGridRailToggleUi()
   if (inspectorUserModified) {
     if (
       $('valueInspectorDrawer') &&
@@ -7452,6 +8875,8 @@ function applyPanelLocale() {
   renderStructure()
   connFormCtrl?.refreshLocale?.()
   sqlCtrl?.refreshLocale?.()
+  savedQueriesCtrl?.refreshLocale?.()
+  txCtrl?.applyLocale?.()
   feedbackPaletteCtrl?.refreshLocale?.()
   if (bannerActionContext?.source === 'schema') {
     syncSchemaErrorBanner()
@@ -7466,9 +8891,14 @@ function applyPanelLocale() {
 }
 
 function syncPanelLanguageButtonTitle() {
+  const locale = getLocale()
+  const langPill = $('headerMoreLangPill')
+  if (langPill) {
+    langPill.textContent = String(locale || 'en').toUpperCase()
+  }
   const btn = $('languageBtn')
   if (!btn) return
-  const nextTitle = formatUiLanguageButtonTitle(currentUiLanguageSetting, getLocale())
+  const nextTitle = formatUiLanguageButtonTitle(currentUiLanguageSetting, locale)
   btn.title = nextTitle
   btn.setAttribute('aria-label', nextTitle)
 }
@@ -7476,8 +8906,14 @@ function syncPanelLanguageButtonTitle() {
 function openPanelLanguagePicker() {
   const btn = $('languageBtn')
   if (!btn || !isPanelActive()) return
+  const moreMenu = $('headerMoreMenu')
+  const rect = typeof btn.getBoundingClientRect === 'function' ? btn.getBoundingClientRect() : null
+  const anchorEl =
+    Boolean(moreMenu && moreMenu.hidden) || !rect || rect.width === 0
+      ? $('headerMoreBtn') || btn
+      : btn
   openSharedLanguagePicker({
-    anchorEl: btn,
+    anchorEl,
     currentSetting: currentUiLanguageSetting,
     activeLocale: getLocale(),
     onSelect: (nextSetting) => {
@@ -7525,10 +8961,16 @@ async function hydratePanelLocale() {
   }
 }
 
-trackOrcaDisposable(onLocaleChange(() => applyPanelLocale()))
+trackOrcaDisposable(onLocaleChange(() => {
+  applyPanelLocale()
+  mcpCtrl.onLocaleChanged()
+}))
 restorePanelViewStateFromLocal()
+setPanelGridViewLayout(state.gridViewLayout, false)
 void hydratePanelLocale()
 void hydrateAiStatus()
+void mcpCtrl.hydrateStatus()
+void hydratePanelLogsBadge()
 void hydratePanelKeymapSettings()
 bindSelectTooltipsInRoot(document)
 syncThemeFromTokens()

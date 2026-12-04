@@ -156,6 +156,7 @@ export function createByodDriverLogoSvg(slotId: string): SVGElement {
 }
 
 const BUTTON_ORIG_LABELS = new WeakMap<HTMLButtonElement, string>()
+const BUTTON_ORIG_CHILDREN = new WeakMap<HTMLButtonElement, Node[]>()
 
 export function setButtonLoading(
   btn: HTMLButtonElement | null,
@@ -166,6 +167,9 @@ export function setButtonLoading(
   if (busy) {
     if (!BUTTON_ORIG_LABELS.has(btn)) {
       BUTTON_ORIG_LABELS.set(btn, btn.textContent || '')
+      if (btn.querySelector?.('.datanoa-grid-rail-label, .datanoa-grid-action-label') && btn.childNodes) {
+        BUTTON_ORIG_CHILDREN.set(btn, Array.from(btn.childNodes))
+      }
     }
     btn.disabled = true
     btn.classList?.add?.('is-loading')
@@ -184,12 +188,53 @@ export function setButtonLoading(
     timerEl.textContent = labelText
   } else {
     btn.classList?.remove?.('is-loading')
-    if (BUTTON_ORIG_LABELS.has(btn)) {
+    const origChildren = BUTTON_ORIG_CHILDREN.get(btn)
+    if (origChildren) {
+      btn.innerHTML = ''
+      for (const child of origChildren) {
+        btn.appendChild(child)
+      }
+      BUTTON_ORIG_CHILDREN.delete(btn)
+      BUTTON_ORIG_LABELS.delete(btn)
+    } else if (BUTTON_ORIG_LABELS.has(btn)) {
       btn.textContent = BUTTON_ORIG_LABELS.get(btn) ?? ''
       BUTTON_ORIG_LABELS.delete(btn)
     }
     btn.disabled = false
   }
+}
+
+export function updateLoadingButtonOriginalLabel(
+  btn: HTMLButtonElement | null,
+  label: string
+): boolean {
+  if (!btn) return false
+  const isLoading =
+    btn.classList?.contains?.('is-loading') ||
+    BUTTON_ORIG_CHILDREN.has(btn) ||
+    BUTTON_ORIG_LABELS.has(btn)
+  if (!isLoading) return false
+  BUTTON_ORIG_LABELS.set(btn, label)
+  const origChildren = BUTTON_ORIG_CHILDREN.get(btn)
+  if (origChildren) {
+    for (const child of origChildren) {
+      if (child instanceof Element) {
+        if (
+          child.classList?.contains('datanoa-grid-rail-label') ||
+          child.classList?.contains('datanoa-grid-action-label')
+        ) {
+          child.textContent = label
+          return true
+        }
+        const nested = child.querySelector?.('.datanoa-grid-rail-label, .datanoa-grid-action-label')
+        if (nested) {
+          nested.textContent = label
+          return true
+        }
+      }
+    }
+  }
+  return true
 }
 
 export function formatAggregateNumber(value: number): string {
@@ -570,7 +615,8 @@ export function groupConnectionsForSelector<
 >(
   connections: readonly T[],
   currentWorkspaceScope = '',
-  folderOrder?: readonly string[]
+  folderOrder?: readonly string[],
+  currentWorkspaceScopeAlias = ''
 ): { grouped: boolean; groups: ConnectionSelectorGroup<T>[] } {
   const scope = currentWorkspaceScope.trim()
   const currentWorkspace: T[] = []
@@ -587,7 +633,7 @@ export function groupConnectionsForSelector<
       const list = byFolder.get(folder)
       if (list) list.push(conn)
       else byFolder.set(folder, [conn])
-    } else if (connScope && scope && connScope === scope) {
+    } else if (connScope && (connScope === scope || connScope === currentWorkspaceScopeAlias)) {
       currentWorkspace.push(conn)
     } else if (connScope) {
       otherWorkspace.push(conn)

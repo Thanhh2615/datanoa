@@ -87,6 +87,11 @@ export class TransactionToolbarController {
   }
 
   public toggleDrawer(): void {
+    if (this.txToggleBtn?.disabled) {
+      this.isExpanded = false
+      this.syncDrawerState()
+      return
+    }
     this.isExpanded = !this.isExpanded
     this.syncDrawerState()
   }
@@ -415,6 +420,7 @@ export class TransactionToolbarController {
     }
     const connId = this.host.getActiveConnectionId()
     const conn = this.host.getActiveConnection()
+    const isUnavailable = !connId || !conn || this.host.isReadOnly() || !this.state.supported
     const lockedReason =
       !connId || !conn
         ? t('studio.tx.noActiveConnReason')
@@ -428,6 +434,10 @@ export class TransactionToolbarController {
                 ? t('studio.tx.inProgressReason')
                 : ''
 
+    if (isUnavailable && this.isExpanded) {
+      this.isExpanded = false
+    }
+
     this.autoCommitBtn.textContent = this.state.autoCommit
       ? t('studio.tx.autoCommitBtn')
       : t('studio.tx.manualTxLabel')
@@ -439,6 +449,7 @@ export class TransactionToolbarController {
     if (this.txToggleBtn && this.txToggleLabelEl) {
       const isManual = !this.state.autoCommit
       const isOpen = this.state.active
+      this.txToggleBtn.disabled = isUnavailable
       this.txToggleBtn.classList.toggle('is-manual', isManual)
       this.txToggleBtn.classList.toggle('is-open', isOpen)
       this.txToggleLabelEl.textContent = isOpen

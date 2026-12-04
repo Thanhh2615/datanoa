@@ -1,6 +1,7 @@
 // src/editor/connection-modal.ts
 // Fullscreen Studio 9-Engine Connection Manager Modal (URI parser, .env & .db workspace scanner, test/save/delete)
 
+import { workspaceIdsMatch } from '../shared-workspace-id.js'
 import type {
   ConnectionAiPolicy,
   ConnectionColorTag,
@@ -10,7 +11,6 @@ import type {
   DiscoveredDockerComposeConnection,
   DriverInspectResult,
   DriverRegistryItem,
-  SshHostKeyChallenge,
   SshHostKeyDecision,
   SshJumpHopSecret,
   SshJumpHostProfile,
@@ -18,6 +18,7 @@ import type {
   TlsFailure,
 } from '../protocol.js'
 import { t, tp } from '../shared-i18n.js'
+import { getCredentialStatusMessage, localizeConnectionCredentialError } from '../shared-connection-credential.js'
 import {
   renderSharedTlsFailureRemedy,
   runWithSshHostKeyRetry,
@@ -49,11 +50,11 @@ import { DEFAULT_RPC_TIMEOUT_MS } from '../shared-constants.js'
 import { isReservedFolderName, normalizeConnectionFolderKey } from '../shared-connection-order.js'
 import { getDriverCapabilityNotice } from '../shared-driver-capabilities.js'
 import {
-  findCredentialAuthorityAtIndex,
   isCloudDatabaseHost,
-  isSensitiveUriParamKey,
   maskConnectionUriSecret as sharedMaskConnectionUriSecret,
-  scrubSensitiveText,
+  sanitizeLibsqlFormUrlAndName,
+  scrubNetworkFormUrl,
+  validateReadOnlyProfileOptions,
 } from '../shared-sql-safety.js'
 
 export function maskUriSecret(rawUri: string): string {
@@ -61,120 +62,6 @@ export function maskUriSecret(rawUri: string): string {
 }
 
 export const maskConnectionUriSecret = maskUriSecret
-
-const FALLBACK_SECRET_QUERY_KV_RE =
-  /([?&#])(?:[^=&\s#]*(?:api[-_]?key|apikey|auth[-_]?token|authtoken|access[-_]?token|refresh[-_]?token|id[-_]?token|client[-_]?secret|private[-_]?key|token|jwt|secret|pass(?:word|wd|phrase)?|pwd|bearer|credentials?|authorization|key)|sig(?:nature)?)=[^&\s#]*/gi
-
-function stripEmbeddedSchemeCredentials(raw: string): string {
-  return raw.replace(
-    /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^\s'"<>(),;]+)/g,
-    (full, scheme: string, rest: string) => {
-      const delimIdx = rest.search(/[:/?#@]/)
-      if (delimIdx < 0 || rest[delimIdx] !== ':') return full
-      const atIdx = findCredentialAuthorityAtIndex(scheme, rest, delimIdx)
-      return atIdx > 0 ? `${scheme}${rest.slice(atIdx + 1)}` : full
-    }
-  )
-}
-
-function scrubFallbackSecretUrlText(raw: string): string {
-  const scrubbed = scrubSensitiveText(stripEmbeddedSchemeCredentials(raw), {
-    stripOpaqueFragment: true,
-  })
-  return scrubbed
-    .replace(FALLBACK_SECRET_QUERY_KV_RE, '$1')
-    .replace(/\?&+/g, '?')
-    .replace(/#&+/g, '#')
-    .replace(/[?&]+#/g, '#')
-    .replace(/&{2,}/g, '&')
-    .replace(/[?&#]+(?=$|\s)/g, '')
-}
-
-function scrubParsedUrlSecrets(parsed: URL): void {
-  parsed.username = ''
-  parsed.password = ''
-  for (const key of Array.from(parsed.searchParams.keys())) {
-    if (isSensitiveUriParamKey(key)) {
-      parsed.searchParams.delete(key)
-    }
-  }
-  if (parsed.hash.length > 1) {
-    const rawFrag = parsed.hash.slice(1)
-    if (!rawFrag.includes('=')) {
-      parsed.hash = ''
-      return
-    }
-    const qIdx = rawFrag.indexOf('?')
-    const cleanPairs = (seg: string): string =>
-      seg
-        .split('&')
-        .filter((pair) => {
-          const eqIdx = pair.indexOf('=')
-          if (eqIdx <= 0) return true
-          const rawKey = pair.slice(0, eqIdx).trim()
-          let decodedKey = rawKey
-          try {
-            decodedKey = decodeURIComponent(rawKey)
-          } catch {
-            // Keep rawKey when percent-decoding fails
-          }
-          return !(isSensitiveUriParamKey(rawKey) || isSensitiveUriParamKey(decodedKey))
-        })
-        .join('&')
-    const cleaned =
-      qIdx >= 0
-        ? (() => {
-            const pfx = cleanPairs(rawFrag.slice(0, qIdx))
-            const tail = cleanPairs(rawFrag.slice(qIdx + 1))
-            return tail ? `${pfx}?${tail}` : pfx
-          })()
-        : cleanPairs(rawFrag)
-    parsed.hash = cleaned ? `#${cleaned}` : ''
-  }
-}
-
-function parseNetworkUrlSafely(rawWithScheme: string): URL | null {
-  try {
-    const direct = new URL(rawWithScheme)
-    if (direct.username === '' && direct.password === '') {
-      const recovered = stripEmbeddedSchemeCredentials(rawWithScheme)
-      if (recovered !== rawWithScheme) {
-        return new URL(recovered)
-      }
-    }
-    return direct
-  } catch {
-    return null
-  }
-}
-
-function sanitizeLibsqlFormUrlAndName(rawUrl: string): { cleanUrl: string; defaultName: string } {
-  const trimmed = rawUrl.trim()
-  if (!trimmed) return { cleanUrl: '', defaultName: 'LibSQL' }
-  const withScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) ? trimmed : `https://${trimmed}`
-  const parsed = parseNetworkUrlSafely(withScheme)
-  if (!parsed) {
-    return { cleanUrl: scrubFallbackSecretUrlText(trimmed), defaultName: 'LibSQL' }
-  }
-  const hostname = parsed.hostname || 'LibSQL'
-  scrubParsedUrlSecrets(parsed)
-  const cleanPath =
-    parsed.pathname && parsed.pathname !== '/' ? parsed.pathname.replace(/\/+$/, '') : ''
-  const cleanSearch = parsed.searchParams.toString()
-  const cleanUrl = `${parsed.protocol}//${parsed.host}${cleanPath}${cleanSearch ? `?${cleanSearch}` : ''}`
-  return { cleanUrl, defaultName: hostname }
-}
-
-function scrubStudioNetworkFormUrl(rawUrl: string): string {
-  const trimmed = rawUrl.trim()
-  if (!trimmed) return ''
-  const parsed = parseNetworkUrlSafely(trimmed)
-  if (!parsed) {
-    return scrubFallbackSecretUrlText(trimmed)
-  }
-  scrubParsedUrlSecrets(parsed)
-  return parsed.toString()
-}
 
 const STUDIO_OPTIONS_DRIVERS: ReadonlySet<string> = new Set([
   'postgres',
@@ -275,7 +162,11 @@ export interface WorkspaceDetectResponse {
 
 export interface StudioConnectionModalContext {
   isBackdropActive: (backdrop: HTMLDivElement | null) => boolean
-  mountModal: (modalEl: HTMLElement, canClose?: () => boolean) => HTMLDivElement | null
+  mountModal: (
+    modalEl: HTMLElement,
+    canClose?: () => boolean,
+    onDismiss?: () => void
+  ) => HTMLDivElement | null
   closeModal: () => void
   requestPlugin: <T = unknown>(
     method: string,
@@ -285,6 +176,7 @@ export interface StudioConnectionModalContext {
   createElapsedTimer: (onTick: (elapsedText: string, elapsedMs: number) => void) => () => void
   updateStatus: (stateText: string, metricsText?: string) => void
   activateSavedConnection: (savedId: string) => Promise<void>
+  onWorkspacePinned?: (savedId: string, workspaceScope: string) => void
   onConnectionDeleted: (deletedId: string) => Promise<void>
   /** Active Orca workspace / document scope key used by the "Pin to current workspace" toggle. */
   currentWorkspaceScope?: string
@@ -313,7 +205,7 @@ export function openStudioConnectionModal(
         ? rawTag
         : 'none'
   let hadPassword = Boolean(editProfile?.hasPassword)
-  let hadAuthToken = Boolean(editProfile?.hasAuthToken)
+  let hadAuthToken = editProfile?.hasAuthToken
   let hadSslKeyPassphrase = Boolean(editProfile?.hasSslKeyPassphrase)
   let hadSshPassphrase = Boolean(editProfile?.hasSshPassphrase)
   let hadSshPassword = Boolean(editProfile?.hasSshPassword)
@@ -332,7 +224,7 @@ export function openStudioConnectionModal(
   }
   let lastOracleParsedUrl =
     editProfile?.driver === 'oracle' && typeof editProfile.url === 'string'
-      ? scrubStudioNetworkFormUrl(editProfile.url)
+      ? scrubNetworkFormUrl(editProfile.url)
       : ''
   let lastParsedPlaceholder = false
   let placeholderPending = false
@@ -1122,7 +1014,6 @@ export function openStudioConnectionModal(
 
   body.appendChild(engineCapNote)
   body.appendChild(byodStatusBanner)
-  void refreshByodRegistry()
 
   // ---- Fields ----
   const nameInp = createInput(t('studio.connModal.placeholderName'))
@@ -1156,6 +1047,7 @@ export function openStudioConnectionModal(
   const sslCheck = createCheck(t('studio.connModal.sslCheckLabel'))
   const roCheck = createCheck(t('studio.connModal.readOnlyLabel'))
   roCheck.input.checked = Boolean(editProfile?.readOnly)
+  roCheck.wrap.title = t('studio.caution.readOnly')
 
   const aiPolicySel = createSelect([
     { value: '', label: t('studio.connModal.aiPolicyAuto') },
@@ -1229,11 +1121,22 @@ export function openStudioConnectionModal(
   const fieldsGrid = document.createElement('div')
   fieldsGrid.className = 'datanoa-conn-fields'
   const rowName = createField(t('studio.connModal.fieldConnName'), nameInp, true)
+  const envWrap = document.createElement('div')
   const envRow = document.createElement('div')
   envRow.className = 'datanoa-conn-row is-wrap'
   envRow.appendChild(envPills)
   envRow.appendChild(roCheck.wrap)
-  const rowEnv = createField(t('studio.connModal.envTagLabel'), envRow, true)
+  const roHint = document.createElement('div')
+  roHint.className = 'datanoa-conn-hint datanoa-conn-ro-hint'
+  roHint.style.marginTop = '4px'
+  roHint.textContent = t('studio.caution.readOnly')
+  const syncReadOnlyHint = (): void => {
+    showEl(roHint, roCheck.input.checked)
+  }
+  syncReadOnlyHint()
+  envWrap.appendChild(envRow)
+  envWrap.appendChild(roHint)
+  const rowEnv = createField(t('studio.connModal.envTagLabel'), envWrap, true)
 
   // ---- Folder / Group & Workspace Scope (Phase 5B) ----
   const folderGroupInp = createInput(t('studio.connModal.folderPlaceholder'))
@@ -1273,16 +1176,19 @@ export function openStudioConnectionModal(
     }
   }
   renderFolderChips([])
-  void ctx
-    .requestPlugin<ConnectionProfile[]>('connections.list')
-    .then((conns) => {
-      if (!isModalOpen() || !Array.isArray(conns)) return
-      const existingFolders = conns
-        .map((c) => (typeof c?.folder === 'string' ? c.folder.trim() : ''))
-        .filter(Boolean)
-      renderFolderChips(existingFolders)
-    })
-    .catch(() => {})
+  // Post-mount hydration only (see mountModal below): never dispatch RPCs for a modal that never mounted.
+  const hydrateFolderChipsFromConnections = (): void => {
+    void ctx
+      .requestPlugin<ConnectionProfile[]>('connections.list')
+      .then((conns) => {
+        if (!isModalOpen() || !Array.isArray(conns)) return
+        const existingFolders = conns
+          .map((c) => (typeof c?.folder === 'string' ? c.folder.trim() : ''))
+          .filter(Boolean)
+        renderFolderChips(existingFolders)
+      })
+      .catch(() => {})
+  }
   const folderGroupWrap = document.createElement('div')
   folderGroupWrap.appendChild(folderGroupInp)
   folderGroupWrap.appendChild(folderPresetsRow)
@@ -1397,7 +1303,8 @@ export function openStudioConnectionModal(
       workspaceScopeSel.appendChild(grp)
     }
 
-    if (storedScope && !seenIds.has(storedScope)) {
+    const storedMatches = Array.from(seenIds).filter((id) => workspaceIdsMatch(id, storedScope))
+    if (storedScope && !seenIds.has(storedScope) && storedMatches.length !== 1) {
       seenIds.add(storedScope)
       const opt = document.createElement('option')
       opt.value = storedScope
@@ -1409,7 +1316,8 @@ export function openStudioConnectionModal(
       workspaceScopeSel.appendChild(opt)
     }
 
-    workspaceScopeSel.value = prevVal && seenIds.has(prevVal) ? prevVal : ''
+    const selectedMatches = Array.from(seenIds).filter((id) => workspaceIdsMatch(id, prevVal))
+    workspaceScopeSel.value = seenIds.has(prevVal) ? prevVal : selectedMatches.length === 1 ? selectedMatches[0] : ''
     workspaceScopeSel.dataset.searchAriaLabel = t('studio.connModal.searchWorkspacesAria')
     enhanceStudioCollapsibleSelect(workspaceScopeSel, {
       tooltipPrefix: t('studio.connModal.workspaceScopeField'),
@@ -1423,35 +1331,41 @@ export function openStudioConnectionModal(
     workspaceScopeSel,
     true
   )
+  const workspacePinHint = document.createElement('small')
+  workspacePinHint.className = 'datanoa-conn-hint'
+  workspacePinHint.textContent = t('shared.workspacePins.help')
+  rowWorkspacePin.appendChild(workspacePinHint)
   populateWorkspaceScopeOptions([], currentScope, formatScopeFallbackLabel(currentScope))
   if (storedScope) {
     workspaceScopeSel.value = storedScope
     syncStudioSelectTooltip(workspaceScopeSel, t('studio.connModal.workspaceScopeField'))
   }
-  void ctx
-    .requestPlugin<{
-      currentScopeId?: string
-      currentScopeLabel?: string
-      workspaces?: Array<{
-        id: string
-        name: string
-        branch?: string
-        path?: string
-        projectFolder?: string
-        label: string
-        isCurrent: boolean
-      }>
-    }>('workspace.listScopes')
-    .then((res) => {
-      if (!isModalOpen()) return
-      populateWorkspaceScopeOptions(
-        Array.isArray(res?.workspaces) ? res.workspaces : [],
-        res?.currentScopeId || currentScope,
-        res?.currentScopeLabel || ''
-      )
-      syncOrgSafetyUi()
-    })
-    .catch(() => {})
+  const hydrateWorkspaceScopes = (): void => {
+    void ctx
+      .requestPlugin<{
+        currentScopeId?: string
+        currentScopeLabel?: string
+        workspaces?: Array<{
+          id: string
+          name: string
+          branch?: string
+          path?: string
+          projectFolder?: string
+          label: string
+          isCurrent: boolean
+        }>
+      }>('workspace.listScopes')
+      .then((res) => {
+        if (!isModalOpen()) return
+        populateWorkspaceScopeOptions(
+          Array.isArray(res?.workspaces) ? res.workspaces : [],
+          res?.currentScopeId || currentScope,
+          res?.currentScopeLabel || ''
+        )
+        syncOrgSafetyUi()
+      })
+      .catch(() => {})
+  }
 
   const deriveStudioSqliteName = (rawPath: string): string => {
     const parts = rawPath.split(/[\\/]/).filter(Boolean)
@@ -1603,6 +1517,11 @@ export function openStudioConnectionModal(
   const rowPassword = createField(t('studio.connModal.fieldPassword'), passwordInp)
   const rowDatabase = createField(t('studio.connModal.fieldDatabase'), databaseInp)
   const rowRedisDb = createField(t('studio.connModal.fieldRedisDbIndex'), redisDbSel)
+  enhanceStudioCollapsibleSelect(redisDbSel, {
+    popoverMinWidth: 160,
+    popoverMaxHeight: 280,
+  })
+  syncStudioSelectTooltip(redisDbSel, t('studio.connModal.fieldRedisDbIndex'))
   const rowSsl = createField(t('studio.connModal.fieldSecurity'), sslCheck.wrap)
   const rowChUrl = createField(t('studio.connModal.fieldHttpEndpointUrl'), chUrlInp, true)
   const chUrlLabel = rowChUrl.querySelector('label')
@@ -1663,6 +1582,7 @@ export function openStudioConnectionModal(
       )
     }
     if (roCheck.input.checked) parts.push(t('studio.connModal.badgeReadOnly'))
+    syncReadOnlyHint()
     const folder = folderGroupInp.value.trim()
     if (folder) parts.push(folder.length > 18 ? `${folder.slice(0, 17)}…` : folder)
     if ((workspaceScopeSel.value || '').trim()) parts.push(t('studio.connModal.badgePinned'))
@@ -2293,7 +2213,7 @@ export function openStudioConnectionModal(
     lastAutoName = nameInp.value
     if (item.driver === 'libsql') {
       libsqlUrlInp.value = item.url
-        ? sanitizeLibsqlFormUrlAndName(item.url).cleanUrl || scrubStudioNetworkFormUrl(item.url)
+        ? sanitizeLibsqlFormUrlAndName(item.url).cleanUrl || scrubNetworkFormUrl(item.url)
         : `http://${item.host || '127.0.0.1'}:${item.port || 8080}`
       libsqlDbInp.value = item.database || 'main'
     } else {
@@ -2311,10 +2231,10 @@ export function openStudioConnectionModal(
       }
       if (item.driver === 'clickhouse') {
         chUrlInp.value = item.url
-          ? scrubStudioNetworkFormUrl(item.url)
+          ? scrubNetworkFormUrl(item.url)
           : `http://${item.host || '127.0.0.1'}:${item.port || 8123}`
       } else if (isStudioUrlFieldDriver(item.driver)) {
-        chUrlInp.value = item.url ? scrubStudioNetworkFormUrl(item.url) : ''
+        chUrlInp.value = item.url ? scrubNetworkFormUrl(item.url) : ''
       }
       if (item.password !== undefined) {
         passwordInp.value = item.password
@@ -2364,9 +2284,9 @@ export function openStudioConnectionModal(
             if (item.driver === 'libsql') {
               libsqlUrlInp.value =
                 sanitizeLibsqlFormUrlAndName(resolved.url).cleanUrl ||
-                scrubStudioNetworkFormUrl(resolved.url)
+                scrubNetworkFormUrl(resolved.url)
             } else if (isStudioUrlFieldDriver(item.driver)) {
-              chUrlInp.value = scrubStudioNetworkFormUrl(resolved.url)
+              chUrlInp.value = scrubNetworkFormUrl(resolved.url)
             }
           }
           if (item.url && activeAutoCandidateId === candidateId && activeAutoDisplayUri) {
@@ -2951,7 +2871,6 @@ export function openStudioConnectionModal(
 
     if (driver === 'd1') {
       const authToken = authTokenInp.value
-      const keepStoredToken = sameDriverAsStored && hadAuthToken
       const submission: ConnectionSubmission = {
         profile: attachFolderScope({
           id,
@@ -2960,11 +2879,11 @@ export function openStudioConnectionModal(
           database: d1DatabaseInp.value.trim() || 'main',
           d1AccountId: d1AccountInp.value.trim(),
           d1DatabaseId: d1DatabaseInp.value.trim(),
-          url: scrubStudioNetworkFormUrl(d1EndpointInp.value) || undefined,
+          url: scrubNetworkFormUrl(d1EndpointInp.value) || undefined,
           ssl: true,
           readOnly,
           colorTag,
-          hasAuthToken: Boolean(authToken) || keepStoredToken,
+          hasAuthToken: authToken ? true : sameDriverAsStored ? hadAuthToken : false,
         }),
       }
       if (authToken) submission.authToken = authToken
@@ -2976,7 +2895,6 @@ export function openStudioConnectionModal(
       const { cleanUrl, defaultName } = sanitizeLibsqlFormUrlAndName(rawUrl)
       const url = cleanUrl || rawUrl
       const authToken = authTokenInp.value
-      const keepStoredToken = sameDriverAsStored && hadAuthToken
       const submission: ConnectionSubmission = {
         profile: attachFolderScope({
           id,
@@ -2987,7 +2905,7 @@ export function openStudioConnectionModal(
           ssl: /^(?:https|libsql|wss):\/\//i.test(url) || !/^http:\/\//i.test(url),
           readOnly,
           colorTag,
-          hasAuthToken: Boolean(authToken) || keepStoredToken,
+          hasAuthToken: authToken ? true : sameDriverAsStored ? hadAuthToken : false,
         }),
       }
       if (authToken) submission.authToken = authToken
@@ -3032,7 +2950,7 @@ export function openStudioConnectionModal(
     }
     let urlForcedSsl: boolean | null = null
     if (driver === 'mongodb') {
-      const mongoUrl = scrubStudioNetworkFormUrl(chUrlInp.value)
+      const mongoUrl = scrubNetworkFormUrl(chUrlInp.value)
       if (mongoUrl) {
         profile.url = mongoUrl
         try {
@@ -3058,11 +2976,11 @@ export function openStudioConnectionModal(
       }
     }
     if (driver === 'oracle' && lastOracleParsedUrl) {
-      profile.url = scrubStudioNetworkFormUrl(lastOracleParsedUrl)
+      profile.url = scrubNetworkFormUrl(lastOracleParsedUrl)
     }
     const driverId: string = driver
     if (driverId === 'elasticsearch' || driverId === 'neo4j' || driverId === 'custom') {
-      const endpointUrl = scrubStudioNetworkFormUrl(chUrlInp.value)
+      const endpointUrl = scrubNetworkFormUrl(chUrlInp.value)
       if (endpointUrl) {
         profile.url = endpointUrl
         try {
@@ -3124,7 +3042,7 @@ export function openStudioConnectionModal(
       }
     }
     if (driver === 'clickhouse') {
-      const chUrl = scrubStudioNetworkFormUrl(chUrlInp.value)
+      const chUrl = scrubNetworkFormUrl(chUrlInp.value)
       if (chUrl) {
         profile.url = chUrl
         try {
@@ -3310,7 +3228,7 @@ export function openStudioConnectionModal(
       const prevHost = hostInp.value.trim().toLowerCase()
       const prevPort = portInp.value.trim()
       const prevUser = userInp.value.trim()
-      const prevUrl = scrubStudioNetworkFormUrl(chUrlInp.value).toLowerCase()
+      const prevUrl = scrubNetworkFormUrl(chUrlInp.value).toLowerCase()
       const prevLibsqlUrl = libsqlUrlInp.value.trim().toLowerCase()
       const prevD1Account = d1AccountInp.value.trim()
       const prevD1Database = d1DatabaseInp.value.trim()
@@ -3318,7 +3236,7 @@ export function openStudioConnectionModal(
       const nextHost = String(p.host ?? '').trim().toLowerCase()
       const nextPort = p.port !== undefined && p.port !== null ? String(p.port).trim() : ''
       const nextUser = String(p.user ?? '').trim()
-      const nextUrl = scrubStudioNetworkFormUrl(String(p.url ?? '')).toLowerCase()
+      const nextUrl = scrubNetworkFormUrl(String(p.url ?? '')).toLowerCase()
       const nextLibsqlUrl = String(p.url ?? '').trim().toLowerCase()
       const nextD1Account = String(p.d1AccountId ?? '').trim()
       const nextD1Database = String(p.d1DatabaseId ?? '').trim()
@@ -3373,7 +3291,7 @@ export function openStudioConnectionModal(
       applyDriver(nextDriver, true)
       lastOracleParsedUrl =
         nextDriver === 'oracle' && typeof p.url === 'string' && p.url.trim()
-          ? scrubStudioNetworkFormUrl(p.url)
+          ? scrubNetworkFormUrl(p.url)
           : ''
       if (p.name) nameInp.value = p.name
       if (p.readOnly !== undefined) {
@@ -3384,14 +3302,14 @@ export function openStudioConnectionModal(
         filePathInp.value = p.filePath || ''
       } else if (nextDriver === 'libsql') {
         libsqlUrlInp.value = p.url
-          ? sanitizeLibsqlFormUrlAndName(p.url).cleanUrl || scrubStudioNetworkFormUrl(p.url)
+          ? sanitizeLibsqlFormUrlAndName(p.url).cleanUrl || scrubNetworkFormUrl(p.url)
           : ''
         libsqlDbInp.value = p.database || ''
         authTokenInp.value = nextAuthToken
       } else if (nextDriver === 'd1') {
         d1AccountInp.value = p.d1AccountId || ''
         d1DatabaseInp.value = p.d1DatabaseId || ''
-        d1EndpointInp.value = p.url ? scrubStudioNetworkFormUrl(p.url) : ''
+        d1EndpointInp.value = p.url ? scrubNetworkFormUrl(p.url) : ''
         authTokenInp.value = nextAuthToken
       } else {
         if (p.host) hostInp.value = p.host
@@ -3435,7 +3353,7 @@ export function openStudioConnectionModal(
           databaseInp.value = p.database
         }
         if (isStudioUrlFieldDriver(nextDriver) && p.url) {
-          chUrlInp.value = scrubStudioNetworkFormUrl(p.url)
+          chUrlInp.value = scrubNetworkFormUrl(p.url)
         }
         if (
           isStudioOptionsDriver(nextDriver) &&
@@ -3920,8 +3838,17 @@ export function openStudioConnectionModal(
     try {
       if (!(await ensureUriParsed()) || !isModalOpen()) return
       if (!validateRequiredFields() || !ensurePasswordBeforeSubmit()) return
-      showNotice('neutral', t('studio.connModal.testingNotice'))
       const sub = buildSubmission(editId || `conn_test_${Date.now()}`)
+      const roCheckRes = validateReadOnlyProfileOptions(sub.profile)
+      if (!roCheckRes.ok) {
+        const localized = t(roCheckRes.messageKey, roCheckRes.messageParams)
+        showNotice(
+          'error',
+          localized && localized !== roCheckRes.messageKey ? localized : roCheckRes.message
+        )
+        return
+      }
+      showNotice('neutral', t('studio.connModal.testingNotice'))
       const res = await executeConnectionTestWithHostKeyRetry(sub)
       if (!isModalOpen()) return
       if (res.tlsFailure) {
@@ -3929,7 +3856,7 @@ export function openStudioConnectionModal(
       }
       showNotice(
         res.ok ? 'success' : 'error',
-        res.message ||
+        localizeConnectionCredentialError(res.message) || res.message ||
           (res.ok
             ? t('studio.connModal.connectionVerified')
             : t('studio.connModal.connectionTestFailed'))
@@ -3944,7 +3871,8 @@ export function openStudioConnectionModal(
       showNotice(
         'error',
         t('studio.connModal.errorPrefix', {
-          message: err instanceof Error ? err.message : String(err),
+          message: localizeConnectionCredentialError(err instanceof Error ? err.message : undefined) ??
+            (err instanceof Error ? err.message : String(err)),
         })
       )
     } finally {
@@ -3966,13 +3894,25 @@ export function openStudioConnectionModal(
       setButtonLoading(saveBtn, true, t('studio.connModal.testingProgress', { phase, elapsed }))
     })
     let savedId = ''
+    let savedWorkspaceScope = ''
+    const prevWorkspaceScope = (editProfile?.workspaceScope || '').trim()
     try {
       if (!(await ensureUriParsed()) || !isModalOpen()) return
       if (!validateRequiredFields()) return
       const targetId = editId || `conn_${driver}_${Date.now()}`
       if (!ensurePasswordBeforeSubmit()) return
-      showNotice('neutral', t('studio.connModal.verifyingAndSaving'))
       const sub = buildSubmission(targetId)
+      const roCheckRes = validateReadOnlyProfileOptions(sub.profile)
+      if (!roCheckRes.ok) {
+        const localized = t(roCheckRes.messageKey, roCheckRes.messageParams)
+        showNotice(
+          'error',
+          localized && localized !== roCheckRes.messageKey ? localized : roCheckRes.message
+        )
+        return
+      }
+      showNotice('neutral', t('studio.connModal.verifyingAndSaving'))
+      savedWorkspaceScope = (sub.profile.workspaceScope || '').trim()
       try {
         const testRes = await executeConnectionTestWithHostKeyRetry(sub)
         if (!isModalOpen()) return
@@ -3980,7 +3920,8 @@ export function openStudioConnectionModal(
           if (testRes.tlsFailure) {
             renderTlsFailureRemedy(testRes.tlsFailure)
           }
-          showNotice('error', testRes.message || t('studio.connModal.connectionTestFailed'))
+          showNotice('error', localizeConnectionCredentialError(testRes.message) ||
+            testRes.message || t('studio.connModal.connectionTestFailed'))
           return
         }
       } catch (testErr: unknown) {
@@ -3993,7 +3934,8 @@ export function openStudioConnectionModal(
         showNotice(
           'error',
           t('studio.connModal.connectionFailed', {
-            message: testErr instanceof Error ? testErr.message : String(testErr),
+            message: localizeConnectionCredentialError(testErr instanceof Error ? testErr.message : undefined) ??
+              (testErr instanceof Error ? testErr.message : String(testErr)),
           })
         )
         return
@@ -4031,6 +3973,9 @@ export function openStudioConnectionModal(
       t('studio.connModal.connectedStatus', { target: nameInp.value.trim() || savedId })
     )
     await ctx.activateSavedConnection(savedId)
+    if (savedWorkspaceScope && (!isEdit || savedWorkspaceScope !== prevWorkspaceScope)) {
+      ctx.onWorkspacePinned?.(savedId, savedWorkspaceScope)
+    }
   }
 
   const runDelete = async (): Promise<void> => {
@@ -4198,14 +4143,14 @@ export function openStudioConnectionModal(
     } else if (driver === 'libsql') {
       libsqlUrlInp.value = editProfile.url
         ? sanitizeLibsqlFormUrlAndName(editProfile.url).cleanUrl ||
-          scrubStudioNetworkFormUrl(editProfile.url)
+          scrubNetworkFormUrl(editProfile.url)
         : ''
       libsqlDbInp.value = editProfile.database || ''
       if (hadAuthToken) authTokenInp.placeholder = t('studio.connModal.placeholderStoredToken')
     } else if (driver === 'd1') {
       d1AccountInp.value = editProfile.d1AccountId || ''
       d1DatabaseInp.value = editProfile.d1DatabaseId || ''
-      d1EndpointInp.value = editProfile.url ? scrubStudioNetworkFormUrl(editProfile.url) : ''
+      d1EndpointInp.value = editProfile.url ? scrubNetworkFormUrl(editProfile.url) : ''
       if (hadAuthToken) authTokenInp.placeholder = t('studio.connModal.placeholderStoredToken')
     } else {
       const editHost = editProfile.host || 'localhost'
@@ -4228,7 +4173,7 @@ export function openStudioConnectionModal(
         databaseInp.value = editProfile.database || ''
       }
       if (isStudioUrlFieldDriver(driver)) {
-        chUrlInp.value = editProfile.url ? scrubStudioNetworkFormUrl(editProfile.url) : ''
+        chUrlInp.value = editProfile.url ? scrubNetworkFormUrl(editProfile.url) : ''
       }
       if (typeof editProfile.options === 'string') optionsInp.value = editProfile.options
       if (hadPassword) passwordInp.placeholder = t('studio.connModal.placeholderStoredPassword')
@@ -4279,8 +4224,7 @@ export function openStudioConnectionModal(
   modal.appendChild(tlsRemedyBox)
   modal.appendChild(body)
   modal.appendChild(actions)
-  backdropRef = ctx.mountModal(modal, () => {
-    if (isBusy) return false
+  const cleanupModalResources = (): void => {
     clearDeleteTimer()
     clearSpotlightTimer()
     clearPasteTimer()
@@ -4288,9 +4232,30 @@ export function openStudioConnectionModal(
     lastParsedUri = ''
     clearActiveAutoUri()
     closeActiveStudioCollapsibleDropdown()
-    return true
-  })
-  if (!backdropRef) return
+  }
+  backdropRef = ctx.mountModal(modal, () => !isBusy, cleanupModalResources)
+  if (!backdropRef) {
+    cleanupModalResources()
+    return
+  }
+  // Background hydration strictly after a successful mount (sync-dispose / destroyed-host safe).
+  void refreshByodRegistry()
+  hydrateFolderChipsFromConnections()
+  hydrateWorkspaceScopes()
+  const usesStoredToken = driver === 'libsql' || driver === 'd1'
+  if (editProfile && (usesStoredToken ? hadAuthToken : hadPassword)) {
+    void ctx.requestPlugin<{ status: 'present' | 'missing' | 'unavailable' | 'not_required' }>(
+      'connection.credentialStatus',
+      { connectionId: editId }
+    ).then((result) => {
+      const input = usesStoredToken ? authTokenInp : passwordInp
+      if (!isModalOpen() || isBusy || driver !== editProfile.driver || input.value) return
+      const message = getCredentialStatusMessage(result?.status)
+      if (!message) return
+      input.placeholder = ''
+      if (noticeBox.style.display === 'none') showNotice('error', message)
+    }).catch(() => {})
+  }
   if (options?.focusSection === 'tls') {
     tlsSection.root.scrollIntoView?.({ block: 'center' })
     sslModeSel.focus?.()

@@ -20,7 +20,11 @@ import {
   reconcileFolderOrder,
   reorderConnectionsWithinFolder,
 } from '../shared-connection-order.js'
-import { maskConnectionUriSecret } from '../shared-sql-safety.js'
+import {
+  isCloudDatabaseHost,
+  maskConnectionUriSecret,
+  validateReadOnlyProfileOptions,
+} from '../shared-sql-safety.js'
 import {
   isD1HttpLoopbackEndpoint,
   parseConnectionUri,
@@ -28,8 +32,8 @@ import {
   validateD1EndpointUrl,
   validateLibsqlEndpointUrl,
 } from '../drivers/common/connection-uri'
-import { getDefaultPortForDriver } from '../drivers/common/engine-catalog'
-import { getByodDefaultPort, isByodDriverId, type DriverManager } from '../drivers/driver-manager'
+import { isByodDriverId, type DriverManager } from '../drivers/driver-manager'
+import { parseMssqlUrlBoolParam, parseMssqlUrlEncryptParam } from '../drivers/mssql/driver'
 import {
   detectWorkspaceEnvConnections,
   discoverWorkspaceSqliteFiles,
@@ -49,15 +53,21 @@ import {
   deleteHopSecrets as deleteHopSecretsVault,
   getHopPassphraseSecretKey,
   getHopPasswordSecretKey,
+  normalizeCanonicalHost,
+  parseAdoNetServerEndpoint,
+  parseMssqlAdoNetKeyValues,
+  resolveCanonicalDbTarget,
+  resolveLibsqlEndpointCandidate,
 } from '../drivers/common/ssh-hop-secrets'
 import type { WorkerSchemaMetadataCache } from './ai-sql-context'
 import type { ErLayoutStateStore } from './er-layout-state-store'
-import type { ExtendedSecrets, SessionManager } from './session-manager'
+import type { SessionManager } from './session-manager'
 import type { SshHostKeyChallengeStore } from './ssh-host-key-challenge-store'
 import type { TableDisplayStateStore } from './table-display-state-store'
 import {
   appendActionableTlsErrorHint,
   clearPersistedSelectedSchema,
+  clearUiDataCacheForConnection,
   createHostError,
   createSerializedQueue,
   formatActionableWorkerErrorMessage,
@@ -114,230 +124,756 @@ const PASSTHROUGH_TEST_HOST_ERROR_CODES: ReadonlySet<string> = new Set([
 
 export type StoredSecretKind = 'db' | 'ssh' | 'sslKey'
 
-function normalizeCanonicalHost(raw: string | undefined): string {
-  if (typeof raw !== 'string') return ''
-  const trimmed = raw.trim().toLowerCase()
-  if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
-    return trimmed.slice(1, -1)
-  }
-  return trimmed
+const URL_TLS_SECURITY_PARAM_ALIASES: Readonly<Record<string, { canonical: string; isPath: boolean }>> = {
+  tlscafile: { canonical: 'tlscafile', isPath: true },
+  tlscertificatekeyfile: { canonical: 'tlscertificatekeyfile', isPath: true },
+  sslrootcert: { canonical: 'sslrootcert', isPath: true },
+  sslcert: { canonical: 'sslcert', isPath: true },
+  sslkey: { canonical: 'sslkey', isPath: true },
+  ssl_server_cert_dn: { canonical: 'ssl_server_cert_dn', isPath: false },
+  sslservercertdn: { canonical: 'ssl_server_cert_dn', isPath: false },
+  hostnameincertificate: { canonical: 'hostnameincertificate', isPath: false },
 }
 
-function normalizeCanonicalScheme(rawScheme: string, driver: string): string {
-  const s = rawScheme.trim().toLowerCase()
-  if (s === 'clickhouses:') return 'https:'
-  if (s === 'clickhouse:') return 'http:'
-  if (s === 'postgresql:' || s === 'postgres:') return 'postgres'
-  if (s === 'cockroach:' || s === 'cockroachdb:') return 'cockroachdb'
-  if (s === 'sqlserver:' || s === 'mssql:') return 'mssql'
-  if (s === 'oracledb:' || s === 'oracle:') return 'oracle'
-  if (s === 'mysql:') return 'mysql'
-  if (s === 'mariadb:') return 'mariadb'
-  if (s === 'mongodb:') return 'mongodb'
-  if (s === 'redis:') return 'redis'
-  return s || driver
+const URL_TLS_MODE_PARAM_ALIASES: Readonly<Record<string, string>> = {
+  sslmode: 'sslmode',
+  'ssl-mode': 'sslmode',
+  ssl: 'ssl',
+  tls: 'tls',
+  encrypt: 'encrypt',
+  tlsinsecure: 'tlsinsecure',
+  tlsallowinvalidcertificates: 'tlsallowinvalidcertificates',
+  tlsallowinvalidhostnames: 'tlsallowinvalidhostnames',
+  trustservercertificate: 'trustservercertificate',
 }
 
-interface CanonicalDbTarget {
-  driver: string
-  scheme: string
-  host: string
-  port: number
-  filePath: string
-  d1AccountId: string
-  rawFallback: string
+function getSslModeStrengthRank(mode: string): number {
+  const normalized = mode.trim().toLowerCase().replace(/_/g, '-')
+  if (normalized === 'disable' || normalized === 'disabled') return 0
+  if (normalized === 'allow' || normalized === 'prefer' || normalized === 'preferred') return 1
+  if (normalized === 'require' || normalized === 'required') return 2
+  if (normalized === 'verify-ca') return 3
+  if (normalized === 'verify-full' || normalized === 'verify-identity' || normalized === 'strict') return 4
+  return -1
 }
 
-function resolveCanonicalDbTarget(profile: ConnectionProfileInput): CanonicalDbTarget | null {
+interface ParsedProfileTlsParams {
+  securityParams: Record<string, string>
+  hasDuplicateSecurityParam: boolean
+  hasConflictingTlsParams: boolean
+  urlHostname: string
+  urlRawScheme: string
+  urlTlsScheme: boolean
+  weakestUrlSslMode: string
+  sawAnyUrlTlsDisable: boolean
+  sawUrlSslModeDisable: boolean
+  sawUrlEncryptDisable: boolean
+  sawUrlEncryptEnable: boolean
+  sawUrlEncryptStrict: boolean
+  sawUrlTlsFlagDisable: boolean
+  sawUrlTlsFlagEnable: boolean
+  sawUrlTrustServerCertTrue: boolean
+  sawUrlMongoAllowInvalidCerts: boolean
+  sawUrlMongoAllowInvalidHostnames: boolean
+  sawUrlMongoInsecure: boolean
+  urlAllowsInvalidCert: boolean
+  /** Sorted `key=value` signature of every non-TLS URL/ADO.NET parameter (routing, proxy, auth, unknown). */
+  routingParamSignature: string
+}
+
+/**
+ * ADO.NET identity keys already compared through `resolveCanonicalDbTarget` (server/port) or that only
+ * select credentials/catalog on the same verified endpoint. Every other non-TLS key is routing-relevant.
+ */
+const ADO_NET_IDENTITY_KEYS: ReadonlySet<string> = new Set([
+  'server',
+  'data source',
+  'addr',
+  'address',
+  'network address',
+  'database',
+  'initial catalog',
+  'user id',
+  'uid',
+  'user',
+  'username',
+  'password',
+  'pwd',
+])
+
+function inspectProfileTlsParams(profile: ConnectionProfileInput): ParsedProfileTlsParams {
+  const securityParams: Record<string, string> = {}
+  const routingParams: Array<[string, string]> = []
+  const seenSecurityKeyCounts = new Map<string, number>()
+  let hasDuplicateSecurityParam = false
+  let urlHostname = ''
+  let urlRawScheme = ''
+  let urlTlsScheme = false
+  let weakestUrlSslMode = ''
+  let weakestUrlSslModeRank = Number.POSITIVE_INFINITY
+  let sawAnyUrlTlsDisable = false
+  let sawAnyUrlTlsEnable = false
+  let sawUrlSslModeDisable = false
+  let sawUrlEncryptDisable = false
+  let sawUrlEncryptEnable = false
+  let sawUrlEncryptStrict = false
+  let sawUrlTlsFlagDisable = false
+  let sawUrlTlsFlagEnable = false
+  let sawUrlTrustServerCertTrue = false
+  let sawUrlMongoAllowInvalidCerts = false
+  let sawUrlMongoAllowInvalidHostnames = false
+  let sawUrlMongoInsecure = false
+  let urlAllowsInvalidCert = false
+
   const driver = typeof profile.driver === 'string' ? profile.driver.trim().toLowerCase() : ''
-  if (!driver) return null
+  const rawUrl = typeof profile.url === 'string' ? profile.url.trim() : ''
+  const rawHost = typeof profile.host === 'string' ? profile.host.trim() : ''
 
-  const defaultPort = isByodDriverId(driver)
-    ? getByodDefaultPort(driver)
-    : (SUPPORTED_DRIVERS as readonly string[]).includes(driver)
-      ? getDefaultPortForDriver(driver as ConnectionProfile['driver'])
-      : 0
+  if (
+    (rawUrl && (/\(\s*PROTOCOL\s*=\s*TCPS\s*\)/i.test(rawUrl) || /^tcps:\/\//i.test(rawUrl))) ||
+    (rawHost && (/\(\s*PROTOCOL\s*=\s*TCPS\s*\)/i.test(rawHost) || /^tcps:\/\//i.test(rawHost)))
+  ) {
+    urlTlsScheme = true
+  }
 
-  if (driver === 'sqlite' || driver === 'duckdb') {
-    const rawFile = (profile.filePath || profile.database || '').trim()
-    const filePath =
-      rawFile.length === 0
-        ? ''
-        : rawFile === ':memory:'
-          ? ':memory:'
-          : normalizePathForCompare(path.resolve(rawFile))
-    return {
-      driver,
-      scheme: 'file',
-      host: '',
-      port: 0,
-      filePath,
-      d1AccountId: '',
-      rawFallback: '',
+  const recordModeCandidate = (modeVal: string): void => {
+    const rank = getSslModeStrengthRank(modeVal)
+    if (rank >= 0 && rank < weakestUrlSslModeRank) {
+      weakestUrlSslModeRank = rank
+      weakestUrlSslMode = modeVal.trim().toLowerCase().replace(/_/g, '-')
+    }
+    if (rank === 0) {
+      sawAnyUrlTlsDisable = true
+      sawUrlSslModeDisable = true
+    } else if (rank >= 2) {
+      sawAnyUrlTlsEnable = true
     }
   }
 
-  if (driver === 'd1') {
-    const rawUrl = typeof profile.url === 'string' ? profile.url.trim() : ''
-    const d1AccountId = (profile.d1AccountId || '').trim()
-    if (rawUrl) {
-      try {
-        const u = new URL(rawUrl)
-        const port = u.port ? Number(u.port) : u.protocol === 'https:' ? 443 : 80
-        return {
-          driver,
-          scheme: u.protocol.toLowerCase(),
-          host: normalizeCanonicalHost(u.hostname),
-          port: Number.isInteger(port) && port > 0 ? port : 443,
-          filePath: '',
-          d1AccountId,
-          rawFallback: u.pathname.replace(/\/+$/, ''),
+  const processParam = (rawKey: string, rawVal: string, isAdoNet = false): void => {
+    const key = isAdoNet ? rawKey.trim().toLowerCase() : rawKey.toLowerCase()
+    const trimmed = rawVal.trim()
+    const val = trimmed.toLowerCase()
+
+    const secMeta = URL_TLS_SECURITY_PARAM_ALIASES[key]
+    if (secMeta) {
+      const prevCount = seenSecurityKeyCounts.get(secMeta.canonical) ?? 0
+      seenSecurityKeyCounts.set(secMeta.canonical, prevCount + 1)
+      if (prevCount >= 1) hasDuplicateSecurityParam = true
+      if (trimmed) {
+        securityParams[secMeta.canonical] = secMeta.isPath
+          ? normalizePathForCompare(path.resolve(trimmed))
+          : val
+      }
+      return
+    }
+
+    const modeCanonical = URL_TLS_MODE_PARAM_ALIASES[key]
+    if (!modeCanonical) {
+      // Fail-closed allowlist: every non-TLS parameter (proxyHost, srvServiceName, authMechanism,
+      // replicaSet, libpq host/options, unknown keys, ...) must be byte-identical for secret reuse.
+      if (!(isAdoNet && ADO_NET_IDENTITY_KEYS.has(key))) {
+        routingParams.push([key, rawVal])
+      }
+      return
+    }
+    const prevCount = seenSecurityKeyCounts.get(modeCanonical) ?? 0
+    seenSecurityKeyCounts.set(modeCanonical, prevCount + 1)
+    if (prevCount >= 1) hasDuplicateSecurityParam = true
+
+    if (modeCanonical === 'sslmode') {
+      recordModeCandidate(val)
+    } else if (modeCanonical === 'encrypt') {
+      if (isAdoNet) {
+        // Exact @tediousjs/connection-string (`vendor/mssql.js`) precedence:
+        // blank -> ignored; `'strict'` -> strict; `false|no|0|optional` -> false; every other
+        // non-empty string (including `off`, `disabled`, `' false '`, `foo`) -> true.
+        if (trimmed) {
+          const rawLower = rawVal.toLowerCase()
+          if (rawLower === 'strict') {
+            sawAnyUrlTlsEnable = true
+            sawUrlEncryptEnable = true
+            sawUrlEncryptStrict = true
+          } else if (
+            rawLower === 'false' ||
+            rawLower === 'no' ||
+            rawLower === '0' ||
+            rawLower === 'optional'
+          ) {
+            sawAnyUrlTlsDisable = true
+            sawUrlEncryptDisable = true
+          } else {
+            sawAnyUrlTlsEnable = true
+            sawUrlEncryptEnable = true
+          }
         }
-      } catch {
-        return null
+      } else if (driver === 'mssql') {
+        // Single source of truth with buildMssqlPoolConfig (`src/drivers/mssql/driver.ts`):
+        // unrecognized values (`on`, `off`, `require`, `disable`, ...) return undefined and fall back
+        // to `isCloudDatabaseHost(serverHost)`.
+        const parsedEncrypt = parseMssqlUrlEncryptParam(rawVal)
+        if (parsedEncrypt === 'strict') {
+          sawAnyUrlTlsEnable = true
+          sawUrlEncryptEnable = true
+          sawUrlEncryptStrict = true
+        } else if (parsedEncrypt === true) {
+          sawAnyUrlTlsEnable = true
+          sawUrlEncryptEnable = true
+        } else if (parsedEncrypt === false) {
+          sawAnyUrlTlsDisable = true
+          sawUrlEncryptDisable = true
+        }
+      } else if (
+        val === 'false' ||
+        val === '0' ||
+        val === 'off' ||
+        val === 'no' ||
+        val === 'disable' ||
+        val === 'disabled' ||
+        val === 'optional'
+      ) {
+        sawAnyUrlTlsDisable = true
+        sawUrlEncryptDisable = true
+      } else if (val === 'strict') {
+        sawAnyUrlTlsEnable = true
+        sawUrlEncryptEnable = true
+        sawUrlEncryptStrict = true
+      } else if (
+        val === 'true' ||
+        val === '1' ||
+        val === 'on' ||
+        val === 'yes' ||
+        val === 'require' ||
+        val === 'required' ||
+        val === 'mandatory'
+      ) {
+        sawAnyUrlTlsEnable = true
+        sawUrlEncryptEnable = true
       }
-    }
-    return {
-      driver,
-      scheme: 'https:',
-      host: 'api.cloudflare.com',
-      port: 443,
-      filePath: '',
-      d1AccountId,
-      rawFallback: '',
+    } else if (modeCanonical === 'ssl' || modeCanonical === 'tls') {
+      if (
+        val === 'false' ||
+        val === '0' ||
+        val === 'off' ||
+        val === 'no' ||
+        val === 'disable' ||
+        val === 'disabled' ||
+        val === 'optional'
+      ) {
+        sawAnyUrlTlsDisable = true
+        sawUrlTlsFlagDisable = true
+      } else if (
+        val === 'true' ||
+        val === '1' ||
+        val === 'on' ||
+        val === 'yes' ||
+        val === 'require' ||
+        val === 'required' ||
+        val === 'mandatory' ||
+        val === 'strict'
+      ) {
+        sawAnyUrlTlsEnable = true
+        sawUrlTlsFlagEnable = true
+      }
+    } else if (modeCanonical === 'trustservercertificate') {
+      // Exact @tediousjs/connection-string boolean coercion for ADO.NET:
+      // `["false","no","0"].includes(s) ? false : !!s` — every other non-empty string enables TSC!
+      // For `mssql://` / `sqlserver://` URIs, share `parseMssqlUrlBoolParam` with `buildMssqlPoolConfig`.
+      const enablesTsc = isAdoNet
+        ? val !== '' && val !== 'false' && val !== 'no' && val !== '0'
+        : driver === 'mssql'
+          ? parseMssqlUrlBoolParam(rawVal) === true
+          : val === 'true' || val === '1' || val === 'yes' || val === 'on'
+      if (enablesTsc) {
+        urlAllowsInvalidCert = true
+        sawUrlTrustServerCertTrue = true
+      }
+    } else if (modeCanonical === 'tlsinsecure') {
+      if (val === 'true' || val === '1' || val === 'yes') {
+        urlAllowsInvalidCert = true
+        sawUrlMongoAllowInvalidCerts = true
+        sawUrlMongoAllowInvalidHostnames = true
+        sawUrlMongoInsecure = true
+      }
+    } else if (modeCanonical === 'tlsallowinvalidcertificates') {
+      if (val === 'true' || val === '1' || val === 'yes') {
+        urlAllowsInvalidCert = true
+        sawUrlMongoAllowInvalidCerts = true
+      }
+    } else if (modeCanonical === 'tlsallowinvalidhostnames') {
+      if (val === 'true' || val === '1' || val === 'yes') {
+        urlAllowsInvalidCert = true
+        sawUrlMongoAllowInvalidHostnames = true
+      }
     }
   }
 
-  if (driver === 'libsql') {
-    const candidateUrl = resolveLibsqlEndpointCandidate(profile)
-    if (!candidateUrl) {
-      return {
-        driver,
-        scheme: profile.ssl === false ? 'http:' : 'https:',
-        host: normalizeCanonicalHost(profile.host),
-        port:
-          typeof profile.port === 'number' && Number.isInteger(profile.port) && profile.port > 0
-            ? profile.port
-            : profile.ssl === false
-              ? 80
-              : 443,
-        filePath: '',
-        d1AccountId: '',
-        rawFallback: '',
-      }
-    }
+  const isTlsSchemeProto = (proto: string): boolean =>
+    proto === 'https:' ||
+    proto === 'rediss:' ||
+    proto === 'clickhouses:' ||
+    proto === 'neo4j+s:' ||
+    proto === 'bolt+s:' ||
+    proto === 'mongodb+srv:' ||
+    proto === 'tcps:' ||
+    proto === 'libsql:' ||
+    proto === 'wss:'
+
+  if (rawUrl && /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(rawUrl)) {
     try {
-      const u = new URL(candidateUrl)
-      const port = u.port ? Number(u.port) : u.protocol === 'https:' ? 443 : 80
-      return {
-        driver,
-        scheme: u.protocol.toLowerCase(),
-        host: normalizeCanonicalHost(u.hostname),
-        port: Number.isInteger(port) && port > 0 ? port : 443,
-        filePath: '',
-        d1AccountId: '',
-        rawFallback: u.pathname.replace(/\/+$/, ''),
+      const u = new URL(rawUrl)
+      urlHostname = u.hostname || ''
+      const proto = u.protocol.toLowerCase()
+      urlRawScheme = proto
+      if (isTlsSchemeProto(proto)) {
+        urlTlsScheme = true
+      }
+      for (const [k, v] of u.searchParams.entries()) {
+        processParam(k, v)
       }
     } catch {
-      return null
-    }
-  }
-
-  const rawUrl = typeof profile.url === 'string' ? profile.url.trim() : ''
-  if (rawUrl) {
-    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(rawUrl)) {
-      try {
-        const u = new URL(rawUrl)
-        const rawScheme = u.protocol.toLowerCase()
-        const scheme = normalizeCanonicalScheme(rawScheme, driver)
-        const fallbackPort =
-          rawScheme === 'https:'
-            ? 443
-            : rawScheme === 'http:'
-              ? 80
-              : rawScheme === 'clickhouses:'
-                ? 8443
-                : defaultPort
-        const parsedPort = u.port ? Number(u.port) : fallbackPort
-        const schemeIdx = rawUrl.indexOf('://')
-        const rest = rawUrl.slice(schemeIdx + 3)
-        const delimIdx = rest.search(/[/?#]/)
-        const rawAuth = delimIdx >= 0 ? rest.slice(0, delimIdx) : rest
-        const atIdx = rawAuth.lastIndexOf('@')
-        const hostList = (atIdx >= 0 ? rawAuth.slice(atIdx + 1) : rawAuth).toLowerCase()
-        const urlPathFallback =
-          driver === 'elasticsearch' || driver === 'custom'
-            ? u.pathname.replace(/\/+$/, '')
-            : ''
-        return {
-          driver,
-          scheme,
-          host: hostList.includes(',') ? hostList : normalizeCanonicalHost(u.hostname),
-          port: Number.isInteger(parsedPort) && parsedPort > 0 ? parsedPort : fallbackPort,
-          filePath: '',
-          d1AccountId: '',
-          rawFallback: urlPathFallback,
+      // Fallback for multi-host replica-set URIs (e.g. mongodb://h1:27017,h2:27017/app?tls=true)
+      // where WHATWG new URL() throws: extract scheme, primary seed host, and ?query params.
+      const schemeIdx = rawUrl.indexOf('://')
+      if (schemeIdx > 0) {
+        const proto = `${rawUrl.slice(0, schemeIdx).toLowerCase()}:`
+        urlRawScheme = proto
+        if (isTlsSchemeProto(proto)) {
+          urlTlsScheme = true
         }
-      } catch {
-        return {
-          driver,
-          scheme: 'raw',
-          host: '',
-          port: 0,
-          filePath: '',
-          d1AccountId: '',
-          rawFallback: rawUrl.toLowerCase(),
+        const rest = rawUrl.slice(schemeIdx + 3)
+        const hashIdx = rest.indexOf('#')
+        const beforeHash = hashIdx >= 0 ? rest.slice(0, hashIdx) : rest
+        const qIdx = beforeHash.indexOf('?')
+        const beforeQuery = qIdx >= 0 ? beforeHash.slice(0, qIdx) : beforeHash
+        const queryPart = qIdx >= 0 ? beforeHash.slice(qIdx + 1) : ''
+        const slashIdx = beforeQuery.indexOf('/')
+        const authority = slashIdx >= 0 ? beforeQuery.slice(0, slashIdx) : beforeQuery
+        const atIdx = authority.lastIndexOf('@')
+        const hostList = atIdx >= 0 ? authority.slice(atIdx + 1) : authority
+        const firstSeed = (hostList.split(',')[0] ?? '').trim()
+        if (firstSeed.startsWith('[')) {
+          const closeIdx = firstSeed.indexOf(']')
+          if (closeIdx > 1) {
+            urlHostname = firstSeed.slice(1, closeIdx)
+          }
+        } else if (firstSeed) {
+          urlHostname = firstSeed.split(':')[0] ?? ''
+        }
+        if (queryPart) {
+          for (const [k, v] of new URLSearchParams(queryPart).entries()) {
+            processParam(k, v)
+          }
         }
       }
     }
+  } else if (driver === 'mssql' && rawUrl) {
+    const adoDiagnostics = { unterminated: false, malformed: false }
+    for (const [k, v] of parseMssqlAdoNetKeyValues(rawUrl, adoDiagnostics)) {
+      if (
+        !urlHostname &&
+        (k === 'server' || k === 'data source' || k === 'addr' || k === 'address' || k === 'network address')
+      ) {
+        const parsedServer = parseAdoNetServerEndpoint(v)
+        if (parsedServer.host) {
+          urlHostname = parsedServer.host
+        }
+      }
+      processParam(k, v, true)
+    }
+    // Fail closed: an unterminated or malformed `{`/`"`/`'` value may hide later TLS/server options.
+    if (adoDiagnostics.unterminated || adoDiagnostics.malformed) hasDuplicateSecurityParam = true
+  }
+
+  // Structured JSON serialization over sorted `[key, rawValue]` tuples prevents `%0A` / `=` delimiter injection.
+  routingParams.sort((a, b) =>
+    a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0
+  )
+
+  return {
+    securityParams,
+    hasDuplicateSecurityParam,
+    hasConflictingTlsParams: sawAnyUrlTlsDisable && sawAnyUrlTlsEnable,
+    routingParamSignature: JSON.stringify(routingParams),
+    urlHostname,
+    urlRawScheme,
+    urlTlsScheme,
+    weakestUrlSslMode,
+    sawAnyUrlTlsDisable,
+    sawUrlSslModeDisable,
+    sawUrlEncryptDisable,
+    sawUrlEncryptEnable,
+    sawUrlEncryptStrict,
+    sawUrlTlsFlagDisable,
+    sawUrlTlsFlagEnable,
+    sawUrlTrustServerCertTrue,
+    sawUrlMongoAllowInvalidCerts,
+    sawUrlMongoAllowInvalidHostnames,
+    sawUrlMongoInsecure,
+    urlAllowsInvalidCert,
+  }
+}
+
+const CLOUD_AUTO_SSL_DRIVERS: ReadonlySet<string> = new Set([
+  'postgres',
+  'cockroachdb',
+  'mysql',
+  'mariadb',
+  'mssql',
+])
+
+interface EffectiveTlsStrength {
+  tlsEnabled: boolean
+  verifyLevel: number
+  strictCert: boolean
+  verifyHostname: boolean
+  encryptStrict: boolean
+}
+
+const PLAINTEXT_TLS: EffectiveTlsStrength = {
+  tlsEnabled: false,
+  verifyLevel: 0,
+  strictCert: false,
+  verifyHostname: false,
+  encryptStrict: false,
+}
+
+const STRICT_DEFAULT_TLS: EffectiveTlsStrength = {
+  tlsEnabled: true,
+  verifyLevel: 4,
+  strictCert: true,
+  verifyHostname: true,
+  encryptStrict: false,
+}
+
+function resolveEffectiveTlsStrength(
+  profile: ConnectionProfileInput,
+  inspected?: ParsedProfileTlsParams
+): EffectiveTlsStrength {
+  const tlsParams = inspected ?? inspectProfileTlsParams(profile)
+  const driver = typeof profile.driver === 'string' ? profile.driver.trim().toLowerCase() : ''
+  const rawProfileMode =
+    typeof profile.sslMode === 'string' ? profile.sslMode.trim().toLowerCase().replace(/_/g, '-') : ''
+  const profileExplicitMode = rawProfileMode && rawProfileMode !== 'auto' ? rawProfileMode : ''
+  const hasCustomCerts = Boolean(
+    (typeof profile.sslCaPath === 'string' && profile.sslCaPath.trim()) ||
+      (typeof profile.sslCertPath === 'string' && profile.sslCertPath.trim()) ||
+      (typeof profile.sslKeyPath === 'string' && profile.sslKeyPath.trim())
+  )
+  const hasExplicitRejectUnauthorized =
+    profile.sslRejectUnauthorized !== undefined && profile.ssl !== false
+  const hasExplicitProfileSni =
+    profile.ssl !== false &&
+    typeof profile.tlsServername === 'string' &&
+    profile.tlsServername.trim().length > 0
+  // Mirrors resolveEffectiveTlsOptions(): 'false' | 'object' | 'undefined'
+  const tlsOverrideKind: 'false' | 'object' | 'undefined' =
+    profileExplicitMode === 'disable' || profileExplicitMode === 'disabled'
+      ? 'false'
+      : hasCustomCerts ||
+          Boolean(profileExplicitMode) ||
+          hasExplicitRejectUnauthorized ||
+          hasExplicitProfileSni
+        ? 'object'
+        : 'undefined'
+
+  const rawEffectiveHost =
+    (typeof profile.tlsServername === 'string' && profile.tlsServername.trim()) ||
+    (typeof profile.host === 'string' && profile.host.trim()) ||
+    tlsParams.urlHostname
+  const effectiveHost =
+    driver === 'mssql' && rawEffectiveHost.includes('\\')
+      ? rawEffectiveHost.slice(0, rawEffectiveHost.indexOf('\\')).trim()
+      : rawEffectiveHost
+
+  const evalTlsOverrideObject = (opts?: {
+    urlAllowsInvalidCert?: boolean
+    encryptStrict?: boolean
+  }): EffectiveTlsStrength => {
+    const allowInvalid = Boolean(opts?.urlAllowsInvalidCert)
+    const encryptStrict = Boolean(opts?.encryptStrict)
+    if (profileExplicitMode === 'allow' || profileExplicitMode === 'prefer' || profileExplicitMode === 'preferred') {
+      const strict = profile.sslRejectUnauthorized !== false && !allowInvalid
+      return { tlsEnabled: true, verifyLevel: 1, strictCert: strict, verifyHostname: false, encryptStrict }
+    }
+    if (profileExplicitMode === 'require' || profileExplicitMode === 'required') {
+      const strict = profile.sslRejectUnauthorized === true && !allowInvalid
+      return { tlsEnabled: true, verifyLevel: 2, strictCert: strict, verifyHostname: strict, encryptStrict }
+    }
+    if (profileExplicitMode === 'verify-ca') {
+      const strict = !allowInvalid
+      return { tlsEnabled: true, verifyLevel: 3, strictCert: strict, verifyHostname: false, encryptStrict }
+    }
+    if (profileExplicitMode === 'verify-full' || profileExplicitMode === 'verify-identity') {
+      const strict = !allowInvalid
+      return { tlsEnabled: true, verifyLevel: 4, strictCert: strict, verifyHostname: strict, encryptStrict }
+    }
+    if (profileExplicitMode === 'strict') {
+      const strict = !allowInvalid
+      return {
+        tlsEnabled: true,
+        verifyLevel: 5,
+        strictCert: strict,
+        verifyHostname: strict,
+        encryptStrict: driver === 'mssql' || encryptStrict,
+      }
+    }
+    // Implicit tlsOverride (custom certs / sslRejectUnauthorized / tlsServername without explicit sslMode)
+    const strict = profile.sslRejectUnauthorized !== false && !allowInvalid
     return {
-      driver,
-      scheme: 'raw',
-      host: normalizeCanonicalHost(profile.host),
-      port:
-        typeof profile.port === 'number' && Number.isInteger(profile.port) && profile.port > 0
-          ? profile.port
-          : defaultPort,
-      filePath: '',
-      d1AccountId: '',
-      rawFallback: rawUrl.replace(/\s+/g, ' ').trim().toLowerCase(),
+      tlsEnabled: true,
+      verifyLevel: strict ? (encryptStrict ? 5 : 4) : 2,
+      strictCert: strict,
+      verifyHostname: strict,
+      encryptStrict,
     }
   }
 
-  const host = normalizeCanonicalHost(profile.host) || 'localhost'
-  const port =
-    typeof profile.port === 'number' && Number.isInteger(profile.port) && profile.port > 0
-      ? profile.port
-      : driver === 'clickhouse' && profile.ssl
-        ? 8443
-        : defaultPort
-  const scheme =
-    driver === 'clickhouse' || driver === 'elasticsearch' || driver === 'custom'
-      ? profile.ssl
-        ? 'https:'
-        : 'http:'
-      : driver === 'neo4j'
-        ? profile.ssl
-          ? 'neo4j+s:'
-          : 'bolt:'
-        : driver === 'redis' && profile.ssl
-          ? 'rediss:'
-          : driver
-  return {
-    driver,
-    scheme,
-    host,
-    port,
-    filePath: '',
-    d1AccountId: '',
-    rawFallback: '',
+  // 1. Cloudflare D1: forced HTTPS unless explicit http:// loopback emulator
+  if (driver === 'd1') {
+    if (tlsParams.urlRawScheme === 'http:') return PLAINTEXT_TLS
+    if (tlsOverrideKind === 'object') return evalTlsOverrideObject()
+    // When tlsOverride is undefined/false, D1Session uses fetch('https://...') with strict cert verification.
+    return STRICT_DEFAULT_TLS
   }
+
+  // 2. LibSQL: https:// and wss:// always negotiate TLS; libsql:// and host-only downgrade to http:// when ssl===false or sslMode==='disable'
+  if (driver === 'libsql') {
+    const wantsPlaintext =
+      profile.ssl === false || profileExplicitMode === 'disable' || profileExplicitMode === 'disabled'
+    const isTls =
+      tlsParams.urlRawScheme === 'http:' || tlsParams.urlRawScheme === 'ws:'
+        ? false
+        : tlsParams.urlRawScheme === 'https:' || tlsParams.urlRawScheme === 'wss:'
+          ? true
+          : !wantsPlaintext
+    if (!isTls) return PLAINTEXT_TLS
+    if (tlsOverrideKind === 'object') return evalTlsOverrideObject()
+    // When tlsOverride is undefined/false, LibsqlSession uses fetch('https://...') with strict cert verification.
+    return STRICT_DEFAULT_TLS
+  }
+
+  // 3. ClickHouse: normalizeClickHouseBaseUrl + resolveEffectiveTlsOptions exact precedence
+  if (driver === 'clickhouse') {
+    if (tlsOverrideKind === 'false') return PLAINTEXT_TLS
+    if (tlsOverrideKind === 'object') return evalTlsOverrideObject()
+    if (tlsParams.urlRawScheme === 'https:' || tlsParams.urlRawScheme === 'clickhouses:') {
+      return STRICT_DEFAULT_TLS
+    }
+    if (tlsParams.urlRawScheme === 'http:' || tlsParams.urlRawScheme === 'clickhouse:') {
+      return PLAINTEXT_TLS
+    }
+    return profile.ssl === true ? STRICT_DEFAULT_TLS : PLAINTEXT_TLS
+  }
+
+  // 4. MSSQL: buildMssqlPoolConfig exact precedence (honors URL encrypt/trustServerCertificate only when not overridden)
+  if (driver === 'mssql') {
+    if (tlsOverrideKind === 'false') return PLAINTEXT_TLS
+    if (tlsOverrideKind === 'object') {
+      const isStrict = profileExplicitMode === 'strict' || tlsParams.sawUrlEncryptStrict
+      return evalTlsOverrideObject({ encryptStrict: isStrict })
+    }
+    const encryptStrict =
+      (profile.ssl === undefined || profile.ssl === true) && tlsParams.sawUrlEncryptStrict
+    const encryptOn =
+      profile.ssl !== undefined
+        ? Boolean(profile.ssl)
+        : tlsParams.sawUrlEncryptDisable
+          ? false
+          : tlsParams.sawUrlEncryptEnable
+            ? true
+            : Boolean(effectiveHost) && isCloudDatabaseHost(effectiveHost)
+    if (!encryptOn) return PLAINTEXT_TLS
+    const strict = !tlsParams.sawUrlTrustServerCertTrue
+    return {
+      tlsEnabled: true,
+      verifyLevel: encryptStrict ? 5 : strict ? 4 : 2,
+      strictCert: strict,
+      verifyHostname: strict,
+      encryptStrict,
+    }
+  }
+
+  // 5. MongoDB: buildMongoConnectionConfig exact precedence (honors URL tls/ssl/tlsAllowInvalid* only when not overridden)
+  if (driver === 'mongodb') {
+    if (tlsOverrideKind === 'false') return PLAINTEXT_TLS
+    if (tlsOverrideKind === 'object') {
+      return evalTlsOverrideObject()
+    }
+    if (profile.ssl === false) return PLAINTEXT_TLS
+    const tlsOn =
+      profile.ssl === true ||
+      (!tlsParams.sawUrlTlsFlagDisable &&
+        (tlsParams.urlRawScheme === 'mongodb+srv:' || tlsParams.sawUrlTlsFlagEnable))
+    if (!tlsOn) return PLAINTEXT_TLS
+    const strictCert = !tlsParams.sawUrlMongoAllowInvalidCerts
+    const verifyHostname = strictCert && !tlsParams.sawUrlMongoAllowInvalidHostnames
+    return {
+      tlsEnabled: true,
+      verifyLevel: strictCert && verifyHostname ? 4 : strictCert ? 3 : 2,
+      strictCert,
+      verifyHostname,
+      encryptStrict: false,
+    }
+  }
+
+  // 6. Oracle: buildOracleConnectionConfig exact precedence (tcps:///(PROTOCOL=TCPS) stays TCPS; ignores URL ?ssl=false)
+  if (driver === 'oracle') {
+    const wantsTls =
+      tlsParams.urlTlsScheme ||
+      (tlsOverrideKind !== 'false' && (tlsOverrideKind === 'object' || profile.ssl === true))
+    if (!wantsTls) return PLAINTEXT_TLS
+    if (tlsOverrideKind === 'object') return evalTlsOverrideObject()
+    const strict = profile.sslRejectUnauthorized !== false
+    return {
+      tlsEnabled: true,
+      verifyLevel: strict ? 4 : 2,
+      strictCert: strict,
+      verifyHostname: strict,
+      encryptStrict: false,
+    }
+  }
+
+  // 7. Redis: RedisSession exact precedence (rediss:// + profile.ssl + resolveEffectiveTlsOptions; ignores URL ?ssl=false)
+  if (driver === 'redis') {
+    if (tlsOverrideKind === 'false') return PLAINTEXT_TLS
+    if (tlsOverrideKind === 'object') return evalTlsOverrideObject()
+    const sslOn =
+      profile.ssl !== undefined ? Boolean(profile.ssl) : tlsParams.urlRawScheme === 'rediss:'
+    return sslOn ? STRICT_DEFAULT_TLS : PLAINTEXT_TLS
+  }
+
+  // 8. Postgres / CockroachDB / MySQL / MariaDB: host/port-only drivers (ignore URL query sslmode/ssl)
+  if (CLOUD_AUTO_SSL_DRIVERS.has(driver)) {
+    if (tlsOverrideKind === 'false') return PLAINTEXT_TLS
+    if (tlsOverrideKind === 'object') return evalTlsOverrideObject()
+    const useSsl =
+      profile.ssl !== undefined
+        ? Boolean(profile.ssl)
+        : driver === 'cockroachdb' || (Boolean(effectiveHost) && isCloudDatabaseHost(effectiveHost))
+    return useSsl ? STRICT_DEFAULT_TLS : PLAINTEXT_TLS
+  }
+
+  // 9. Cassandra BYOD: byod-templates.ts only activates TLS when profile.ssl === true
+  if (driver === 'cassandra') {
+    if (profile.ssl !== true) return PLAINTEXT_TLS
+    const strict = Boolean(profile.sslRejectUnauthorized ?? profileExplicitMode !== 'require')
+    const level =
+      profileExplicitMode === 'verify-ca'
+        ? 3
+        : profileExplicitMode === 'require'
+          ? 2
+          : strict
+            ? 4
+            : 2
+    return {
+      tlsEnabled: true,
+      verifyLevel: level,
+      strictCert: strict,
+      verifyHostname: strict && profileExplicitMode !== 'verify-ca',
+      encryptStrict: false,
+    }
+  }
+
+  // 10. Elasticsearch BYOD: byod-templates.ts uses HTTPS whenever url starts with https:// or (!url && profile.ssl)
+  if (driver === 'elasticsearch') {
+    const useTls =
+      tlsParams.urlRawScheme === 'https:' ||
+      (!tlsParams.urlRawScheme && profile.ssl === true)
+    if (!useTls) return PLAINTEXT_TLS
+    const strict = Boolean(profile.sslRejectUnauthorized ?? profileExplicitMode !== 'require')
+    return {
+      tlsEnabled: true,
+      verifyLevel: strict ? 4 : 2,
+      strictCert: strict,
+      verifyHostname: strict,
+      encryptStrict: false,
+    }
+  }
+
+  // 11. Neo4j BYOD: byod-templates.ts honors explicit neo4j+s/bolt+s (strict) vs neo4j+ssc/bolt+ssc (unverified) vs bolt/neo4j (plaintext)
+  if (driver === 'neo4j') {
+    if (tlsParams.urlRawScheme === 'neo4j+s:' || tlsParams.urlRawScheme === 'bolt+s:') {
+      return STRICT_DEFAULT_TLS
+    }
+    if (tlsParams.urlRawScheme === 'neo4j+ssc:' || tlsParams.urlRawScheme === 'bolt+ssc:') {
+      return {
+        tlsEnabled: true,
+        verifyLevel: 2,
+        strictCert: false,
+        verifyHostname: false,
+        encryptStrict: false,
+      }
+    }
+    if (tlsParams.urlRawScheme) {
+      return PLAINTEXT_TLS
+    }
+    return profile.ssl === true ? STRICT_DEFAULT_TLS : PLAINTEXT_TLS
+  }
+
+  // 12. Always-HTTPS cloud BYOD adapters & local file adapters
+  if (driver === 'snowflake' || driver === 'bigquery') {
+    return STRICT_DEFAULT_TLS
+  }
+  if (driver === 'duckdb' || driver === 'sqlite') {
+    return PLAINTEXT_TLS
+  }
+
+  // 13. Remaining custom BYOD drivers (fail-closed generic TLS strength)
+  if (tlsOverrideKind === 'false') return PLAINTEXT_TLS
+  if (profile.ssl === false && tlsOverrideKind === 'undefined') return PLAINTEXT_TLS
+  if (tlsParams.sawAnyUrlTlsDisable && !profileExplicitMode) return PLAINTEXT_TLS
+  if (tlsOverrideKind === 'object') {
+    return evalTlsOverrideObject({ urlAllowsInvalidCert: tlsParams.urlAllowsInvalidCert })
+  }
+  const urlMode = tlsParams.weakestUrlSslMode
+  const strict = profile.sslRejectUnauthorized !== false && !tlsParams.urlAllowsInvalidCert
+  if (urlMode === 'verify-full' || urlMode === 'verify-identity' || urlMode === 'strict') {
+    return { tlsEnabled: true, verifyLevel: urlMode === 'strict' ? 5 : 4, strictCert: strict, verifyHostname: strict, encryptStrict: false }
+  }
+  if (urlMode === 'verify-ca') {
+    return { tlsEnabled: true, verifyLevel: 3, strictCert: strict, verifyHostname: false, encryptStrict: false }
+  }
+  if (urlMode === 'require' || urlMode === 'required') {
+    return { tlsEnabled: true, verifyLevel: 2, strictCert: strict, verifyHostname: strict, encryptStrict: false }
+  }
+  const genericTlsOn =
+    profile.ssl === true || tlsParams.urlTlsScheme || tlsParams.sawUrlTlsFlagEnable
+  if (!genericTlsOn) return PLAINTEXT_TLS
+  return {
+    tlsEnabled: true,
+    verifyLevel: strict ? 4 : 2,
+    strictCert: strict,
+    verifyHostname: strict,
+    encryptStrict: false,
+  }
+}
+
+function normalizeSshTransportSignature(profile: ConnectionProfileInput): string {
+  if (!profile.sshEnabled) return ''
+  const host = normalizeCanonicalHost(profile.sshHost)
+  const port =
+    typeof profile.sshPort === 'number' && Number.isInteger(profile.sshPort) && profile.sshPort > 0
+      ? profile.sshPort
+      : 22
+  const hops = Array.isArray(profile.sshJumpHosts)
+    ? profile.sshJumpHosts
+        .map((hop) => {
+          const hHost = normalizeCanonicalHost(hop?.host)
+          const hPort =
+            typeof hop?.port === 'number' && Number.isInteger(hop.port) && hop.port > 0 ? hop.port : 22
+          return `${hHost}:${hPort}`
+        })
+        .join('>')
+    : ''
+  return `${host}:${port}|${hops}`
 }
 
 /**
  * Pure fail-closed predicate verifying whether a stored OS-keyring secret belonging to `stored`
  * may safely be reused when testing or saving `candidate`. Prevents SSRF secret-oracle exfiltration
- * where a caller mutates host/port/url/driver/sshHost/sslKeyPath while referencing an existing ID.
+ * where a caller mutates host/port/url/driver/sshHost/sslKeyPath while referencing an existing ID,
+ * and prevents TLS downgrade where a caller strips TLS/certificate verification while reusing a stored secret.
  */
 export function canReuseStoredSecretForTarget(
   stored: ConnectionProfileInput | null | undefined,
@@ -398,38 +934,81 @@ export function canReuseStoredSecretForTarget(
   const a = resolveCanonicalDbTarget(stored)
   const b = resolveCanonicalDbTarget(candidate)
   if (!a || !b) return false
-  return (
-    a.driver === b.driver &&
-    a.scheme === b.scheme &&
-    a.host === b.host &&
-    a.port === b.port &&
-    a.filePath === b.filePath &&
-    a.d1AccountId === b.d1AccountId &&
-    a.rawFallback === b.rawFallback
-  )
-}
-
-function resolveLibsqlEndpointCandidate(profile: ConnectionProfileInput): string {
-  let raw = typeof profile.url === 'string' ? profile.url.trim() : ''
-  const preferredProto = profile.ssl === false ? 'http' : 'https'
-  if (!raw && typeof profile.host === 'string' && profile.host.trim().length > 0) {
-    const host = profile.host.trim()
-    const isDefaultPort =
-      !profile.port ||
-      (preferredProto === 'https' && profile.port === 443) ||
-      (preferredProto === 'http' && profile.port === 80)
-    raw = isDefaultPort
-      ? `${preferredProto}://${host}`
-      : `${preferredProto}://${host}:${profile.port}`
+  if (
+    a.driver !== b.driver ||
+    a.scheme !== b.scheme ||
+    a.host !== b.host ||
+    a.port !== b.port ||
+    a.filePath !== b.filePath ||
+    a.d1AccountId !== b.d1AccountId ||
+    a.rawFallback !== b.rawFallback
+  ) {
+    return false
   }
-  if (!raw) return ''
-  if (/^libsql:\/\//i.test(raw) && profile.ssl === false) {
-    return raw.replace(/^libsql:\/\//i, 'http://')
+  if (Boolean(stored.sshEnabled) || Boolean(candidate.sshEnabled)) {
+    if (Boolean(stored.sshEnabled) !== Boolean(candidate.sshEnabled)) return false
+    if (normalizeSshTransportSignature(stored) !== normalizeSshTransportSignature(candidate)) {
+      return false
+    }
   }
-  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw)) {
-    return `${preferredProto}://${raw}`
+  const storedTlsParams = inspectProfileTlsParams(stored)
+  const candTlsParams = inspectProfileTlsParams(candidate)
+  if (candTlsParams.hasDuplicateSecurityParam || candTlsParams.hasConflictingTlsParams) return false
+  if (storedTlsParams.routingParamSignature !== candTlsParams.routingParamSignature) return false
+  if (storedTlsParams.hasDuplicateSecurityParam || storedTlsParams.hasConflictingTlsParams) {
+    const storedRawUrl = typeof stored.url === 'string' ? stored.url.trim() : ''
+    const candRawUrl = typeof candidate.url === 'string' ? candidate.url.trim() : ''
+    const explicitTlsProfileChanged =
+      stored.ssl !== candidate.ssl ||
+      (stored.sslMode ?? '') !== (candidate.sslMode ?? '') ||
+      stored.sslRejectUnauthorized !== candidate.sslRejectUnauthorized ||
+      (stored.sslCaPath ?? '').trim() !== (candidate.sslCaPath ?? '').trim() ||
+      (stored.sslCertPath ?? '').trim() !== (candidate.sslCertPath ?? '').trim() ||
+      (stored.sslKeyPath ?? '').trim() !== (candidate.sslKeyPath ?? '').trim() ||
+      (stored.tlsServername ?? '').trim() !== (candidate.tlsServername ?? '').trim()
+    if (storedRawUrl !== candRawUrl || explicitTlsProfileChanged) {
+      return false
+    }
   }
-  return raw
+  if (
+    (candTlsParams.sawUrlMongoAllowInvalidHostnames && !storedTlsParams.sawUrlMongoAllowInvalidHostnames) ||
+    (candTlsParams.sawUrlMongoInsecure && !storedTlsParams.sawUrlMongoInsecure)
+  ) {
+    return false
+  }
+  const storedTls = resolveEffectiveTlsStrength(stored, storedTlsParams)
+  const candTls = resolveEffectiveTlsStrength(candidate, candTlsParams)
+  if (storedTls.tlsEnabled && !candTls.tlsEnabled) return false
+  if (candTls.verifyLevel < storedTls.verifyLevel) return false
+  if (storedTls.tlsEnabled && storedTls.strictCert && !candTls.strictCert) return false
+  if (storedTls.tlsEnabled && storedTls.verifyHostname && !candTls.verifyHostname) return false
+  if (storedTls.tlsEnabled && stored.sslRejectUnauthorized !== false && candidate.sslRejectUnauthorized === false) {
+    return false
+  }
+  if (storedTls.encryptStrict && !candTls.encryptStrict) return false
+  const storedCa =
+    typeof stored.sslCaPath === 'string' && stored.sslCaPath.trim()
+      ? normalizePathForCompare(path.resolve(stored.sslCaPath.trim()))
+      : ''
+  const candCa =
+    typeof candidate.sslCaPath === 'string' && candidate.sslCaPath.trim()
+      ? normalizePathForCompare(path.resolve(candidate.sslCaPath.trim()))
+      : ''
+  if (storedCa !== candCa) return false
+  const storedSni =
+    typeof stored.tlsServername === 'string' ? stored.tlsServername.trim().toLowerCase() : ''
+  const candSni =
+    typeof candidate.tlsServername === 'string' ? candidate.tlsServername.trim().toLowerCase() : ''
+  if (storedSni !== candSni) return false
+  const storedUrlTls = storedTlsParams.securityParams
+  const candUrlTls = candTlsParams.securityParams
+  const tlsKeys = new Set([...Object.keys(storedUrlTls), ...Object.keys(candUrlTls)])
+  for (const key of tlsKeys) {
+    if ((storedUrlTls[key] ?? '') !== (candUrlTls[key] ?? '')) {
+      return false
+    }
+  }
+  return true
 }
 
 function collectConnectionSecretKeys(id: string, hopIds: readonly string[]): string[] {
@@ -552,37 +1131,17 @@ export function registerConnectionHandlers({
       const backup = await readHostConfigBackup()
       return Array.isArray(backup?.byodConfigs) ? backup.byodConfigs : null
     })
+    sessionManager.setConnectionsBackupLoader?.(async () => {
+      const backup = await readHostConfigBackup()
+      return Array.isArray(backup?.connections) && backup.connections.length > 0
+        ? backup.connections
+        : null
+    })
   }
 
   registerHandler('connections.list', async (): Promise<ConnectionProfile[]> => {
     await connectionsQueue.waitIdle()
-    let stored = await sessionManager.getStoredConnections()
-    if (stored.length === 0 && isLiveDesktopHost) {
-      stored = await connectionsQueue.run(async () => {
-        const latest = await sessionManager.getStoredConnections()
-        if (latest.length > 0) return latest
-        // Distinguish explicitly cleared/deleted-empty `[]` from missing/null storage so
-        // transient backup-write failures never resurrect a deleted last connection.
-        const [rawPrimary, rawLegacy] = await Promise.all([
-          orca.storage.get(SAVED_CONNECTIONS_STORAGE_KEY).catch(() => null),
-          orca.storage.get('connections').catch(() => null),
-        ])
-        if (Array.isArray(rawPrimary) || Array.isArray(rawLegacy)) {
-          return latest
-        }
-        const backup = await readHostConfigBackup()
-        if (Array.isArray(backup?.connections) && backup.connections.length > 0) {
-          const sanitizedBackup = backup.connections
-            .filter((c) => c && typeof c === 'object' && typeof c.id === 'string' && c.id.length > 0)
-            .map(sanitizeConnectionProfile)
-          if (sanitizedBackup.length > 0) {
-            await sessionManager.saveStoredConnections(sanitizedBackup)
-            return sanitizedBackup
-          }
-        }
-        return latest
-      })
-    }
+    const stored = await sessionManager.getStoredConnections()
     const cleaned = stored.filter(
       (c) =>
         c &&
@@ -650,17 +1209,25 @@ export function registerConnectionHandlers({
       input.profile.driver === 'libsql' ? resolveLibsqlEndpointCandidate(input.profile) : ''
     if (input.profile.driver === 'libsql' && libsqlSaveCandidate) {
       const checked = validateLibsqlEndpointUrl(libsqlSaveCandidate, {
-        hasAuthToken: Boolean(
-          (typeof input.authToken === 'string' && input.authToken.trim().length > 0) ||
-            input.profile.hasAuthToken
-        ),
+        hasAuthToken: typeof input.authToken === 'string'
+          ? Boolean(input.authToken.trim())
+          : Boolean(input.profile.hasAuthToken),
       })
       if (!checked.ok) {
         throw createHostError('invalid_params', checked.error)
       }
     }
 
+    const roCheckRaw = validateReadOnlyProfileOptions(input.profile)
+    if (!roCheckRaw.ok) {
+      throw createHostError('invalid_params', roCheckRaw.message)
+    }
+
     const normalized = sanitizeConnectionProfile(await normalizeSqliteProfile(input.profile))
+    const roCheckNormalized = validateReadOnlyProfileOptions(normalized)
+    if (!roCheckNormalized.ok) {
+      throw createHostError('invalid_params', roCheckNormalized.message)
+    }
     const id =
       normalized.id && !normalized.id.startsWith('ws_')
         ? normalized.id
@@ -680,45 +1247,6 @@ export function registerConnectionHandlers({
       input.sshExplicitlyDisabled === true || (hasOwn('sshEnabled') && !input.profile.sshEnabled)
 
     return await connectionsQueue.run(async () => {
-      if (d1HttpLoopback) {
-        let effectiveToken: string | undefined
-        if (input.authToken !== undefined) {
-          effectiveToken = input.authToken
-        } else {
-          if (input.sourceConnectionId) {
-            effectiveToken = await sessionManager.getSecret(input.sourceConnectionId, 'd1')
-          }
-          if (!effectiveToken) {
-            effectiveToken = await sessionManager.getSecret(id, 'd1')
-          }
-        }
-        if (effectiveToken && effectiveToken.trim().length > 0) {
-          throw createHostError(
-            'invalid_params',
-            'Cloudflare D1 cannot send an API token over plain HTTP; use an HTTPS endpoint or remove the token for a localhost/loopback emulator.'
-          )
-        }
-      }
-      if (libsqlHttpLoopback) {
-        let effectiveToken: string | undefined
-        if (input.authToken !== undefined) {
-          effectiveToken = input.authToken
-        } else {
-          if (input.sourceConnectionId) {
-            effectiveToken = await sessionManager.getSecret(input.sourceConnectionId, 'libsql')
-          }
-          if (!effectiveToken) {
-            effectiveToken = await sessionManager.getSecret(id, 'libsql')
-          }
-        }
-        if (effectiveToken && effectiveToken.trim().length > 0) {
-          const checked = validateLibsqlEndpointUrl(libsqlSaveCandidate, { hasAuthToken: true })
-          if (!checked.ok) {
-            throw createHostError('invalid_params', checked.error)
-          }
-        }
-      }
-
       const runStorageLocked = async <T>(fn: () => Promise<T>): Promise<T> => {
         if (typeof sessionManager.withConnectionStorageLock === 'function') {
           return await sessionManager.withConnectionStorageLock(fn)
@@ -744,6 +1272,8 @@ export function registerConnectionHandlers({
             merged.aiPolicy = existing.aiPolicy
           }
           if (existing.driver === normalized.driver) {
+            if (!hasOwn('hasPassword')) merged.hasPassword = existing.hasPassword
+            if (!hasOwn('hasAuthToken')) merged.hasAuthToken = existing.hasAuthToken
             if (!hasOwn('sslMode')) merged.sslMode = existing.sslMode
             if (!hasOwn('sslCaPath')) merged.sslCaPath = existing.sslCaPath
             if (!hasOwn('sslCertPath')) merged.sslCertPath = existing.sslCertPath
@@ -775,6 +1305,39 @@ export function registerConnectionHandlers({
           delete merged.aiPolicy
         }
 
+        const usesTokenSave = merged.driver === 'libsql' || merged.driver === 'd1'
+        const priorTokenProfile = existing ?? sourceProfile
+        if (usesTokenSave && input.authToken === undefined &&
+            priorTokenProfile?.driver === merged.driver && priorTokenProfile.hasAuthToken === false) {
+          merged.hasAuthToken = false
+        }
+        const allowCopyDb = canReuseStoredSecretForTarget(sourceProfile, merged, 'db')
+        const mayReuseStoredToken = input.authToken === undefined && merged.hasAuthToken !== false
+        const copyStoredToken = usesTokenSave && allowCopyDb &&
+          mayReuseStoredToken && sourceProfile?.hasAuthToken !== false
+        if (d1HttpLoopback || libsqlHttpLoopback) {
+          const driver = d1HttpLoopback ? 'd1' : 'libsql'
+          const hasDeclaredStoredToken = mayReuseStoredToken &&
+            [sourceProfile, existing].some((profile) => profile?.driver === driver && profile.hasAuthToken === true)
+          const sourceToken = !hasDeclaredStoredToken && copyStoredToken && sourceProfile
+            ? await sessionManager.getSecret(sourceProfile.id, driver)
+            : undefined
+          const useExistingToken = mayReuseStoredToken && !hasDeclaredStoredToken && existing?.hasAuthToken !== false &&
+            canReuseStoredSecretForTarget(existing, merged, 'db')
+          const effectiveToken = input.authToken ?? (sourceToken ||
+            (useExistingToken ? await sessionManager.getSecret(id, driver) : undefined))
+          if (hasDeclaredStoredToken || effectiveToken?.trim()) {
+            if (d1HttpLoopback) {
+              throw createHostError(
+                'invalid_params',
+                'Cloudflare D1 cannot send an API token over plain HTTP; use an HTTPS endpoint or remove the token for a localhost/loopback emulator.'
+              )
+            }
+            const checked = validateLibsqlEndpointUrl(libsqlSaveCandidate, { hasAuthToken: true })
+            if (!checked.ok) throw createHostError('invalid_params', checked.error)
+          }
+        }
+
         const incomingHopSecrets = input.sshJumpHopSecrets
         const effectiveHopSecrets: Record<string, SshJumpHopSecret> = {}
         const copyHopIds: string[] = []
@@ -783,10 +1346,8 @@ export function registerConnectionHandlers({
 
         const copyPrefixes: string[] = []
         if (input.sourceConnectionId) {
-          const allowCopyDb = canReuseStoredSecretForTarget(sourceProfile, merged, 'db')
           const allowCopySslKey = canReuseStoredSecretForTarget(sourceProfile, merged, 'sslKey')
           const allowCopySsh = canReuseStoredChainSecret(sourceProfile, merged, { kind: 'bastion' })
-          const usesTokenSave = merged.driver === 'libsql' || merged.driver === 'd1'
 
           if (!allowCopyDb) {
             const wantsDbCopy = usesTokenSave
@@ -800,7 +1361,7 @@ export function registerConnectionHandlers({
             }
           } else {
             if (input.password === undefined) copyPrefixes.push('pwd')
-            if (input.authToken === undefined) copyPrefixes.push('tok')
+            if (copyStoredToken || (!usesTokenSave && input.authToken === undefined)) copyPrefixes.push('tok')
           }
 
           const effectiveAllowCopySslKey = allowCopyDb && allowCopySslKey
@@ -841,10 +1402,12 @@ export function registerConnectionHandlers({
             for (let i = 0; i < merged.sshJumpHosts.length; i += 1) {
               const hop = merged.sshJumpHosts[i]
               const supplied = incomingHopSecrets?.[hop.hopId]
-              const allowHopCopy = canReuseStoredChainSecret(sourceProfile, merged, {
-                kind: 'hop',
-                hopIndex: i,
-              })
+              const allowHopCopy =
+                allowCopyDb &&
+                canReuseStoredChainSecret(sourceProfile, merged, {
+                  kind: 'hop',
+                  hopIndex: i,
+                })
               const needsStoredPwd = supplied?.password === undefined && Boolean(hop.hasPassword)
               const needsStoredPass = supplied?.passphrase === undefined && Boolean(hop.hasPassphrase)
               if (!allowHopCopy && (needsStoredPwd || needsStoredPass)) {
@@ -868,12 +1431,13 @@ export function registerConnectionHandlers({
         const existingSshTargetChanged = Boolean(
           existing &&
             (existing.sshEnabled || merged.sshEnabled) &&
-            !canReuseStoredChainSecret(existing, merged, { kind: 'bastion' })
+            (existingDbTargetChanged ||
+              !canReuseStoredChainSecret(existing, merged, { kind: 'bastion' }))
         )
         const existingSslKeyTargetChanged = Boolean(
           existing &&
             (existing.sslKeyPath || merged.sslKeyPath) &&
-            !canReuseStoredSecretForTarget(existing, merged, 'sslKey')
+            (existingDbTargetChanged || !canReuseStoredSecretForTarget(existing, merged, 'sslKey'))
         )
 
         const staleHopIdsToPurge: string[] = []
@@ -885,7 +1449,8 @@ export function registerConnectionHandlers({
                 const hopChainReusable =
                   !existing ||
                   !existingHop ||
-                  canReuseStoredChainSecret(existing, merged, { kind: 'hop', hopIndex: idx })
+                  (!existingDbTargetChanged &&
+                    canReuseStoredChainSecret(existing, merged, { kind: 'hop', hopIndex: idx }))
 
                 const effPwd =
                   supplied?.password !== undefined
@@ -936,7 +1501,6 @@ export function registerConnectionHandlers({
           merged.sshJumpHosts = nextJumpHosts
         }
 
-        const usesTokenSave = merged.driver === 'libsql' || merged.driver === 'd1'
         const effectivePasswordInput =
           input.password !== undefined
             ? input.password
@@ -975,7 +1539,7 @@ export function registerConnectionHandlers({
         const hasAuthToken =
           effectiveAuthTokenInput !== undefined
             ? Boolean(effectiveAuthTokenInput)
-            : Boolean(merged.hasAuthToken)
+            : merged.hasAuthToken
         const hasSslKeyPassphrase =
           effectiveSslKeyPassphraseInput !== undefined
             ? Boolean(effectiveSslKeyPassphraseInput)
@@ -993,7 +1557,7 @@ export function registerConnectionHandlers({
           ...merged,
           id,
           hasPassword,
-          hasAuthToken: hasAuthToken || undefined,
+          hasAuthToken,
           hasSslKeyPassphrase: hasSslKeyPassphrase || undefined,
           hasSshPassphrase: hasSshPassphrase || undefined,
           hasSshPassword: hasSshPassword || undefined,
@@ -1009,11 +1573,13 @@ export function registerConnectionHandlers({
         const nextHopIds = (profileToSave.sshJumpHosts ?? []).map((h) => h.hopId)
         const prevPrimaryStorage = await orca.storage.get(SAVED_CONNECTIONS_STORAGE_KEY)
         const prevLegacyStorage = await orca.storage.get('connections')
+        const keepTokenOnRollback = usesTokenSave && effectiveAuthTokenInput === undefined && !copyStoredToken
+        const tokenKey = 'tok_' + id
+        const rollbackKeys = collectConnectionSecretKeys(
+          id, Array.from(new Set([...existingHopIds, ...nextHopIds]))
+        ).filter((key) => !keepTokenOnRollback || key !== tokenKey)
         const secretSnapshot = existing
-          ? await snapshotConnectionSecrets(
-              orca.secrets,
-              collectConnectionSecretKeys(id, Array.from(new Set([...existingHopIds, ...nextHopIds])))
-            )
+          ? await snapshotConnectionSecrets(orca.secrets, rollbackKeys)
           : new Map<string, string | null>()
 
         try {
@@ -1044,7 +1610,11 @@ export function registerConnectionHandlers({
             await restoreConnectionStorage(orca.storage, prevPrimaryStorage, prevLegacyStorage)
           })
           if (!existing) {
-            await sessionManager.deleteSecret(id, nextHopIds).catch(() => {})
+            if (keepTokenOnRollback) {
+              await Promise.allSettled(rollbackKeys.map(async (key) => orca.secrets.delete(key)))
+            } else {
+              await sessionManager.deleteSecret(id, nextHopIds).catch(() => {})
+            }
           } else {
             await restoreConnectionSecrets(orca.secrets, secretSnapshot)
           }
@@ -1126,6 +1696,7 @@ export function registerConnectionHandlers({
       await sessionManager.closeSession(input.id)
       schemaCache?.invalidateConnection(input.id)
       await clearPersistedSelectedSchema(orca, input.id)
+      await clearUiDataCacheForConnection(input.id)
       await tableDisplayStateStore?.deleteByConnection(input.id).catch(() => {})
       await erLayoutStateStore?.deleteByConnection(input.id).catch(() => {})
 
@@ -1297,7 +1868,16 @@ export function registerConnectionHandlers({
       )
     }
 
+    const roCheckRaw = validateReadOnlyProfileOptions(input.profile)
+    if (!roCheckRaw.ok) {
+      throw createHostError('invalid_params', roCheckRaw.message)
+    }
+
     const normalized = sanitizeConnectionProfile(await normalizeSqliteProfile(input.profile))
+    const roCheckNormalized = validateReadOnlyProfileOptions(normalized)
+    if (!roCheckNormalized.ok) {
+      throw createHostError('invalid_params', roCheckNormalized.message)
+    }
     if (
       normalized.driver === 'd1' &&
       typeof normalized.url === 'string' &&
@@ -1329,6 +1909,10 @@ export function registerConnectionHandlers({
       !normalized.id.startsWith('conn_test_')
         ? normalized.id
         : input.sourceConnectionId
+    if (secretLookupId) await connectionsQueue.waitIdle()
+    const testedRevision = secretLookupId
+      ? sessionManager.getMcpProfileRevision?.(secretLookupId)
+      : undefined
     const storedProfile =
       secretLookupId && typeof sessionManager.findProfile === 'function'
         ? await sessionManager.findProfile(secretLookupId)
@@ -1337,19 +1921,53 @@ export function registerConnectionHandlers({
     const allowSslKeySecret = canReuseStoredSecretForTarget(storedProfile, normalized, 'sslKey')
     const allowSshSecret = canReuseStoredSecretForTarget(storedProfile, normalized, 'ssh')
 
-    if (secret === undefined && secretLookupId) {
-      const hasStoredSecret = usesToken
-        ? normalized.hasAuthToken === true ||
-          (normalized.hasAuthToken !== false && Boolean(storedProfile?.hasAuthToken))
-        : Boolean(normalized.hasPassword)
-      if (hasStoredSecret) {
-        if (!allowDbSecret) {
+    const requestHasToken = normalized.hasAuthToken
+    const requestHasPassword = normalized.hasPassword === true
+    const storedHasToken = storedProfile?.hasAuthToken
+    const storedHasPassword = storedProfile?.hasPassword
+
+    let requireStoredSecret = false
+    let mayReadStoredSecret = false
+    if (usesToken) {
+      if (requestHasToken === false) {
+        requireStoredSecret = false
+        mayReadStoredSecret = false
+      } else if (requestHasToken === true) {
+        requireStoredSecret = true
+        mayReadStoredSecret = storedProfile ? storedHasToken !== false : false
+      } else if (!storedProfile || storedHasToken === false) {
+        requireStoredSecret = false
+        mayReadStoredSecret = false
+      } else {
+        requireStoredSecret = storedHasToken === true
+        mayReadStoredSecret = true
+      }
+    } else if (requestHasPassword) {
+      requireStoredSecret = true
+      mayReadStoredSecret = storedProfile ? storedHasPassword !== false : false
+    }
+
+    if (secret === undefined && secretLookupId && (requireStoredSecret || mayReadStoredSecret)) {
+      if (mayReadStoredSecret && allowDbSecret) {
+        try {
+          secret = await sessionManager.getSecret(secretLookupId, normalized.driver)
+        } catch {
+          throw createHostError(
+            'unavailable',
+            'Stored database credential is unavailable'
+          )
+        }
+        if (!secret && requireStoredSecret) {
+          throw createHostError('not_found', 'Stored database credential is missing')
+        }
+      } else if (requireStoredSecret) {
+        if (storedProfile && !allowDbSecret) {
           throw createHostError(
             'not_permitted',
             'Stored credentials cannot be reused after changing the target host, port, URL, or driver. Re-enter credentials to test this connection.'
           )
         }
-        secret = await sessionManager.getSecret(secretLookupId, normalized.driver)
+        throw createHostError('not_found', 'Stored database credential is missing')
       }
     }
 
@@ -1409,10 +2027,12 @@ export function registerConnectionHandlers({
         const needsStoredPwd = supplied?.password === undefined && Boolean(hop.hasPassword)
         const needsStoredPass = supplied?.passphrase === undefined && Boolean(hop.hasPassphrase)
         if (needsStoredPwd || needsStoredPass) {
-          const allowHop = canReuseStoredChainSecret(storedProfile, normalized, {
-            kind: 'hop',
-            hopIndex: i,
-          })
+          const allowHop =
+            allowDbSecret &&
+            canReuseStoredChainSecret(storedProfile, normalized, {
+              kind: 'hop',
+              hopIndex: i,
+            })
           if (!allowHop) {
             throw createHostError(
               'not_permitted',
@@ -1470,13 +2090,22 @@ export function registerConnectionHandlers({
         : {}),
       ...(ctx?.panel?.id ? { panelId: ctx.panel.id } : {}),
     }
+    if (secretLookupId && testedRevision !== undefined &&
+        sessionManager.getMcpProfileRevision(secretLookupId) !== testedRevision) {
+      throw createHostError('conflict', 'Connection changed while preparing the test. Retry the test.')
+    }
     try {
       const result = await sessionManager.testConnection(normalized, secret, extraSecrets)
-      if (!result.ok && typeof result.message === 'string') {
-        return {
-          ...result,
-          message: appendActionableTlsErrorHint(scrubCredentialsInText(result.message)),
+      if (!result.ok) {
+        if (typeof result.message === 'string') {
+          const safeMsg = appendActionableTlsErrorHint(scrubCredentialsInText(result.message))
+          orca.log(`[Connection] Test failed (${normalized.driver}): ${safeMsg}`)
+          return {
+            ...result,
+            message: safeMsg,
+          }
         }
+        orca.log(`[Connection] Test failed (${normalized.driver}): Connection test failed`)
       }
       return result
     } catch (err: unknown) {
@@ -1485,18 +2114,50 @@ export function registerConnectionHandlers({
           ? (err as { code?: unknown }).code
           : undefined
       if (typeof errCode === 'string' && PASSTHROUGH_TEST_HOST_ERROR_CODES.has(errCode)) {
-        throw scrubAndEnhanceWorkerError(err)
+        const cleanedErr = scrubAndEnhanceWorkerError(err)
+        if (errCode !== 'cancelled') {
+          const rawMsg =
+            cleanedErr instanceof Error ? cleanedErr.message : String(cleanedErr ?? errCode)
+          orca.log(
+            `[Connection] Test failed (${normalized.driver}, ${errCode}): ${scrubCredentialsInText(rawMsg)}`
+          )
+        }
+        throw cleanedErr
       }
       const tlsFailure =
         err && typeof err === 'object' && 'tlsFailure' in err
           ? sanitizeTlsFailure((err as { tlsFailure?: unknown }).tlsFailure)
           : undefined
       const rawMsg = err instanceof Error ? err.message : String(err)
+      const safeMsg = formatActionableWorkerErrorMessage(rawMsg || 'Connection test failed', err)
+      orca.log(`[Connection] Test failed (${normalized.driver}): ${safeMsg}`)
       return {
         ok: false,
-        message: formatActionableWorkerErrorMessage(rawMsg || 'Connection test failed', err),
+        message: safeMsg,
         ...(tlsFailure ? { tlsFailure } : {}),
       }
+    }
+  })
+
+  registerHandler('connection.credentialStatus', async (input) => {
+    const connectionId = typeof input?.connectionId === 'string' ? input.connectionId.trim() : ''
+    if (!connectionId || connectionId.startsWith('ws_')) {
+      throw createHostError('invalid_params', 'connectionId parameter is required')
+    }
+    const profile = await sessionManager.findProfile(connectionId)
+    if (!profile) {
+      throw createHostError('not_found', 'Connection not found')
+    }
+    const usesToken = profile.driver === 'libsql' || profile.driver === 'd1'
+    const required = usesToken ? profile.hasAuthToken === true : profile.hasPassword === true
+    if (!required) {
+      return { status: 'not_required' as const }
+    }
+    try {
+      const secret = await sessionManager.getSecret(connectionId, profile.driver)
+      return { status: secret ? ('present' as const) : ('missing' as const) }
+    } catch {
+      return { status: 'unavailable' as const }
     }
   })
 

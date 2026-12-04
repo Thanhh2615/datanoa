@@ -673,3 +673,23 @@ export function createCmKeymapExtension(options = {}) {
 
   return extensions
 }
+
+/**
+ * Inserts a compact snippet (e.g., an identifier) at the current cursor/selection
+ * without line breaks, inserting a leading space only when adjacent to an identifier token.
+ */
+export function insertTextAtEditorCursor(view, text) {
+  const clean = typeof text === 'string' ? text : String(text || '')
+  if (!view || !clean) return false
+  const sel = view.state.selection.main
+  const docLen = view.state.doc.length
+  const prevChar = sel.from > 0 ? view.state.doc.sliceString(sel.from - 1, sel.from) : ''
+  const needsLeadingSpace = prevChar.length > 0 && !/[\s.,(]/.test(prevChar)
+  const insertStr = needsLeadingSpace ? ` ${clean}` : clean
+  const nextAnchor = Math.min(docLen + insertStr.length, sel.from + insertStr.length)
+  view.dispatch({
+    changes: { from: sel.from, to: sel.to, insert: insertStr },
+    selection: { anchor: nextAnchor },
+  })
+  return true
+}

@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "datanoa",
   "name": "Datanoa Studio",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "license": "MIT",
   "author": {
     "name": "Thanhh2615",
@@ -14,7 +14,7 @@
   "icon": "assets/icon.png",
   "cover": {
     "path": "images/cover.webp",
-    "alt": "Datanoa Studio v1.3.0 database client and SQL studio for Orca showing Studio Split View and interactive ER Diagram"
+    "alt": "Datanoa Studio v1.4.0 database client and SQL studio for Orca showing Studio Split View and interactive ER Diagram"
   },
   "screenshots": [
     {
@@ -54,7 +54,7 @@
       "theme": "dark"
     }
   ],
-  "description": "Multi-engine database client & SQL studio for Orca: 12 built-in engines (PostgreSQL, MySQL, MariaDB, SQLite, CockroachDB, ClickHouse, MSSQL, Oracle, MongoDB, Redis, LibSQL/Turso, D1) + 7 BYOD drivers. Interactive ER diagrams, Visual EXPLAIN trees, Vim/custom keymaps, virtual grid & table designer, SSH tunnels/TLS, and opt-in AI SQL Assistant (inline ghost completion & EXPLAIN analysis).",
+  "description": "Multi-engine database client & SQL studio for Orca: 12 built-in engines (PostgreSQL, MySQL, MariaDB, SQLite, CockroachDB, ClickHouse, MSSQL, Oracle, MongoDB, Redis, LibSQL/Turso, D1) + 7 BYOD drivers. Interactive ER diagrams, Visual EXPLAIN trees, Vim/custom keymaps, virtual grid & table designer, SSH tunnels/TLS, opt-in AI SQL Assistant (inline ghost completion & EXPLAIN analysis), and opt-in Local MCP Server.",
   "engines": {
     "orca": ">=1.4.248"
   },
@@ -88,6 +88,9 @@
         "entry": "src/panel/panel.html",
         "ui": "html"
       }
+    ],
+    "statusBarItems": [
+      { "id": "local-mcp", "text": "MCP", "icon": "plug" }
     ],
     "customEditors": [
       {

@@ -102,15 +102,15 @@ function ensureStylesInjected() {
 }
 .datanoa-ssh-trust-alert {
   padding: 10px 12px;
-  border-radius: var(--radius-control, 6px);
-  border: 1px solid color-mix(in srgb, var(--danger, var(--orca-destructive, #f87171)) 48%, transparent);
-  background: color-mix(in srgb, var(--danger, var(--orca-destructive, #f87171)) 11%, transparent);
+  border-radius: var(--r-sm, 6px);
+  border: 1px solid color-mix(in srgb, var(--danger, var(--orca-destructive, #f87171)) 35%, var(--border, var(--orca-border, rgba(148, 163, 184, 0.2))));
+  background: color-mix(in srgb, var(--danger, var(--orca-destructive, #f87171)) 8%, var(--surface, var(--card, #14181f)));
   color: var(--text, var(--t1, var(--fg, #e6e6e6)));
   font-size: 12px;
 }
 .datanoa-ssh-trust-alert.is-info {
-  border-color: color-mix(in srgb, var(--warn, #fbbf24) 42%, transparent);
-  background: color-mix(in srgb, var(--warn, #fbbf24) 10%, transparent);
+  border-color: color-mix(in srgb, var(--warn, #fbbf24) 35%, var(--border, var(--orca-border, rgba(148, 163, 184, 0.2))));
+  background: color-mix(in srgb, var(--warn, #fbbf24) 8%, var(--surface, var(--card, #14181f)));
 }
 .datanoa-ssh-trust-alert-title {
   display: block;

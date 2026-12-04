@@ -15,6 +15,10 @@ export type DatabaseDriverType =
   | 'oracle'
   | 'mongodb'
 
+export const BACKGROUND_COUNT_DRIVERS: ReadonlySet<DatabaseDriverType> = new Set([
+  'sqlite', 'postgres', 'cockroachdb', 'mongodb',
+])
+
 export type ConnectionColorTag = 'none' | 'dev' | 'staging' | 'prod'
 
 /** Per-connection AI policy controlling whether SQL/schema context may be sent to AI providers. */
@@ -25,6 +29,34 @@ export type SslMode = 'auto' | 'disable' | 'require' | 'verify-ca' | 'verify-ful
 
 /** Studio editor pane / visualization mode */
 export type StudioViewMode = 'split' | 'grid' | 'sql' | 'inspector' | 'er'
+
+/**
+ * Routing payload broadcast on `studio.opened`. Optional fields keep legacy consumers working;
+ * `documentKey`/`sequence` are additive so older listeners can ignore them.
+ */
+export interface StudioOpenedEvent {
+  connectionId: string | null
+  table: string | null
+  schema: string | null
+  viewMode?: StudioViewMode | null
+  action?: 'import'
+  navToken?: string
+  workspaceId?: string
+  docPath?: string
+  documentKey?: string | null
+  sequence?: number
+}
+
+/**
+ * One worker-local pending Studio open. Reuses the `studio.opened` shape so the read/claim RPCs
+ * return exactly the broadcast payload; never contains SQL or credentials.
+ */
+export type StudioOpenIntent = StudioOpenedEvent & {
+  navToken: string
+  workspaceId: string
+  docPath: string
+  sequence: number
+}
 
 /** SSH bastion authentication method (non-interactive; OS `ssh -N -L` or in-process ssh2) */
 export type SshAuthMethod = 'agent' | 'key' | 'password'
@@ -171,6 +203,7 @@ export interface SchemaObject {
   schema: string
   kind: SchemaObjectKind
   detail?: string
+  estimatedRows?: number
 }
 
 export interface ColumnInfo {
@@ -497,6 +530,25 @@ export interface QueryResult {
   explainPlan?: ParsedExplainPlan
 }
 
+export interface TableBrowseChunkMeta {
+  transferId: string
+  chunkIndex: number
+  chunkCount: number
+  totalPageRows: number
+  deliveredRows: number
+  cellTruncated: boolean
+}
+
+export interface TableBrowseChunkResult {
+  transferId: string
+  chunkIndex: number
+  chunkCount: number
+  rows: Record<string, unknown>[]
+  done: boolean
+  cellTruncated: boolean
+  truncated?: boolean
+}
+
 export interface TableBrowseResult {
   columns: TableDetails['columns']
   rows: Record<string, unknown>[]
@@ -507,6 +559,8 @@ export interface TableBrowseResult {
   canEdit: boolean
   /** True when response compaction truncated rows or cell payloads to fit IPC limits. */
   truncated?: boolean
+  /** Present when an oversized page is delivered across multiple IPC-safe chunks. */
+  chunkTransfer?: TableBrowseChunkMeta
 }
 
 export interface TransactionState {
@@ -644,6 +698,10 @@ interface DatanoaPluginRequests {
       sshChallenge?: SshHostKeyChallenge
     }
   }
+  'connection.credentialStatus': {
+    input: { connectionId: string }
+    output: { status: 'present' | 'missing' | 'unavailable' | 'not_required' }
+  }
   'ssh.hostKey.resolve': {
     input: {
       challengeId: string
@@ -694,6 +752,10 @@ interface DatanoaPluginRequests {
     input: { connectionId: string; schema?: string }
     output: { ddl: string; objectCount: number; fileName: string }
   }
+  'schema.countRows': {
+    input: { connectionId: string; table: string; schema?: string }
+    output: number | null
+  }
   'data.fetchPage': {
     input: {
       connectionId: string
@@ -707,6 +769,19 @@ interface DatanoaPluginRequests {
       orderByClause?: string
     }
     output: TableBrowseResult
+  }
+  'data.fetchPageChunk': {
+    input: {
+      transferId: string
+      chunkIndex: number
+    }
+    output: TableBrowseChunkResult
+  }
+  'data.releasePageChunks': {
+    input: {
+      transferId: string
+    }
+    output: { ok: boolean }
   }
   'data.updateCell': {
     input: {
@@ -748,8 +823,24 @@ interface DatanoaPluginRequests {
       sql?: string
       viewMode?: StudioViewMode
       action?: 'import'
+      workspaceId?: string
     }
-    output: { ok: boolean; path?: string; message?: string; navToken?: string }
+    output: {
+      ok: boolean
+      path?: string
+      message?: string
+      navToken?: string
+      documentKey?: string | null
+      code?: 'workspace_required' | 'workspace_not_found' | 'workspace_ambiguous' | 'document_create_unavailable'
+    }
+  }
+  'studio.readOpenIntent': {
+    input: { workspaceId: string; documentKey?: string; docPath?: string }
+    output: StudioOpenIntent | null
+  }
+  'studio.claimOpenIntent': {
+    input: { workspaceId: string; documentKey?: string; docPath?: string; navToken?: string }
+    output: { intent: StudioOpenIntent | null; consumed: boolean; alreadyConsumed: boolean }
   }
   'studio.navToken.consume': {
     input: { navToken: string }
@@ -966,6 +1057,9 @@ interface DatanoaPluginRequests {
     output: {
       currentScopeId: string
       currentScopeLabel: string
+      contextWorkspaceId?: string
+      currentScopeAlias?: string
+      currentScopeVerified?: true
       workspaces: Array<{
         id: string
         name: string
@@ -1140,6 +1234,129 @@ interface DatanoaPluginRequests {
     }
     output: AiFixQueryResult
   }
+  'logs.list': {
+    input?: {
+      sinceSeq?: number
+      level?: PluginLogLevel | 'all'
+      limit?: number
+    }
+    output: PluginLogsSnapshot
+  }
+  'logs.clear': {
+    input?: Record<string, never>
+    output: { ok: true; cleared: number; latestSeq: number }
+  }
+  'mcp.settings.get': {
+    input?: Record<string, never>
+    output: McpSettingsSnapshot
+  }
+  'mcp.settings.save': {
+    input: {
+      enabled: boolean
+      port: number
+      autoApproveWrites?: boolean
+    }
+    output: { ok: boolean; status: McpServerStatus }
+  }
+  'mcp.profile.set': {
+    input: {
+      profileId: string
+      access: McpAccessMode
+    }
+    output: { ok: true }
+  }
+  'mcp.client.create': {
+    input: {
+      label: string
+      profileIds: string[]
+    }
+    output: { token: string }
+  }
+  'mcp.client.revoke': {
+    input: {
+      clientId: string
+    }
+    output: { ok: true }
+  }
+  'mcp.approval.claim': {
+    input: {
+      id: string
+    }
+    output: McpApprovalClaimResult | null
+  }
+  'mcp.approval.resolve': {
+    input: {
+      id: string
+      approved: boolean
+    }
+    output: { ok: boolean }
+  }
+}
+
+export type McpAccessMode = 'blocked' | 'readOnly' | 'readWrite'
+export type McpServerStatus = 'off' | 'listening' | 'error'
+
+export interface McpProfileRow {
+  id: string
+  name: string
+  driver: ConnectionProfile['driver']
+  folder?: string
+  access: McpAccessMode
+  supported: boolean
+  writable: boolean
+  unsupportedReasonCode?: string
+}
+
+export interface McpClientSummary {
+  id: string
+  label: string
+  profileIds: readonly string[]
+}
+
+export interface McpSettingsSnapshot {
+  enabled: boolean
+  port: number
+  autoApproveWrites: boolean
+  status: McpServerStatus
+  endpoint: string | null
+  profiles: McpProfileRow[]
+  clients: McpClientSummary[]
+}
+
+export interface McpApprovalClaimResult {
+  id: string
+  clientLabel: string
+  profileId: string
+  profileName: string
+  mode: 'read' | 'write'
+  preview: string
+}
+
+export type PluginLogLevel = 'info' | 'warn' | 'error'
+
+export interface PluginLogEntry {
+  seq: number
+  ts: number
+  level: PluginLogLevel
+  source: string
+  message: string
+}
+
+export interface PluginLogsSnapshot {
+  entries: PluginLogEntry[]
+  latestSeq: number
+  totalCount: number
+  droppedCount: number
+  maxEntries: number
+  errorCount: number
+  warnCount: number
+}
+
+export interface PluginLogsUpdatedEvent {
+  latestSeq: number
+  totalCount: number
+  errorCount: number
+  warnCount: number
 }
 
 export type AiProviderFormat = 'openai' | 'anthropic' | 'ollama' | 'mistral-fim'
@@ -1346,7 +1563,12 @@ interface DatanoaPluginPanelEvents {
     navToken?: string
     workspaceId?: string
     docPath?: string
+    documentKey?: string | null
+    sequence?: number
   }
+  'logs.updated': PluginLogsUpdatedEvent
+  'mcp.approval.requested': { id: string }
+  'mcp.approval.closed': { id: string }
 }
 
 export type PluginPanelEvents = DatanoaPluginPanelEvents

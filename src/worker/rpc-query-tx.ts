@@ -10,8 +10,16 @@ import {
 } from '../protocol'
 import { parseExplainPlan } from '../shared-explain-plan.js'
 import {
+  getDialectLexerRules,
+  hasBareCrInLineComment,
+  isPostgresEscapeStringStart,
+  matchDollarQuoteTag,
   matchMssqlShowplanDirective,
+  scanBlockCommentEnd,
+  scanLineCommentEnd,
+  scanQuotedSegmentEnd,
   splitExplainTargetStatements,
+  type DialectLexerKey,
 } from '../shared-sql-core.js'
 import { detectRecognizableSqlCredential } from '../drivers/common/sql-credentials'
 import {
@@ -47,6 +55,7 @@ import {
 } from '../drivers/common/sql-lexer'
 import type { SessionManager } from './session-manager'
 import { TxOwnershipController } from './tx-ownership'
+import { formatSafeQueryFailureLog } from './worker-logs'
 import {
   assertMutableConnection,
   createHostError,
@@ -603,7 +612,9 @@ const BUILTIN_DRIVER_SET: ReadonlySet<string> = new Set([
 
 const BYOD_READONLY_SQL_START_RE = /^(?:SELECT|WITH|SHOW|DESCRIBE|DESC|EXPLAIN|VALUES|PRAGMA)\b/i
 const BYOD_MUTATING_KEYWORD_RE =
-  /\b(?:INSERT|UPDATE|DELETE|MERGE|DROP|ALTER|CREATE|TRUNCATE|REPLACE|UPSERT|COPY|ATTACH|DETACH|PUT|GET|BATCH|CALL|EXEC|EXECUTE|GRANT|REVOKE|VACUUM|REINDEX|LOAD|SET|REMOVE|LOAD\s+CSV|FOREACH|DBMS_|UTL_)\b/i
+  /\b(?:INSERT|UPDATE|DELETE|MERGE|DROP|ALTER|CREATE|TRUNCATE|REPLACE|UPSERT|COPY|ATTACH|DETACH|PUT|GET|BATCH|CALL|EXEC|EXECUTE|GRANT|REVOKE|VACUUM|REINDEX|LOAD|INSTALL|EXPORT|IMPORT|CHECKPOINT|SET|REMOVE|LOAD\s+CSV|FOREACH|DBMS_|UTL_)\b/i
+const BYOD_DUCKDB_OUTSIDE_REACH_FN_RE =
+  /(?:^|[^A-Za-z0-9_])["`\[]?(?:read_text|read_blob|read_csv(?:_auto)?|read_parquet|read_json(?:_auto|_objects|_objects_auto)?|read_ndjson(?:_auto|_objects)?|parquet_(?:scan|metadata|schema|file_metadata|kv_metadata)|glob|sniff_csv|http_(?:get|post|put|delete|head|patch)|sqlite_(?:scan|attach)|postgres_(?:scan|attach)|mysql_(?:scan|attach)|iceberg_scan|delta_scan)["`\]]?\s*\(/i
 const BYOD_CYPHER_MUTATING_RE =
   /\b(?:CREATE|MERGE|DELETE|DETACH|SET|REMOVE|DROP|ALTER|GRANT|REVOKE|DENY|TERMINATE|LOAD\s+CSV|FOREACH)\b/i
 const ES_READONLY_TOP_LEVEL_KEYS: ReadonlySet<string> = new Set([
@@ -682,6 +693,52 @@ function stripCypherCommentsAndLiterals(cypher: string): { text: string; hasUncl
   return { text: out, hasUnclosed: false }
 }
 
+function stripSingleQuotesKeepIdentifiers(
+  sql: string,
+  allowBackslashEscape: boolean,
+  allowDollarQuotes = false
+): { text: string; hasUnclosed: boolean } {
+  let out = ''
+  for (let i = 0; i < sql.length;) {
+    const ch = sql[i]
+    if (allowDollarQuotes && ch === '$') {
+      const tag = matchDollarQuoteTag(sql, i, true)
+      if (tag !== null) {
+        const closeIdx = sql.indexOf(tag, i + tag.length)
+        if (closeIdx < 0) return { text: out, hasUnclosed: true }
+        out += " '' "
+        i = closeIdx + tag.length
+        continue
+      }
+    }
+    if (isPostgresEscapeStringStart(sql, i, 'postgres')) {
+      const seg = scanQuotedSegmentEnd(sql, i + 1, "'", true)
+      if (!seg.closed) return { text: out, hasUnclosed: true }
+      out += " '' "
+      i = seg.end
+      continue
+    }
+    if (ch === "'") {
+      const seg = scanQuotedSegmentEnd(sql, i, "'", allowBackslashEscape)
+      if (!seg.closed) return { text: out, hasUnclosed: true }
+      out += " '' "
+      i = seg.end
+      continue
+    }
+    if (ch === '"' || ch === '`') {
+      const seg = scanQuotedSegmentEnd(sql, i, ch, false)
+      if (!seg.closed) return { text: out, hasUnclosed: true }
+      const inner = sql.slice(i + 1, Math.max(i + 1, seg.end - 1)).replaceAll(ch + ch, ch)
+      out += ` ${inner} `
+      i = seg.end
+      continue
+    }
+    out += ch
+    i++
+  }
+  return { text: out, hasUnclosed: false }
+}
+
 /**
  * Fail-closed read-only gate executed in the worker BEFORE dispatching any query to a
  * BYOD adapter, ensuring custom/third-party drivers cannot bypass `profile.readOnly`.
@@ -732,16 +789,127 @@ export function isByodStatementReadOnlyBlocked(statement: string, driver: string
       }
     }
   }
-  if (isMutatingStatement(trimmed, 'postgres')) {
+  if (hasBareCrInLineComment(trimmed)) {
     return true
   }
-  const stmts = splitSqlStatements(trimmed, 'postgres')
-  const list = stmts.length > 0 ? stmts.map((s) => s.text) : [trimmed]
-  for (const stmt of list) {
-    const clean = stripCommentsAndLiterals(stmt, 'postgres').trim()
-    if (!clean) continue
-    if (!BYOD_READONLY_SQL_START_RE.test(clean)) return true
-    if (BYOD_MUTATING_KEYWORD_RE.test(clean)) return true
+  const replaceTripleQuotedStrings = (
+    sql: string,
+    allowBackslash: boolean
+  ): { text: string; unclosed: boolean } => {
+    let out = ''
+    let i = 0
+    const len = sql.length
+    while (i < len) {
+      const ch = sql[i]
+      if (ch === '-' && i + 1 < len && sql[i + 1] === '-') {
+        const end = scanLineCommentEnd(sql, i, false)
+        out += sql.slice(i, end)
+        i = end
+        continue
+      }
+      if (ch === '/' && i + 1 < len && sql[i + 1] === '/') {
+        const end = scanLineCommentEnd(sql, i, false)
+        out += sql.slice(i, end)
+        i = end
+        continue
+      }
+      if (ch === '#') {
+        const end = scanLineCommentEnd(sql, i - 1, false)
+        out += sql.slice(i, end)
+        i = end
+        continue
+      }
+      if (ch === '/' && i + 1 < len && sql[i + 1] === '*') {
+        const end = scanBlockCommentEnd(sql, i, false)
+        out += sql.slice(i, end)
+        i = end
+        continue
+      }
+      if ((ch === "'" || ch === '"') && i + 2 < len && sql[i + 1] === ch && sql[i + 2] === ch) {
+        const delim = ch + ch + ch
+        let j = i + 3
+        let closed = false
+        while (j < len) {
+          if (allowBackslash && sql[j] === '\\') {
+            j += 2
+            continue
+          }
+          if (sql.slice(j, j + 3) === delim) {
+            j += 3
+            closed = true
+            break
+          }
+          j++
+        }
+        if (!closed) return { text: out, unclosed: true }
+        out += " '' "
+        i = j
+        continue
+      }
+      if (ch === "'" || ch === '"') {
+        const seg = scanQuotedSegmentEnd(sql, i, ch, allowBackslash)
+        out += sql.slice(i, seg.end)
+        i = seg.end
+        continue
+      }
+      out += ch
+      i++
+    }
+    return { text: out, unclosed: false }
+  }
+
+  const sqlVariants: string[] = [trimmed]
+  if (trimmed.includes("'''") || trimmed.includes('"""')) {
+    for (const allowBs of [false, true]) {
+      const res = replaceTripleQuotedStrings(trimmed, allowBs)
+      if (res.unclosed) return true
+      sqlVariants.push(res.text)
+    }
+  }
+
+  // Evaluate postgres (backslash=false), mysql (backslash=true, # comments), clickhouse (// and # comments, $$ quotes),
+  // plus duckdb when normalizedDriver === 'duckdb' so engines like Snowflake, Cassandra, BigQuery, DuckDB, and
+  // MySQL-compatible BYOD adapters cannot bypass read-only guards.
+  const lexerDialects: readonly DialectLexerKey[] =
+    normalizedDriver === 'duckdb'
+      ? ['duckdb', 'postgres', 'clickhouse']
+      : ['postgres', 'mysql', 'clickhouse']
+  for (const candidateSql of sqlVariants) {
+    for (const lexerDialect of lexerDialects) {
+      if (isMutatingStatement(candidateSql, lexerDialect)) {
+        return true
+      }
+      const detailed = stripCommentsAndLiteralsDetailed(candidateSql, lexerDialect)
+      if (detailed.hasUnclosedComment) {
+        return true
+      }
+      const stmts = splitSqlStatements(candidateSql, lexerDialect)
+      const list = stmts.length > 0 ? stmts.map((s) => s.text) : [candidateSql]
+      for (const stmt of list) {
+        const clean = stripCommentsAndLiterals(stmt, lexerDialect).trim()
+        if (!clean) continue
+        if (!BYOD_READONLY_SQL_START_RE.test(clean)) return true
+        if (BYOD_MUTATING_KEYWORD_RE.test(clean)) return true
+        if (normalizedDriver === 'duckdb') {
+          const noComments = stripCommentsAndLiteralsDetailed(stmt, lexerDialect, {
+            preserveLiterals: true,
+          }).text
+          const bsModes = getDialectLexerRules(lexerDialect).backslashEscapesSingleQuote
+            ? [false, true]
+            : [false]
+          for (const allowBs of bsModes) {
+            const withIdents = stripSingleQuotesKeepIdentifiers(noComments, allowBs, true)
+            if (
+              withIdents.hasUnclosed ||
+              BYOD_DUCKDB_OUTSIDE_REACH_FN_RE.test(clean) ||
+              BYOD_DUCKDB_OUTSIDE_REACH_FN_RE.test(withIdents.text)
+            ) {
+              return true
+            }
+          }
+        }
+      }
+    }
   }
   return false
 }
@@ -752,19 +920,41 @@ export function isByodStatementReadOnlyBlocked(statement: string, driver: string
  */
 export function buildExplainPlanForStatement(
   rawText: string,
-  driver: DatabaseDriverType,
+  driver: DatabaseDriverType | (string & {}),
   readOnly: boolean
 ): ExplainPlanItem {
+  const driverKey = String(driver).trim().toLowerCase()
+  const isBuiltinExplainDriver = (d: string): d is DatabaseDriverType =>
+    d === 'sqlite' ||
+    d === 'postgres' ||
+    d === 'mysql' ||
+    d === 'mariadb' ||
+    d === 'cockroachdb' ||
+    d === 'clickhouse' ||
+    d === 'redis' ||
+    d === 'libsql' ||
+    d === 'd1' ||
+    d === 'mssql' ||
+    d === 'oracle' ||
+    d === 'mongodb'
+  const sqlDriver: DatabaseDriverType = isBuiltinExplainDriver(driverKey) ? driverKey : 'postgres'
+
   const sqlBody = rawText.replace(/;+\s*$/, '').trim()
-  if (driver === 'mongodb') {
+  if (driverKey === 'mongodb') {
     return buildMongoExplainPlan(rawText, sqlBody, readOnly)
   }
+  if (driverKey === 'cassandra' || driverKey === 'bigquery' || driverKey === 'custom') {
+    throw createHostError('invalid_params', `EXPLAIN is not supported for ${driverKey}.`)
+  }
+  if (!sqlBody) {
+    throw createHostError('invalid_params', 'SQL statement cannot be empty')
+  }
 
-  const leadingStripped = stripLeadingSqlComments(sqlBody, driver)
+  const leadingStripped = stripLeadingSqlComments(sqlBody, sqlDriver)
   const checkPostWrapExplainSafety = (wrappedExplainSql: string): void => {
     if (
-      hasFailClosedExplainAnalyzeOption(wrappedExplainSql, driver) &&
-      isExplainTargetMutating(wrappedExplainSql, driver)
+      hasFailClosedExplainAnalyzeOption(wrappedExplainSql, sqlDriver) &&
+      isExplainTargetMutating(wrappedExplainSql, sqlDriver)
     ) {
       throw createHostError(
         'not_permitted',
@@ -772,9 +962,58 @@ export function buildExplainPlanForStatement(
       )
     }
   }
+
+  if (driverKey === 'elasticsearch') {
+    const trimmedRaw = rawText.trim()
+    if (trimmedRaw.startsWith('{')) {
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(trimmedRaw)
+      } catch {
+        throw createHostError('invalid_params', 'Invalid Elasticsearch JSON query for EXPLAIN.')
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw createHostError('invalid_params', 'Elasticsearch EXPLAIN query must be a JSON object.')
+      }
+      const rec = parsed as Record<string, unknown>
+      if (readOnly) {
+        const { profile: _ignoredProfile, ...forRoCheck } = rec
+        if (
+          'doc' in rec ||
+          'script' in rec ||
+          'delete' in rec ||
+          rec.index_op === 'write' ||
+          isByodStatementReadOnlyBlocked(JSON.stringify(forRoCheck), 'elasticsearch')
+        ) {
+          throw createHostError('not_permitted', READ_ONLY_MUTATION_ERROR)
+        }
+      }
+      return {
+        rawStmt: trimmedRaw,
+        explainSql: JSON.stringify({ ...rec, profile: true }),
+      }
+    }
+    const esExplainSql = /^EXPLAIN\b/i.test(leadingStripped) ? sqlBody : `EXPLAIN ${sqlBody}`
+    checkPostWrapExplainSafety(esExplainSql)
+    if (readOnly && (isByodStatementReadOnlyBlocked(sqlBody, 'elasticsearch') || isMutatingStatement(esExplainSql, sqlDriver))) {
+      throw createHostError('not_permitted', READ_ONLY_MUTATION_ERROR)
+    }
+    return { rawStmt: trimmedRaw, explainSql: esExplainSql }
+  }
+
+  if (driverKey === 'neo4j') {
+    if (readOnly && isByodStatementReadOnlyBlocked(sqlBody, 'neo4j')) {
+      throw createHostError('not_permitted', READ_ONLY_MUTATION_ERROR)
+    }
+    const neoExplainSql = /^(?:EXPLAIN|PROFILE)\b/i.test(leadingStripped)
+      ? sqlBody
+      : `EXPLAIN ${sqlBody}`
+    return { rawStmt: rawText.trim(), explainSql: neoExplainSql }
+  }
+
   checkPostWrapExplainSafety(sqlBody)
 
-  if (driver === 'mssql') {
+  if (sqlDriver === 'mssql') {
     const batches = splitMssqlBatches(sqlBody)
     const checkBatches = batches.length > 0 ? batches : [sqlBody]
     if (readOnly && checkBatches.some((batch) => isMssqlReadOnlyBlocked(batch))) {
@@ -820,7 +1059,7 @@ export function buildExplainPlanForStatement(
     }
   }
 
-  if (driver === 'oracle') {
+  if (sqlDriver === 'oracle') {
     const oracleChunks = splitOracleStatements(sqlBody)
     if (oracleChunks.length === 0) {
       throw createHostError('invalid_params', 'SQL statement cannot be empty')
@@ -840,7 +1079,7 @@ export function buildExplainPlanForStatement(
     const explainSql = /^EXPLAIN\s+PLAN\b/i.test(singleLeading)
       ? singleSql
       : `EXPLAIN PLAN FOR ${singleSql}`
-    if (readOnly && (hasOracleExplainIntoTarget(explainSql) || isExplainTargetMutating(explainSql, driver))) {
+    if (readOnly && (hasOracleExplainIntoTarget(explainSql) || isExplainTargetMutating(explainSql, 'oracle'))) {
       throw createHostError('not_permitted', READ_ONLY_MUTATION_ERROR)
     }
     return { rawStmt: rawText.trim(), explainSql }
@@ -848,13 +1087,13 @@ export function buildExplainPlanForStatement(
 
   const explainSql = /^EXPLAIN\b/i.test(leadingStripped)
     ? sqlBody
-    : driver === 'sqlite' || driver === 'libsql' || driver === 'd1'
+    : sqlDriver === 'sqlite' || sqlDriver === 'libsql' || sqlDriver === 'd1'
       ? `EXPLAIN QUERY PLAN ${sqlBody}`
       : `EXPLAIN ${sqlBody}`
 
   checkPostWrapExplainSafety(explainSql)
 
-  if (readOnly && isMutatingStatement(explainSql, driver)) {
+  if (readOnly && isMutatingStatement(explainSql, sqlDriver)) {
     throw createHostError('not_permitted', READ_ONLY_MUTATION_ERROR)
   }
   return { rawStmt: rawText.trim(), explainSql }
@@ -1067,6 +1306,7 @@ export function registerQueryAndTxHandlers({
     try {
       let ranSerialized = false
       let serializedResult: QueryResult | undefined
+      let releaseAutocommit: (() => void) | undefined
 
       await tx.withLock(profile.id, async () => {
         copyImportRegistry?.assertNoActiveImport(input.connectionId)
@@ -1088,7 +1328,11 @@ export function registerQueryAndTxHandlers({
           hasTxControlStmt || preState.active || !preState.autoCommit || owner
         )
         if (!needsSerializedTx) {
+          releaseAutocommit = tx.acquireAutocommitLease(profile.id)
           return
+        }
+        if (hasTxControlStmt) {
+          await tx.waitForAutocommitIdle(profile.id)
         }
         ranSerialized = true
         executionStarted = true
@@ -1112,12 +1356,12 @@ export function registerQueryAndTxHandlers({
       if (ranSerialized && serializedResult !== undefined) {
         res = serializedResult
       } else {
-        copyImportRegistry?.assertNoActiveImport(input.connectionId)
-        if (signal.aborted || tracker.consumePreCancelledQuery(queryId)) {
-          throw createHostError('cancelled', 'Query execution was cancelled')
-        }
-        executionStarted = true
         try {
+          copyImportRegistry?.assertNoActiveImport(input.connectionId)
+          if (signal.aborted || tracker.consumePreCancelledQuery(queryId)) {
+            throw createHostError('cancelled', 'Query execution was cancelled')
+          }
+          executionStarted = true
           res = await executeSessionQuery(
             tracker,
             session,
@@ -1128,6 +1372,7 @@ export function registerQueryAndTxHandlers({
             signal
           )
         } finally {
+          releaseAutocommit?.()
           const postState = readSessionTxState(session)
           if (postState.active || !postState.autoCommit) {
             await tx.withLock(profile.id, async () => {
@@ -1190,11 +1435,15 @@ export function registerQueryAndTxHandlers({
       if (!executionStarted) {
         throw scrubThrownError(err)
       }
+      if (containsDdlStatement(trimmed, profile.driver)) {
+        schemaCache?.invalidateConnection(profile.id)
+      }
       const executionTimeMs = Date.now() - startedAt
       const errorMessage = formatActionableWorkerErrorMessage(
         err instanceof Error ? err.message : String(err),
         err
       )
+      orca.log(formatSafeQueryFailureLog(profile.driver, err))
       await recordQueryHistory({
         id: queryId,
         timestamp: Date.now(),
@@ -1452,6 +1701,7 @@ export function registerQueryAndTxHandlers({
     try {
       let ranSerialized = false
       let serializedResult: QueryResult | undefined
+      let releaseAutocommit: (() => void) | undefined
       await tx.withLock(profile.id, async () => {
         copyImportRegistry?.assertNoActiveImport(input.connectionId)
         if (explainController.signal.aborted || tracker.consumePreCancelledQuery(explainQueryId)) {
@@ -1468,6 +1718,7 @@ export function registerQueryAndTxHandlers({
         }
         const needsSerializedTx = Boolean(preState.active || !preState.autoCommit || owner)
         if (!needsSerializedTx) {
+          releaseAutocommit = tx.acquireAutocommitLease(profile.id)
           return
         }
         ranSerialized = true
@@ -1482,11 +1733,15 @@ export function registerQueryAndTxHandlers({
       if (ranSerialized && serializedResult !== undefined) {
         return serializedResult
       }
-      copyImportRegistry?.assertNoActiveImport(input.connectionId)
-      if (explainController.signal.aborted || tracker.consumePreCancelledQuery(explainQueryId)) {
-        throw createHostError('cancelled', 'Explain execution was cancelled')
+      try {
+        copyImportRegistry?.assertNoActiveImport(input.connectionId)
+        if (explainController.signal.aborted || tracker.consumePreCancelledQuery(explainQueryId)) {
+          throw createHostError('cancelled', 'Explain execution was cancelled')
+        }
+        return await executeExplainPlans()
+      } finally {
+        releaseAutocommit?.()
       }
-      return await executeExplainPlans()
     } catch (err: unknown) {
       throw scrubThrownError(err)
     } finally {
@@ -1689,6 +1944,7 @@ export function registerQueryAndTxHandlers({
     return await tx.withLock(connId, async () => {
       copyImportRegistry?.assertNoActiveImport(connId)
       await assertMutableConnection(sessionManager, connId)
+      await tx.waitForAutocommitIdle(connId)
       const session = await sessionManager.getSession(connId)
       const owner = tx.syncForSession(connId, session, readSessionTxState(session))
       if (owner && owner.panelId !== panelId) {
@@ -1794,6 +2050,9 @@ export function registerQueryAndTxHandlers({
     return await tx.withLock(connId, async () => {
       copyImportRegistry?.assertNoActiveImport(connId)
       await assertMutableConnection(sessionManager, connId)
+      if (!input.enabled) {
+        await tx.waitForAutocommitIdle(connId)
+      }
       const session = await sessionManager.getSession(connId)
       const owner = tx.syncForSession(connId, session, readSessionTxState(session))
       if (owner && owner.panelId !== panelId) {

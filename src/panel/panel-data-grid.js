@@ -18,15 +18,15 @@ import {
   computePinnedColumnsViewportCap,
   computeScrollLeftForFocusedCell,
   createHighlightEvaluator,
+  estimateColumnTypeBadgeChars,
   resolveCellDisplayHighlight,
+  resolveColumnTypeBadge,
 } from '../shared-table-display.js'
 import {
   formatExportData,
   formatSelectionAsOutput,
   parseDelimitedClipboard,
   planPanelGridPaste,
-  isNumericSqlType,
-  isBooleanSqlType,
   coerceTypedCellInput,
   computeInitialColumnWidths,
   computeVirtualRange as coreComputeVirtualRange,
@@ -40,13 +40,30 @@ import {
   syncVirtualTableWindow,
 } from './panel-utils.js'
 import { formatNumber, t, tp } from '../shared-i18n.js'
+import {
+  getDriverCapabilities,
+  isStructureEditableDriver,
+} from '../shared-driver-capabilities.js'
 
 const ALL_HIGHLIGHT_CLASSES = Object.values(HIGHLIGHT_CSS_CLASSES)
 
-export function shouldDisableEditStructureButton({ busy, isView, activeTable, driver }) {
-  return Boolean(
-    busy || isView || !activeTable || driver === 'redis' || driver === 'mongodb'
-  )
+export function shouldDisableEditStructureButton(arg0, arg1, arg2 = false) {
+  if (arg0 && typeof arg0 === 'object') {
+    const busy = Boolean(arg0.busy)
+    const isView = Boolean(arg0.isView)
+    const activeTable = arg0.activeTable
+    const driver =
+      arg0.driver ?? (arg1 && typeof arg1 === 'object' ? arg1.driver : undefined) ?? 'sqlite'
+    const readOnly = Boolean(
+      arg0.readOnly ?? (arg1 && typeof arg1 === 'object' ? arg1.readOnly : false)
+    )
+    if (busy || !activeTable) return true
+    const kind = arg0.kind || (isView ? 'view' : 'table')
+    return !getDriverCapabilities(driver, { readOnly, objectKind: kind }).canEditStructure
+  }
+  const driver = typeof arg0 === 'string' && arg0 ? arg0 : 'sqlite'
+  const kind = typeof arg1 === 'string' && arg1 ? arg1 : 'table'
+  return !getDriverCapabilities(driver, { readOnly: Boolean(arg2), objectKind: kind }).canEditStructure
 }
 
 export function createPanelDataGridController(ctx) {
@@ -314,15 +331,17 @@ export function createPanelDataGridController(ctx) {
     const ins = state.stagedInserts
     const firstRef = ins.length > 0 ? ins[0] : null
     const lastRef = ins.length > 0 ? ins[ins.length - 1] : null
+    const pdRowsLen = Array.isArray(pd.rows) ? pd.rows.length : 0
     if (
       displayRowsCache.pageData === pd &&
+      displayRowsCache.pageRowsLen === pdRowsLen &&
       displayRowsCache.stagedInsertsLen === ins.length &&
       displayRowsCache.firstInsertRef === firstRef &&
       displayRowsCache.lastInsertRef === lastRef
     ) {
       return displayRowsCache.rows
     }
-    const existing = pd.rows.map((r, idx) => ({
+    const existing = (Array.isArray(pd.rows) ? pd.rows : []).map((r, idx) => ({
       rowKey: `row_${idx}`,
       data: r,
       isInsert: false,
@@ -337,6 +356,7 @@ export function createPanelDataGridController(ctx) {
     const rows = [...inserted, ...existing]
     displayRowsCache = {
       pageData: pd,
+      pageRowsLen: pdRowsLen,
       stagedInsertsLen: ins.length,
       firstInsertRef: firstRef,
       lastInsertRef: lastRef,
@@ -375,6 +395,11 @@ export function createPanelDataGridController(ctx) {
     const pd = state.pageData
     const isConnRo = Boolean(conn?.readOnly)
     const isView = isActiveDataObjectView()
+    const caps = getDriverCapabilities(conn?.driver || 'sqlite', {
+      readOnly: isConnRo,
+      objectKind: isView ? 'view' : 'table',
+    })
+    const canEditGrid = caps.canEditGrid
     const noPk = Boolean(pd && !pd.canEdit)
     const count = getStagedCount()
     const submitting = isSubmittingChanges()
@@ -382,7 +407,8 @@ export function createPanelDataGridController(ctx) {
     const selectedRowKeys = getSelectedDataRowKeys()
     const rowCount = selectedRowKeys.length
 
-    $('transposeBtn').classList.toggle('btn-active', state.transposed)
+    $('transposeBtn')?.classList.toggle('btn-active', state.transposed)
+    $('transposeBtn')?.setAttribute('aria-pressed', String(Boolean(state.transposed)))
 
     if (isConnRo) {
       $('dataReadOnlyNotice').hidden = false
@@ -390,6 +416,9 @@ export function createPanelDataGridController(ctx) {
     } else if (isView) {
       $('dataReadOnlyNotice').hidden = false
       $('dataReadOnlyText').textContent = t('panel.data.roNoticeView')
+    } else if (!caps.supportsGridEdit) {
+      $('dataReadOnlyNotice').hidden = false
+      $('dataReadOnlyText').textContent = t('panel.cap.gridEditUnsupported')
     } else if (noPk) {
       $('dataReadOnlyNotice').hidden = false
       $('dataReadOnlyText').textContent = t('panel.data.roNoticeNoPk')
@@ -404,33 +433,52 @@ export function createPanelDataGridController(ctx) {
         isView,
         activeTable: state.activeTable,
         driver: conn?.driver,
+        readOnly: isConnRo,
       })
-      editStructBtn.title = isView
-        ? t('panel.data.editTableViewTitle')
-        : conn?.driver === 'mongodb'
-          ? t('panel.data.editTableMongoTitle')
-          : conn?.driver === 'redis'
-            ? t('panel.data.editTableRedisTitle')
-            : t('panel.data.editTableTitle')
+      editStructBtn.title = isConnRo
+        ? t('panel.cap.readOnlyConnection')
+        : isView
+          ? t('panel.data.editTableViewTitle')
+          : conn?.driver === 'mongodb'
+            ? t('panel.data.editTableMongoTitle')
+            : conn?.driver === 'redis'
+              ? t('panel.data.editTableRedisTitle')
+              : conn?.driver && !isStructureEditableDriver(conn.driver)
+                ? t('panel.data.editTableUnsupportedTitle')
+                : t('panel.data.editTableTitle')
     }
 
     const importBtn = $('importDataBtn')
     if (importBtn) {
       const noActiveTable = !state.activeTable || !state.activeConnectionId
       const isRedis = conn?.driver === 'redis'
-      importBtn.disabled = busy || isConnRo || isView || isRedis || noActiveTable
+      importBtn.disabled = busy || !caps.canImport || noActiveTable
       importBtn.title = isConnRo
         ? t('panel.data.importRoTitle')
         : isView
           ? t('panel.data.importViewTitle')
           : isRedis
             ? t('panel.data.importRedisTitle')
-            : t('panel.data.importTitle')
+            : !caps.supportsImport
+              ? t('panel.cap.importUnsupported')
+              : t('panel.data.importTitle')
     }
 
-    $('addRowBtn').disabled = busy || isConnRo || isView || !pd
+    const gridDisabledReason = isConnRo
+      ? t('panel.cap.readOnlyConnection')
+      : isView
+        ? t('panel.cap.readOnlyView')
+        : !caps.supportsGridEdit
+          ? t('panel.cap.gridEditUnsupported')
+          : ''
+
+    const addRowBtn = $('addRowBtn')
+    addRowBtn.disabled = busy || !canEditGrid || !pd
+    addRowBtn.title = gridDisabledReason || t('panel.data.addRowTitle')
+
     const allMarkedDelete = rowCount > 0 && selectedRowKeys.every((k) => state.stagedDeletes.has(k))
-    $('delRowBtn').textContent = allMarkedDelete
+    const delRowBtn = $('delRowBtn')
+    delRowBtn.textContent = allMarkedDelete
       ? rowCount > 1
         ? t('panel.data.undoDelRowsBtn', { count: formatNumber(rowCount) })
         : t('panel.data.undoDelRowBtn')
@@ -438,24 +486,49 @@ export function createPanelDataGridController(ctx) {
         ? t('panel.data.delRowsBtn', { count: formatNumber(rowCount) })
         : t('panel.data.delRowBtn')
     const anyExistingSelected = selectedRowKeys.some((k) => !k.startsWith('ins_'))
-    $('delRowBtn').disabled =
-      busy || isConnRo || isView || rowCount === 0 || (anyExistingSelected && noPk)
-    $('cloneRowBtn').disabled = busy || isConnRo || isView || rowCount === 0
-    $('cloneRowBtn').textContent =
+    delRowBtn.disabled =
+      busy || !canEditGrid || rowCount === 0 || (anyExistingSelected && noPk)
+    delRowBtn.title = gridDisabledReason || t('panel.data.delRowTitle')
+
+    const cloneRowBtn = $('cloneRowBtn')
+    cloneRowBtn.disabled = busy || !canEditGrid || rowCount === 0
+    cloneRowBtn.title = gridDisabledReason || t('panel.data.cloneTitle')
+    cloneRowBtn.textContent =
       rowCount > 1
         ? t('panel.data.cloneCountBtn', { count: formatNumber(rowCount) })
         : t('panel.data.cloneBtn')
     const hasCellSelection = Boolean(pd && state.selectedRowKey && state.selectedCol)
+    const isInspectActive = Boolean(state.inspectorOpen && hasCellSelection)
     const inspectBtn = $('inspectCellBtn')
     if (inspectBtn instanceof HTMLButtonElement) {
       inspectBtn.disabled = busy || !hasCellSelection
-      inspectBtn.classList.toggle('btn-active', state.inspectorOpen && hasCellSelection)
+      inspectBtn.classList.toggle('btn-active', isInspectActive)
+      inspectBtn.setAttribute('aria-pressed', String(isInspectActive))
+    }
+    const tableViewBtn = $('tableViewBtn')
+    if (tableViewBtn instanceof HTMLButtonElement) {
+      const isTableView = Boolean(pd) && !state.transposed && !isInspectActive
+      tableViewBtn.disabled = !pd
+      tableViewBtn.classList.toggle('btn-active', isTableView)
+      tableViewBtn.setAttribute('aria-pressed', String(isTableView))
+    }
+    const exportSelect = $('exportFormatSelect')
+    if (exportSelect && exportSelect.options) {
+      const allowSqlWrite = caps.supportsSqlWriteExport
+      for (const opt of Array.from(exportSelect.options)) {
+        if (opt.value === 'sql-insert' || opt.value === 'sql-update') {
+          opt.disabled = !allowSqlWrite
+        }
+      }
+      if (!allowSqlWrite && (exportSelect.value === 'sql-insert' || exportSelect.value === 'sql-update')) {
+        exportSelect.value = ''
+      }
     }
     if (!isPreviewingDml()) {
       $('dmlPreviewBtn').disabled = busy || count === 0
     }
     if (!submitting) {
-      $('submitChangesBtn').disabled = busy || isConnRo || isView || count === 0
+      $('submitChangesBtn').disabled = busy || !canEditGrid || count === 0
       $('submitChangesBtn').textContent = t('panel.data.submitBtn', {
         count: formatNumber(count),
       })
@@ -492,6 +565,12 @@ export function createPanelDataGridController(ctx) {
     ) {
       return false
     }
+    const conn = getActiveConn()
+    const caps = getDriverCapabilities(conn?.driver || 'sqlite', {
+      readOnly: isConnRo,
+      objectKind: 'table',
+    })
+    if (!caps.canEditGrid) return false
     if (state.stagedDeletes.has(entry.rowKey)) return false
     if (col.isGenerated) return false
     if (entry.isInsert) return true
@@ -605,6 +684,14 @@ export function createPanelDataGridController(ctx) {
     const conn = getActiveConn()
     if (conn?.readOnly) {
       showBanner(t('panel.data.roStageBlocked'), 'danger')
+      return
+    }
+    const caps = getDriverCapabilities(conn?.driver || 'sqlite', {
+      readOnly: false,
+      objectKind: 'table',
+    })
+    if (!caps.canEditGrid) {
+      showBanner(t('panel.cap.gridEditUnsupported'), 'warn')
       return
     }
     if (state.stagedDeletes.has(rowKey)) return
@@ -1342,7 +1429,8 @@ export function createPanelDataGridController(ctx) {
     const colKey = allOccKeys[origIdx]
     const colDef = pd.columns[origIdx]
     const allRows = getAllDisplayRows()
-    let maxLen = colDef.name.length + (colDef.isPrimaryKey ? 5 : 0) + 2
+    const typeChars = estimateColumnTypeBadgeChars(colDef.type)
+    let maxLen = colDef.name.length + (colDef.isPrimaryKey ? 5 : 0) + typeChars + 2
     for (const entry of allRows) {
       const val = getEffectiveCellValue(entry.rowKey, entry.data, colDef.name)
       const textLen =
@@ -2695,9 +2783,12 @@ export function createPanelDataGridController(ctx) {
 
       const inner = document.createElement('div')
       inner.className = 'th-inner'
+      const titleGroup = document.createElement('div')
+      titleGroup.className = 'th-title-group'
       const label = document.createElement('span')
       label.className = 'th-label'
-      inner.appendChild(label)
+      titleGroup.appendChild(label)
+      inner.appendChild(titleGroup)
 
       const colGrip = document.createElement('button')
       colGrip.type = 'button'
@@ -2727,7 +2818,9 @@ export function createPanelDataGridController(ctx) {
       }
       th._panelResizeBinding = resizeBinding
       th._panelInnerEl = inner
+      th._panelTitleGroupEl = titleGroup
       th._panelLabelEl = label
+      th._panelTypeEl = null
       th._panelGripEl = colGrip
       th._panelSortIconEl = null
       attachColumnResizeHandle(resizeHandle, colEl, th, false, resizeBinding, null, null, null, 'rowNumWidth')
@@ -2766,6 +2859,24 @@ export function createPanelDataGridController(ctx) {
     th.classList.toggle('col-pinned-last', isPinnedLast)
     th.style.left = isPinned ? `${stickyLeft}px` : ''
     th._panelLabelEl.textContent = `${isPinned ? '• ' : ''}${col.name}${col.isPrimaryKey ? ' [PK]' : ''}`
+    const typeBadge = resolveColumnTypeBadge(col.type)
+    const fullTitle = `${col.name}${col.isPrimaryKey ? ' [PK]' : ''}${typeBadge ? ` (${typeBadge.label})` : ''}`
+    th._panelLabelEl.title = fullTitle
+    th.title = fullTitle
+    if (typeBadge) {
+      if (!th._panelTypeEl) {
+        const typeEl = document.createElement('span')
+        typeEl.className = 'th-type'
+        th._panelTypeEl = typeEl
+      }
+      th._panelTypeEl.textContent = typeBadge.label
+      th._panelTypeEl.dataset.typeTone = typeBadge.tone
+      if (th._panelTypeEl.parentNode !== th._panelTitleGroupEl) {
+        th._panelTitleGroupEl.appendChild(th._panelTypeEl)
+      }
+    } else if (th._panelTypeEl && th._panelTypeEl.parentNode === th._panelTitleGroupEl) {
+      th._panelTypeEl.remove()
+    }
 
     if (isSorted) {
       let sortIcon = th._panelSortIconEl
@@ -2792,7 +2903,8 @@ export function createPanelDataGridController(ctx) {
     binding.colWidths = visColWidths
     binding.syncTableWidth = syncTableWidth
     binding.getAutoFitWidth = () => {
-      let maxLen = col.name.length + (col.isPrimaryKey ? 5 : 0) + 2
+      const typeChars = estimateColumnTypeBadgeChars(col.type)
+      let maxLen = col.name.length + (col.isPrimaryKey ? 5 : 0) + typeChars + 2
       const sampleRows = allRows.length > 500 ? allRows.slice(0, 500) : allRows
       for (let r = 0; r < sampleRows.length; r++) {
         const entry = sampleRows[r]
@@ -2912,6 +3024,96 @@ export function createPanelDataGridController(ctx) {
     }
   }
 
+  function formatPanelPagerInfo(pd) {
+    const pageSize = pd.pageSize || state.pageSize || 100
+    const totalPages = Math.max(1, Math.ceil(pd.totalRows / pageSize))
+    const loadedRows = Array.isArray(pd.rows) ? pd.rows.length : 0
+    const expectedPageRows = Math.min(pageSize, Math.max(0, pd.totalRows - ((pd.page || 1) - 1) * pageSize))
+    if (pd.chunkTransfer && pd.chunkTransfer.chunkCount > 1) {
+      const pageTarget = expectedPageRows > 0 ? expectedPageRows : pd.totalRows
+      return t('panel.data.pagerStreaming', {
+        loaded: formatNumber(loadedRows),
+        rows: formatNumber(pageTarget),
+        page: formatNumber(pd.page),
+        total: formatNumber(totalPages),
+      })
+    }
+    const truncatedSuffix = pd.truncated
+      ? loadedRows < expectedPageRows
+        ? t('panel.data.pagerTruncatedPartialSuffix', { loaded: formatNumber(loadedRows) })
+        : t('panel.data.pagerTruncatedSuffix')
+      : ''
+    return t('panel.data.pagerInfo', {
+      rows: formatNumber(pd.totalRows),
+      truncated: truncatedSuffix,
+      page: formatNumber(pd.page),
+      total: formatNumber(totalPages),
+    })
+  }
+
+  function appendStreamedDataRows(newRows) {
+    const pd = state.pageData
+    if (!pd || !Array.isArray(newRows) || newRows.length === 0) return
+    if (!Array.isArray(pd.rows)) pd.rows = []
+    const prevCount = pd.rows.length
+    pd.rows.push(...newRows)
+    if (state.transposed) {
+      renderDataGrid()
+      return
+    }
+    if (dataVirt.active && !dataVirt.transposed && dataVirt.lastRenderedPageDataRef === pd) {
+      const appendedEntries = newRows.map((r, i) => ({
+        rowKey: `row_${prevCount + i}`,
+        data: r,
+        isInsert: false,
+        origin: null,
+      }))
+      dataVirt.allRows = [...dataVirt.allRows, ...appendedEntries]
+      displayRowsCache = {
+        pageData: pd,
+        pageRowsLen: pd.rows.length,
+        stagedInsertsLen: state.stagedInserts.length,
+        firstInsertRef: state.stagedInserts.length > 0 ? state.stagedInserts[0] : null,
+        lastInsertRef: state.stagedInserts.length > 0 ? state.stagedInserts[state.stagedInserts.length - 1] : null,
+        rows: dataVirt.allRows,
+      }
+      const prevRowCount = dataRowHeightIndex.rowCount
+      const preservedLines = []
+      if (dataRowHeightIndex.wrapEnabled && prevRowCount > 0) {
+        for (let r = 0; r < prevRowCount; r++) {
+          const lines = dataRowHeightIndex.getRowLines(r)
+          if (lines > 1) preservedLines.push([r, lines])
+        }
+      }
+      dataRowHeightIndex.reset(dataVirt.allRows.length)
+      for (let i = 0; i < preservedLines.length; i++) {
+        dataRowHeightIndex.setRowLines(preservedLines[i][0], preservedLines[i][1])
+      }
+      if (state.findQuery) {
+        computeDataFindMatches()
+        const countEl = $('dataFindCount')
+        const prevBtn = $('dataFindPrevBtn')
+        const nextBtn = $('dataFindNextBtn')
+        if (state.findMatches.length === 0) {
+          if (countEl) countEl.textContent = '0/0'
+          if (prevBtn) prevBtn.disabled = true
+          if (nextBtn) nextBtn.disabled = true
+        } else {
+          if (countEl) countEl.textContent = `${state.findMatchIdx + 1}/${state.findMatches.length}`
+          if (prevBtn) prevBtn.disabled = false
+          if (nextBtn) nextBtn.disabled = false
+        }
+      }
+      renderDataVirtualWindow(false)
+      const pagerInfo = $('dataPagerInfo')
+      if (pagerInfo) {
+        pagerInfo.textContent = formatPanelPagerInfo(pd)
+      }
+      return
+    }
+    renderDataGrid()
+  }
+
   function renderDataGrid(opts = {}) {
     const prevCleanup = getActiveResizeCleanup()
     if (prevCleanup) prevCleanup()
@@ -2929,6 +3131,7 @@ export function createPanelDataGridController(ctx) {
       dataVirt.end = -1
       clearPanelDataGridPools()
       $('dataEmpty').hidden = true
+      if ($('dataGridStage')) $('dataGridStage').hidden = false
       $('dataGridWrap').hidden = false
       $('dataPager').hidden = false
       if (footer) footer.hidden = false
@@ -2979,6 +3182,7 @@ export function createPanelDataGridController(ctx) {
       dataVirt.end = -1
       clearPanelDataGridPools()
       $('dataEmpty').hidden = false
+      if ($('dataGridStage')) $('dataGridStage').hidden = true
       $('dataGridWrap').hidden = true
       $('dataPager').hidden = true
       if (footer) footer.hidden = true
@@ -2986,6 +3190,7 @@ export function createPanelDataGridController(ctx) {
       return
     }
     $('dataEmpty').hidden = true
+    if ($('dataGridStage')) $('dataGridStage').hidden = false
     $('dataGridWrap').hidden = false
     $('dataPager').hidden = false
     if (footer) footer.hidden = false
@@ -3330,12 +3535,7 @@ export function createPanelDataGridController(ctx) {
       1,
       Math.ceil(pd.totalRows / (pd.pageSize || state.pageSize || 100))
     )
-    $('dataPagerInfo').textContent = t('panel.data.pagerInfo', {
-      rows: formatNumber(pd.totalRows),
-      truncated: pd.truncated ? t('panel.data.pagerTruncatedSuffix') : '',
-      page: formatNumber(pd.page),
-      total: formatNumber(totalPages),
-    })
+    $('dataPagerInfo').textContent = formatPanelPagerInfo(pd)
     $('prevPageBtn').disabled = pd.page <= 1
     $('nextPageBtn').disabled = pd.page >= totalPages
     if (state.transposed) {
@@ -3895,6 +4095,8 @@ export function createPanelDataGridController(ctx) {
     renderDataCellContent,
     renderDataVirtualWindow,
     ensureDataVirtualRowVisible,
+    formatPanelPagerInfo,
+    appendStreamedDataRows,
     renderDataGrid,
     startInlineEdit,
     buildDataChangesPayload,

@@ -46,6 +46,7 @@ const LANGUAGE_PICKER_CSS = `
   width: 100%;
   display: flex;
   align-items: center;
+  flex-shrink: 0;
   gap: 8px;
   padding: 6px 8px;
   border: 1px solid transparent;

@@ -8,6 +8,7 @@ import {
   formatDataExport,
   formatSqlInList,
 } from '../drivers/common/sql-tools.js'
+import { estimateColumnTypeBadgeChars } from '../shared-table-display.js'
 import {
   compareExactDecimal,
   parseExactDecimal,
@@ -60,6 +61,7 @@ export interface SelectedCellInfo {
   isNullable?: boolean
   isPrimaryKey?: boolean
   isGenerated?: boolean
+  rowIdentity?: object
 }
 
 export interface InternalRowState {
@@ -112,6 +114,7 @@ export function computeInitialColumnWidthsForGrid(
   const widths = model.headers.map((header, colIdx) => {
     const colDef = model.columns[colIdx]
     const colType = colDef && 'type' in colDef ? colDef.type : undefined
+    const typeChars = estimateColumnTypeBadgeChars(colType)
     let maxChars = header.length + 2
     for (let r = 0; r < sampleCount; r++) {
       const val = getCellValue(model.rows[r], colIdx, header)
@@ -121,8 +124,8 @@ export function computeInitialColumnWidthsForGrid(
         maxChars = len
       }
     }
-    // Account for header filter/select/sort action icons so column titles never ellipsize by default
-    const headerMinPx = Math.max(112, Math.round(header.length * 8.2 + 64))
+    // Account for header inline type badge without reserving collapsed hover action width
+    const headerMinPx = Math.max(112, Math.round((header.length + typeChars) * 8.2 + 40))
     const px = Math.max(headerMinPx, Math.round(maxChars * 7.5 + 28))
     return Math.max(112, Math.min(300, px))
   })

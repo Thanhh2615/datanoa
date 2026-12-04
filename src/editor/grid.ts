@@ -20,16 +20,17 @@ import {
 } from '../shared-row-height-index.js'
 import {
   HIGHLIGHT_CSS_CLASSES,
-  CONDITIONAL_HIGHLIGHT_OPERATORS,
-  HIGHLIGHT_TONES,
   areHighlightRulesEqual,
   buildColumnKeyResolver,
   computePinnedColumnsViewportCap,
   computeScrollLeftForFocusedCell,
   createHighlightEvaluator,
+  estimateColumnTypeBadgeChars,
   normalizeTableDisplayStateEntry,
   parseOccurrenceColumnKey,
+  resolveColumnTypeBadge,
   type ColumnKeyResolver,
+  type ColumnTypeBadge,
   type EvaluatedRowHighlight,
 } from '../shared-table-display.js'
 
@@ -157,7 +158,9 @@ interface PooledGridRow {
 interface PooledNormalHeaderCell {
   th: HTMLTableCellElement
   inner: HTMLDivElement
+  titleGroupEl: HTMLDivElement
   labelEl: HTMLSpanElement
+  typeEl: HTMLSpanElement | null
   filterBtn: HTMLButtonElement
   selectBtn: HTMLButtonElement
   pinIcon: HTMLSpanElement | null
@@ -261,6 +264,10 @@ export class VirtualDataGrid {
   private headerThByModelIdx = new Map<number, HTMLTableCellElement>()
   private theadEl: HTMLTableSectionElement | null = null
   private tbodyEl: HTMLTableSectionElement | null = null
+  private pendingPreservedExistingDeltas: Map<
+    string,
+    { deleted: boolean; dirtyCols: Map<string, unknown> }
+  > | null = null
   private contextMenuEl: HTMLDivElement | null = null
   private bulkFillPopoverEl: HTMLDivElement | null = null
   private colFilterPopoverEl: HTMLDivElement | null = null
@@ -909,14 +916,27 @@ export class VirtualDataGrid {
     }
   }
 
+  private resolveViewportDimension(axis: 'width' | 'height'): number {
+    const el = this.tableContainerEl
+    const direct = axis === 'height' ? (el?.clientHeight ?? 0) : (el?.clientWidth ?? 0)
+    if (direct > 0) return direct
+    const containerDim = axis === 'height' ? this.container.clientHeight : this.container.clientWidth
+    if (containerDim > 0) return containerDim
+    const areaEl = this.container.closest?.('.datanoa-grid-area')
+    if (areaEl instanceof HTMLElement) {
+      return axis === 'height' ? areaEl.clientHeight : areaEl.clientWidth
+    }
+    return 0
+  }
+
   public handleViewportResize(): void {
     if (this.resizeObserverRafId !== null && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(this.resizeObserverRafId)
       this.resizeObserverRafId = null
     }
     if (!this.tableContainerEl || this.isLoading || !this.model) return
-    const nextH = this.tableContainerEl.clientHeight
-    const nextW = this.tableContainerEl.clientWidth
+    const nextH = this.resolveViewportDimension('height')
+    const nextW = this.resolveViewportDimension('width')
     if (nextH > 0) {
       this.lastObservedHeight = nextH
     }
@@ -1182,6 +1202,16 @@ export class VirtualDataGrid {
       prevModel.primaryKey.every((pk, i) => nextPrimaryKey[i] === pk) &&
       nextPrimaryKey.every((pk) => nextHeaders.includes(pk))
 
+    if (canMatchPk && this.pendingPreservedExistingDeltas && this.pendingPreservedExistingDeltas.size > 0) {
+      for (const [pkKey, delta] of this.pendingPreservedExistingDeltas.entries()) {
+        if (!delta.deleted && delta.dirtyCols.size === 0) continue
+        empty.existingByPk.set(pkKey, {
+          deleted: delta.deleted,
+          dirtyCols: new Map(delta.dirtyCols),
+        })
+      }
+    }
+
     for (let r = 0; r < this.rowStates.length; r++) {
       const rs = this.rowStates[r]
       if (!rs) continue
@@ -1213,7 +1243,8 @@ export class VirtualDataGrid {
   private applyPreservedStagedDeltas(
     preserved: ReturnType<VirtualDataGrid['capturePreservedStagedDeltas']>,
     headers: readonly string[],
-    primaryKey: readonly string[]
+    primaryKey: readonly string[],
+    hasPendingChunks = false
   ): void {
     const model = this.model
     if (!model || !model.canEdit) return
@@ -1235,17 +1266,25 @@ export class VirtualDataGrid {
         )
         const delta = preserved.existingByPk.get(pkKey)
         if (!delta) continue
+        preserved.existingByPk.delete(pkKey)
         rs.deleted = delta.deleted
         const filteredDirty = new Map<string, unknown>()
         for (const [colName, val] of delta.dirtyCols) {
           const colIdx = headerIdx.get(colName)
           if (colIdx === undefined) continue
           filteredDirty.set(colName, val)
+          if (rs.original === model.rows[r]) {
+            model.rows[r] = cloneRow(model.rows[r])
+          }
           setCellValue(model.rows[r], colIdx, colName, val)
         }
         rs.dirtyCols = filteredDirty
       }
     }
+    this.pendingPreservedExistingDeltas =
+      hasPendingChunks && preserved.existingByPk.size > 0
+        ? new Map(preserved.existingByPk)
+        : null
 
     for (const ins of preserved.inserts) {
       const rowRecord: Record<string, unknown> = {}
@@ -1271,7 +1310,7 @@ export class VirtualDataGrid {
 
   public setData(
     data: TableBrowseResult | QueryResult,
-    options?: { preserveStagedDeltas?: boolean }
+    options?: { preserveStagedDeltas?: boolean; hasPendingChunks?: boolean }
   ): void {
     this.isLoading = false
     this.cleanupColumnResize()
@@ -1281,6 +1320,7 @@ export class VirtualDataGrid {
       options?.preserveStagedDeltas && formatted.canEdit
         ? this.capturePreservedStagedDeltas(formatted.headers, formatted.primaryKey)
         : null
+    this.pendingPreservedExistingDeltas = null
     const clonedRows = formatted.rows.map((r) => cloneRow(r))
 
     this.model = {
@@ -1299,7 +1339,26 @@ export class VirtualDataGrid {
       dirtyCols: new Map<string, unknown>(),
     }))
     if (preserved) {
-      this.applyPreservedStagedDeltas(preserved, formatted.headers, formatted.primaryKey)
+      const hasPendingChunks =
+        typeof options?.hasPendingChunks === 'boolean'
+          ? options.hasPendingChunks
+          : 'totalRows' in data &&
+            typeof data.totalRows === 'number' &&
+            typeof data.page === 'number' &&
+            typeof data.pageSize === 'number' &&
+            data.page >= 1 &&
+            data.pageSize > 0 &&
+            formatted.rows.length <
+              Math.min(
+                data.pageSize,
+                Math.max(0, data.totalRows - (data.page - 1) * data.pageSize)
+              )
+      this.applyPreservedStagedDeltas(
+        preserved,
+        formatted.headers,
+        formatted.primaryKey,
+        hasPendingChunks
+      )
     }
 
     this.clientColumnFilters = []
@@ -1360,6 +1419,115 @@ export class VirtualDataGrid {
     this.renderVisibleRows()
     this.onStageChange?.(this.getStagedCount())
     this.notifyAllSelectionListeners()
+  }
+
+  public appendRows(
+    newRows: ReadonlyArray<Record<string, unknown> | unknown[]>,
+    options?: { totalRows?: number }
+  ): void {
+    if (!this.model || !Array.isArray(newRows) || newRows.length === 0) return
+    const cloned = newRows.map((r) => cloneRow(r))
+    const newStates: InternalRowState[] = cloned.map((row) => ({
+      kind: 'existing',
+      deleted: false,
+      original: row,
+      dirtyCols: new Map<string, unknown>(),
+    }))
+
+    if (
+      this.model.canEdit &&
+      this.pendingPreservedExistingDeltas &&
+      this.pendingPreservedExistingDeltas.size > 0 &&
+      this.model.primaryKey.length > 0
+    ) {
+      const headerIdx = new Map<string, number>()
+      for (let c = 0; c < this.model.headers.length; c++) {
+        const h = this.model.headers[c]
+        if (!headerIdx.has(h)) headerIdx.set(h, c)
+      }
+      for (let i = 0; i < cloned.length; i++) {
+        const rs = newStates[i]
+        const pkKey = JSON.stringify(
+          this.model.primaryKey.map((pk) => {
+            const idx = headerIdx.get(pk)
+            return idx !== undefined ? getCellValue(rs.original, idx, pk) : undefined
+          })
+        )
+        const delta = this.pendingPreservedExistingDeltas.get(pkKey)
+        if (!delta) continue
+        this.pendingPreservedExistingDeltas.delete(pkKey)
+        rs.deleted = delta.deleted
+        const filteredDirty = new Map<string, unknown>()
+        for (const [colName, val] of delta.dirtyCols) {
+          const colIdx = headerIdx.get(colName)
+          if (colIdx === undefined) continue
+          filteredDirty.set(colName, val)
+          if (rs.original === cloned[i]) {
+            cloned[i] = cloneRow(cloned[i])
+          }
+          setCellValue(cloned[i], colIdx, colName, val)
+        }
+        rs.dirtyCols = filteredDirty
+      }
+      if (this.pendingPreservedExistingDeltas.size === 0) {
+        this.pendingPreservedExistingDeltas = null
+      }
+    }
+
+    const firstInsertedIdx = this.rowStates.findIndex((rs) => rs.kind === 'inserted')
+    const hadNonEmptySelection = !this.selection.isEmpty()
+    if (firstInsertedIdx >= 0) {
+      if (this.activeEditor && this.activeEditor.rowIndex >= firstInsertedIdx) {
+        this.flushActiveEditorBeforeRebuild()
+      }
+      this.model.rows.splice(firstInsertedIdx, 0, ...cloned)
+      this.rowStates.splice(firstInsertedIdx, 0, ...newStates)
+      if (this.selectedRowIndex !== null && this.selectedRowIndex >= firstInsertedIdx) {
+        this.selectedRowIndex += cloned.length
+      }
+    } else {
+      this.model.rows.push(...cloned)
+      this.rowStates.push(...newStates)
+    }
+
+    if (typeof options?.totalRows === 'number' && Number.isFinite(options.totalRows)) {
+      this.model.rowCount = Math.max(options.totalRows, this.model.rows.length)
+    } else {
+      this.model.rowCount = Math.max(this.model.rowCount, this.model.rows.length)
+    }
+    this.invalidateDataCache()
+    this.invalidateFilterCache()
+    if (firstInsertedIdx >= 0 && hadNonEmptySelection) {
+      this.selection.clear()
+      if (this.selectedRowIndex !== null && this.selectedColIndex !== null) {
+        const visibleRows = this.getFilteredRowIndices()
+        const visibleCols = this.getVisibleColumnIndices()
+        const vr = visibleRows.indexOf(this.selectedRowIndex)
+        const vc = visibleCols.indexOf(this.selectedColIndex)
+        if (vr >= 0 && vc >= 0) {
+          this.selection.selectCell(vr, vc, 'cell')
+        }
+      }
+    }
+    if (this.isTransposed) {
+      this.syncTransposedWidthsForModel()
+      this.renderHeader()
+    }
+    if (this.findQuery) {
+      this.recomputeFindMatches()
+      this.onFindStateChange?.({ total: this.findMatches.length, activeIndex: this.findActiveIndex })
+    }
+    const preserveMountedOnAppend =
+      firstInsertedIdx === -1 &&
+      !this.isTransposed &&
+      !this.findQuery &&
+      this.clientColumnFilters.length === 0 &&
+      !this.clientFilter
+    this.renderVisibleRows(false, { preserveMountedOnAppend })
+    if (firstInsertedIdx >= 0 && hadNonEmptySelection) {
+      this.notifyAllSelectionListeners()
+    }
+    this.onStageChange?.(this.getStagedCount())
   }
 
   private resolveCanonicalColumnKey(rawKey: string): string {
@@ -2498,6 +2666,7 @@ export class VirtualDataGrid {
       isNullable,
       isPrimaryKey: isPk,
       isGenerated,
+      rowIdentity: state,
     }
   }
 
@@ -3392,7 +3561,13 @@ export class VirtualDataGrid {
       '.cm-editor, .datanoa-sql-area, .datanoa-sql-toolbar, .datanoa-console-tabs, .datanoa-value-inspector, .datanoa-history-drawer, .datanoa-dml-preview, .datanoa-inspector-view, .datanoa-sidebar, .datanoa-columns-popover'
     if (typeof document !== 'undefined') {
       if (isEditableInputTarget(document.activeElement)) return false
-      if (document.querySelector('.datanoa-modal-backdrop')) return false
+      if (
+        document.querySelector(
+          '.datanoa-modal-backdrop, .datanoa-ssh-trust-overlay, .datanoa-fp-overlay, .datanoa-bind-params-overlay, .datanoa-ai-backdrop, .datanoa-logs-backdrop, .datanoa-mcp-backdrop, .panel-fp-backdrop'
+        )
+      ) {
+        return false
+      }
       const activeEl = document.activeElement
       if (activeEl instanceof Element && activeEl.closest(nonGridRegionSelector)) {
         return false
@@ -3546,11 +3721,15 @@ export class VirtualDataGrid {
     const inner = document.createElement('div')
     inner.className = 'datanoa-th-inner'
 
+    const titleGroupEl = document.createElement('div')
+    titleGroupEl.className = 'datanoa-th-title-group'
+
     const labelEl = document.createElement('span')
     labelEl.className = 'datanoa-th-label'
     labelEl.textContent = header
     labelEl.title = header
-    inner.appendChild(labelEl)
+    titleGroupEl.appendChild(labelEl)
+    inner.appendChild(titleGroupEl)
 
     const filterBtn = document.createElement('button')
     filterBtn.type = 'button'
@@ -3653,13 +3832,46 @@ export class VirtualDataGrid {
     return {
       th,
       inner,
+      titleGroupEl,
       labelEl,
+      typeEl: null,
       filterBtn,
       selectBtn,
       pinIcon: null,
       sortIcon: null,
       sortDir: null,
     }
+  }
+
+  private syncNormalHeaderTypeBadge(
+    entry: PooledNormalHeaderCell,
+    header: string,
+    typeBadge: ColumnTypeBadge | null
+  ): void {
+    const { th, titleGroupEl, labelEl } = entry
+    labelEl.textContent = header
+    if (!typeBadge) {
+      if (entry.typeEl && entry.typeEl.parentNode === titleGroupEl) {
+        entry.typeEl.remove()
+      }
+      labelEl.title = header
+      th.title = header
+      return
+    }
+
+    if (!entry.typeEl) {
+      const typeEl = document.createElement('span')
+      typeEl.className = 'datanoa-th-type'
+      entry.typeEl = typeEl
+    }
+    entry.typeEl.textContent = typeBadge.label
+    entry.typeEl.dataset.typeTone = typeBadge.tone
+    if (entry.typeEl.parentNode !== titleGroupEl) {
+      titleGroupEl.appendChild(entry.typeEl)
+    }
+    const fullTitle = `${header} (${typeBadge.label})`
+    labelEl.title = fullTitle
+    th.title = fullTitle
   }
 
   private renderHeader(): void {
@@ -3889,7 +4101,11 @@ export class VirtualDataGrid {
         entry = this.buildNormalHeaderCell(modelColIdx, header, colOccKey)
         this.cachedThPoolByModelIdx.set(modelColIdx, entry)
       }
-      const { th, inner, labelEl, filterBtn } = entry
+      const { th, inner, titleGroupEl, filterBtn } = entry
+      const colDef = model.columns[modelColIdx]
+      const colTypeRaw = colDef && 'type' in colDef ? colDef.type : undefined
+      this.syncNormalHeaderTypeBadge(entry, header, resolveColumnTypeBadge(colTypeRaw))
+
       const isSorted = this.sortColumn === header
       const isPinned = visCol < pinnedCount
       const isLastPinned = isPinned && visCol === pinnedCount - 1
@@ -3914,7 +4130,7 @@ export class VirtualDataGrid {
           entry.pinIcon = pinIcon
         }
         if (entry.pinIcon.parentNode !== inner) {
-          inner.insertBefore(entry.pinIcon, labelEl)
+          inner.insertBefore(entry.pinIcon, titleGroupEl)
         }
       } else if (entry.pinIcon && entry.pinIcon.parentNode === inner) {
         entry.pinIcon.remove()
@@ -4085,7 +4301,8 @@ export class VirtualDataGrid {
       const header = model.headers[colIndex]
       const colDef = model.columns[colIndex]
       const colType = colDef && 'type' in colDef ? colDef.type : undefined
-      let maxChars = header.length + (this.sortColumn === header ? 3 : 1)
+      const typeChars = estimateColumnTypeBadgeChars(colType)
+      let maxChars = header.length + typeChars + (this.sortColumn === header ? 3 : 1)
 
       for (let rowIdx = 0; rowIdx < model.rows.length; rowIdx++) {
         const state = this.rowStates[rowIdx]
@@ -4721,7 +4938,10 @@ export class VirtualDataGrid {
     pooled.dataCells = nextDataCells
   }
 
-  private renderVisibleRows(force = false): void {
+  private renderVisibleRows(
+    force = false,
+    options?: { preserveMountedOnAppend?: boolean }
+  ): void {
     if (!this.tbodyEl || !this.tableContainerEl) return
     if (this.isLoading) {
       this.resetRowPoolMountState()
@@ -4859,16 +5079,19 @@ export class VirtualDataGrid {
       return
     }
 
+    const preserveMountedOnAppend = Boolean(options?.preserveMountedOnAppend)
     let canSlide =
       !force &&
       this.isPoolMountedInTbody &&
       prevWin !== null &&
-      prevWin.dataVersion === this.dataVersion &&
-      prevWin.filterVersion === this.filterVersion &&
       prevWin.colLayoutVersion === this.colLayoutVersion &&
       prevWin.wrapVersion === this.wrapVersion &&
-      prevWin.totalRows === totalVisibleRows &&
-      prevWin.colSpan === colSpan
+      prevWin.colSpan === colSpan &&
+      (preserveMountedOnAppend
+        ? totalVisibleRows >= prevWin.totalRows
+        : prevWin.dataVersion === this.dataVersion &&
+          prevWin.filterVersion === this.filterVersion &&
+          prevWin.totalRows === totalVisibleRows)
 
     // Protect open inline editor: keep intact if its row stays mounted in slide window,
     // otherwise flush/cancel cleanly BEFORE computing final indices/slide window so
@@ -4881,7 +5104,8 @@ export class VirtualDataGrid {
           edVisRow !== null &&
           edVisRow >= boundedStart &&
           edVisRow < boundedEnd &&
-          this.mountedRowsByVisRow.has(edVisRow)
+          this.mountedRowsByVisRow.has(edVisRow) &&
+          indices[edVisRow] === this.activeEditor.rowIndex
         ) {
           keepEditorAlive = true
         }
@@ -5922,44 +6146,6 @@ export class VirtualDataGrid {
     td.className = cls
   }
 
-  private createDataCell(
-    rowIndex: number,
-    colIdx: number,
-    visRow: number,
-    visCol: number,
-    header: string,
-    rowData: Record<string, unknown> | unknown[],
-    rowState: InternalRowState | undefined,
-    focus: CellCoord | null,
-    activeMatch: CellCoord | null,
-    pinnedLeftPx: number | null,
-    isLastPinned: boolean
-  ): HTMLTableCellElement {
-    const td = this.createPooledDataCell()
-    td.dataset.rowIndex = String(rowIndex)
-    td.dataset.colIndex = String(colIdx)
-    td.dataset.visRow = String(visRow)
-    td.dataset.visCol = String(visCol)
-
-    const rawValue = getCellValue(rowData, colIdx, header)
-    this.applyCellDisplay(
-      td,
-      rowIndex,
-      colIdx,
-      visRow,
-      visCol,
-      header,
-      rawValue,
-      rowState,
-      focus,
-      activeMatch,
-      pinnedLeftPx,
-      isLastPinned
-    )
-
-    return td
-  }
-
   private openContextMenu(
     clientX: number,
     clientY: number,
@@ -6475,6 +6661,14 @@ export class VirtualDataGrid {
     if (!state) return false
 
     if (state.kind === 'inserted') {
+      if (this.activeEditor) {
+        if (this.activeEditor.rowIndex === idx) {
+          this.activeEditor.td.classList.remove('editing')
+          this.activeEditor = null
+        } else if (this.activeEditor.rowIndex > idx) {
+          this.flushActiveEditorBeforeRebuild()
+        }
+      }
       model.rows.splice(idx, 1)
       this.rowStates.splice(idx, 1)
       this.shiftTransposedRowWidthsAfterSplice(idx)
@@ -6563,6 +6757,16 @@ export class VirtualDataGrid {
 
     // Splice inserted rows in descending index order to avoid shifting earlier indices
     if (insertedIndices.length > 0) {
+      if (this.activeEditor) {
+        const removedSet = new Set(insertedIndices)
+        const minRemovedIdx = Math.min(...insertedIndices)
+        if (removedSet.has(this.activeEditor.rowIndex)) {
+          this.activeEditor.td.classList.remove('editing')
+          this.activeEditor = null
+        } else if (this.activeEditor.rowIndex > minRemovedIdx) {
+          this.flushActiveEditorBeforeRebuild()
+        }
+      }
       insertedIndices.sort((a, b) => b - a)
       for (const idx of insertedIndices) {
         model.rows.splice(idx, 1)
@@ -7030,6 +7234,7 @@ export class VirtualDataGrid {
   public revertAllChanges(): void {
     const model = this.model
     if (this.interactionLocked || !model) return
+    this.pendingPreservedExistingDeltas = null
 
     const keptRows: (Record<string, unknown> | unknown[])[] = []
     const keptStates: InternalRowState[] = []
@@ -7078,7 +7283,14 @@ export class VirtualDataGrid {
    */
   public getStagedCount(): number {
     if (!this.model) return 0
-    return countGridStagedChanges(this.rowStates)
+    return countGridStagedChanges(this.rowStates) + (this.pendingPreservedExistingDeltas?.size ?? 0)
+  }
+
+  /**
+   * Returns true while staged deltas from later chunks are still awaiting chunked `appendRows`.
+   */
+  public hasPendingPreservedDeltas(): boolean {
+    return Boolean(this.pendingPreservedExistingDeltas && this.pendingPreservedExistingDeltas.size > 0)
   }
 
   /**
@@ -7550,12 +7762,26 @@ export class VirtualDataGrid {
   }
 
   /**
+   * Clears any unmatched pending preserved deltas after a chunked page stream finishes or aborts,
+   * preventing phantom staged counts for rows that were deleted or moved off-page.
+   */
+  public finalizeStreamedPreserveDeltas(): void {
+    if (!this.pendingPreservedExistingDeltas || this.pendingPreservedExistingDeltas.size === 0) {
+      this.pendingPreservedExistingDeltas = null
+      return
+    }
+    this.pendingPreservedExistingDeltas = null
+    this.onStageChange?.(this.getStagedCount())
+  }
+
+  /**
    * Marks all staged changes as committed in-memory without reverting edited cells
    * back to pre-commit values (protects UI consistency when post-commit refresh fails).
    */
   public markStagedChangesCommitted(): void {
     const model = this.model
     if (!model) return
+    this.pendingPreservedExistingDeltas = null
     const nextRows: Array<Record<string, unknown> | unknown[]> = []
     const nextStates: InternalRowState[] = []
     for (let i = 0; i < model.rows.length; i++) {
@@ -7573,9 +7799,20 @@ export class VirtualDataGrid {
     model.rows = nextRows
     model.rowCount = nextRows.length
     this.rowStates = nextStates
+    this.activeEditor = null
+    this.selection.clear()
     this.invalidateDataCache()
     this.invalidateFilterCache()
+    if (this.selectedRowIndex !== null && this.selectedRowIndex >= nextRows.length) {
+      this.selectedRowIndex = nextRows.length > 0 ? nextRows.length - 1 : null
+    }
+    this.syncTransposedWidthsForModel()
+    this.syncRowHeightIndex()
+    if (this.isTransposed) {
+      this.renderHeader()
+    }
     this.renderVisibleRows(true)
+    this.refreshFindMatchesIfActive()
     this.onStageChange?.(0)
     this.notifyAllSelectionListeners()
   }
@@ -7711,6 +7948,7 @@ export class VirtualDataGrid {
 
   public restoreRuntimeState(snap: GridRuntimeSnapshot): void {
     this.isLoading = false
+    this.pendingPreservedExistingDeltas = null
     this.cleanupColumnResize()
     this.cleanupDragSelection()
     this.activeEditor = null

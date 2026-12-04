@@ -196,6 +196,23 @@ workerPort.on('message', (msg: WorkerRequest) => {
           'SQLite file path must not contain control characters or target remote UNC/SMB or device paths.'
         )
       }
+      if (msg.readOnly && rawPath && rawPath !== ':memory:' && /^file:/i.test(rawPath.trim())) {
+        const trimmedUri = rawPath.trim()
+        const qIdx = trimmedUri.indexOf('?')
+        if (qIdx >= 0) {
+          const hashIdx = trimmedUri.indexOf('#', qIdx + 1)
+          const query = trimmedUri.slice(qIdx + 1, hashIdx >= 0 ? hashIdx : trimmedUri.length)
+          for (const part of query.split('&')) {
+            const eqIdx = part.indexOf('=')
+            if (eqIdx <= 0) continue
+            const key = decodeURIComponent(part.slice(0, eqIdx)).trim().toLowerCase()
+            const val = decodeURIComponent(part.slice(eqIdx + 1)).trim().toLowerCase()
+            if (key === 'mode' && (val === 'rw' || val === 'rwc' || val === 'memory')) {
+              throw new Error(`Read-Only mode conflicts with SQLite URI parameter (mode=${val}).`)
+            }
+          }
+        }
+      }
       const location = rawPath && rawPath !== ':memory:' ? rawPath : ':memory:'
       foreignKeysEnabled = msg.enableForeignKeyConstraints ?? true
       db = new DatabaseSync(location, {
@@ -211,6 +228,9 @@ workerPort.on('message', (msg: WorkerRequest) => {
       }
       if (msg.serialized) {
         db.deserialize(msg.serialized)
+      }
+      if (msg.readOnly) {
+        db.exec('PRAGMA query_only = ON;')
       }
       if (process.env.DATANOA_ENABLE_TEST_UDF === '1') {
         db.function('sleep_ms', (ms: unknown) => {

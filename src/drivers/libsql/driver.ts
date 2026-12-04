@@ -35,9 +35,12 @@ import {
   DatabaseDriverError,
   attachFailedStatementMeta,
   buildCombinedAbortSignal,
+  boundSqliteSelect,
   createUnsupportedTransactionError,
   createUnsupportedTransactionState,
+  formatHttpRateLimitMessage,
   runDriverConnectionTest,
+  sanitizeHttpRetryAfter,
 } from '../common/driver'
 import {
   assembleTableBrowseResult,
@@ -163,6 +166,102 @@ interface HranaExecuteResult {
   last_insert_rowid?: string | null
 }
 
+interface McpHranaResult {
+  columns: string[]
+  rows: Array<Array<string | number | Uint8Array | null>>
+  truncated?: boolean
+}
+
+interface McpLibsqlReadStream {
+  execute(sql: string, args?: readonly (string | number | boolean | null)[]): Promise<McpHranaResult>
+}
+
+const MCP_TURSO_PIPELINE_RE =
+  /^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.){1,2}turso\.io\/v2\/pipeline$/i
+const MCP_LOCAL_PIPELINE_RE = /^https:\/\/127\.0\.0\.1(?::[0-9]+)?\/v2\/pipeline$/
+const MCP_LOCAL_HTTP_PIPELINE_RE = /^http:\/\/127\.0\.0\.1(?::[0-9]+)?\/v2\/pipeline$/
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function classifyMcpLibsqlPipelineUrl(pipelineUrl: string): 'local' | 'turso' | null {
+  if (MCP_LOCAL_PIPELINE_RE.test(pipelineUrl) || MCP_LOCAL_HTTP_PIPELINE_RE.test(pipelineUrl)) return 'local'
+  if (!MCP_TURSO_PIPELINE_RE.test(pipelineUrl)) return null
+  try {
+    return new URL(pipelineUrl).hostname.length <= 253 ? 'turso' : null
+  } catch {
+    return null
+  }
+}
+
+function invalidMcpHranaResponse(): never {
+  throw new DatabaseDriverError('Unexpected LibSQL MCP response', 'INVALID_RESPONSE', 'libsql')
+}
+
+function decodeMcpHranaCell(cell: HranaValue): string | number | null {
+  if (!cell || typeof cell !== 'object') return invalidMcpHranaResponse()
+  if (cell.type === 'null') return null
+  if (cell.type === 'text' && typeof cell.value === 'string') return cell.value
+  if (cell.type === 'float' && typeof cell.value === 'number' && Number.isFinite(cell.value)) return cell.value
+  if (cell.type === 'integer' && typeof cell.value === 'string' && /^-?\d{1,19}$/.test(cell.value)) {
+    const number = Number(cell.value)
+    return Number.isSafeInteger(number) ? number : cell.value
+  }
+  return invalidMcpHranaResponse()
+}
+
+function readMcpHranaResult(
+  item: HranaPipelineResponseItem | undefined,
+  rowLimit = 51,
+  allowBlobs = false,
+  truncateExcessRows = false
+): McpHranaResult {
+  if (item?.type === 'error') {
+    throw new DatabaseDriverError(formatHranaErrorMessage(item.error?.message, 'LibSQL statement failed'),
+      item.error?.code || 'LIBSQL_ERROR', 'libsql')
+  }
+  const result = item?.response?.result
+  if (
+    item?.type !== 'ok' ||
+    item.response?.type !== 'execute' ||
+    !result ||
+    !Array.isArray(result.cols) ||
+    result.cols.length > (allowBlobs ? 1024 : 50) ||
+    !Array.isArray(result.rows) ||
+    (!truncateExcessRows && result.rows.length > rowLimit)
+  ) {
+    return invalidMcpHranaResponse()
+  }
+
+  const truncated = truncateExcessRows && result.rows.length > rowLimit
+  const rawRows = truncated ? result.rows.slice(0, rowLimit) : result.rows
+
+  return {
+    columns: result.cols.map((column) => {
+      if (!column || typeof column.name !== 'string') return invalidMcpHranaResponse()
+      return column.name
+    }),
+    rows: rawRows.map((row) => {
+      if (!Array.isArray(row) || row.length !== result.cols?.length) return invalidMcpHranaResponse()
+      return row.map((cell) => {
+        if (allowBlobs && cell?.type === 'blob' && typeof cell.base64 === 'string') {
+          const maxBytesPlusOne = 64 * 1024 + 1
+          const maxBase64Chars = Math.ceil(maxBytesPlusOne / 3) * 4
+          const compact = cell.base64.length > maxBase64Chars ? cell.base64.replace(/\s+/g, '') : cell.base64
+          const decoded = Buffer.from(compact.slice(0, maxBase64Chars), 'base64')
+          if (compact.length > maxBase64Chars && decoded.byteLength < maxBytesPlusOne) {
+            return Buffer.concat([decoded, Buffer.alloc(maxBytesPlusOne - decoded.byteLength)])
+          }
+          return decoded.subarray(0, maxBytesPlusOne)
+        }
+        return decodeMcpHranaCell(cell)
+      })
+    }),
+    ...(truncated ? { truncated: true } : {}),
+  }
+}
+
 interface HranaErrorObj {
   message?: string
   code?: string
@@ -207,6 +306,43 @@ function formatHranaErrorMessage(message: string | undefined, fallback: string):
 
 function scrubLibsqlErrorText(input: string): string {
   return scrubDriverErrorText(input)
+}
+
+function extractHranaHttpErrorMessage(rawText: string): string {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(rawText)
+  } catch {
+    return ''
+  }
+  if (!isPlainRecord(parsed) || !Array.isArray(parsed.results)) return ''
+  for (const item of parsed.results) {
+    if (!isPlainRecord(item) || !isPlainRecord(item.error)) continue
+    const message = item.error.message
+    if (typeof message === 'string' && message.trim()) {
+      return formatHranaErrorMessage(message, '')
+    }
+  }
+  return ''
+}
+
+function formatLibsqlHttpErrorMessage(
+  status: number,
+  rawText: string,
+  retryAfter?: string,
+  allowRawFallback = true
+): string {
+  if (status === 401 || status === 403) {
+    return 'LibSQL/Turso authentication failed. Check your auth token.'
+  }
+  if (status === 404) {
+    return 'LibSQL/Turso server not found. Check your database URL (use the bare origin, e.g. https://your-db.turso.io).'
+  }
+  if (status === 429) {
+    return formatHttpRateLimitMessage('LibSQL/Turso', retryAfter)
+  }
+  const rawFallback = allowRawFallback ? scrubLibsqlErrorText(rawText.trim().slice(0, 400)) : ''
+  return extractHranaHttpErrorMessage(rawText) || rawFallback || `LibSQL HTTP error ${status}`
 }
 
 function resolveLibsqlPipelineUrl(profile: ConnectionProfile, authToken?: string): string {
@@ -383,17 +519,56 @@ function sendLibsqlHttpsPost(
   body: string,
   tlsOptions: tls.ConnectionOptions,
   signal: AbortSignal,
-  maxBytes: number
-): Promise<{ text: string; ok: boolean; status: number }> {
+  maxBytes: number,
+  onDispatch?: () => void
+): Promise<{ text: string; ok: boolean; status: number; retryAfter?: string }> {
   return new Promise((resolve, reject) => {
+    let settled = false
+    let dispatched = false
+    let onConfirmed4xx: (() => void) | null = null
+    const fail = (err: unknown) => {
+      if (settled) return
+      settled = true
+      reject(err)
+    }
     const req = https.request(
       url,
       { method: 'POST', headers, ...tlsOptions, agent: false, signal },
       (res) => {
+        markDispatched()
+        if (settled) return
         const status = res.statusCode ?? 0
-        if (status >= 300 && status < 400) {
+        const confirmedClientRejection = status >= 400 && status < 500 && status !== 408
+        const resolveConfirmedClientError = (rawText = '') => {
+          if (settled) return
+          settled = true
           res.destroy()
-          reject(
+          req.destroy()
+          resolve({
+            text: rawText,
+            ok: false,
+            status,
+            retryAfter: sanitizeHttpRetryAfter(res.headers['retry-after']),
+          })
+        }
+        const stop = (err: DatabaseDriverError) => {
+          fail(err)
+          res.destroy()
+          req.destroy()
+        }
+        const chunks: Buffer[] = []
+        let total = 0
+        if (confirmedClientRejection) {
+          onConfirmed4xx = () => {
+            resolveConfirmedClientError(Buffer.concat(chunks, total).toString('utf8'))
+          }
+        }
+        res.on('error', (err) => {
+          if (onConfirmed4xx) onConfirmed4xx()
+          else fail(err)
+        })
+        if (status >= 300 && status < 400) {
+          stop(
             new DatabaseDriverError(
               `LibSQL HTTP redirect (HTTP ${status}) was blocked to protect credentials`,
               'LIBSQL_ERROR',
@@ -402,42 +577,75 @@ function sendLibsqlHttpsPost(
           )
           return
         }
-        const chunks: Buffer[] = []
-        let total = 0
-        let aborted = false
+        const rejectOversizedResponse = () => stop(new DatabaseDriverError(
+          `LibSQL HTTP response exceeded maximum size of ${maxBytes} bytes`,
+          'LIBSQL_RESPONSE_TOO_LARGE',
+          'libsql'
+        ))
+        const declaredLength = Number(res.headers['content-length'])
+        if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+          if (onConfirmed4xx) {
+            resolveConfirmedClientError('')
+            return
+          }
+          rejectOversizedResponse()
+          return
+        }
         res.on('data', (chunk: Buffer | string) => {
-          if (aborted) return
+          if (settled) return
           const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8')
           total += buf.byteLength
           if (total > maxBytes) {
-            aborted = true
-            res.destroy()
-            req.destroy()
-            reject(
-              new DatabaseDriverError(
-                `LibSQL HTTP response exceeded maximum size of ${maxBytes} bytes`,
-                'LIBSQL_RESPONSE_TOO_LARGE',
-                'libsql'
-              )
-            )
+            if (onConfirmed4xx) {
+              const room = Math.max(0, maxBytes - (total - buf.byteLength))
+              const prefix = room > 0 ? Buffer.concat([...chunks, buf.subarray(0, room)]).toString('utf8') : Buffer.concat(chunks).toString('utf8')
+              resolveConfirmedClientError(prefix)
+              return
+            }
+            rejectOversizedResponse()
             return
           }
           chunks.push(buf)
         })
-        res.on('error', (err) => {
-          if (!aborted) reject(err)
+        res.on('close', () => {
+          if (!settled && !res.complete) {
+            if (onConfirmed4xx) onConfirmed4xx()
+            else fail(new Error('LibSQL HTTPS response closed prematurely'))
+          }
         })
         res.on('end', () => {
-          if (aborted) return
+          if (settled) return
+          settled = true
           resolve({
             text: Buffer.concat(chunks, total).toString('utf8'),
             ok: status >= 200 && status < 300,
             status,
+            retryAfter: sanitizeHttpRetryAfter(res.headers['retry-after']),
           })
         })
       }
     )
-    req.on('error', reject)
+    const markDispatched = () => {
+      if (dispatched || settled) return
+      dispatched = true
+      try {
+        onDispatch?.()
+      } catch (err) {
+        fail(err)
+        req.destroy()
+      }
+    }
+    if (typeof req.on === 'function') {
+      req.on('socket', (socket: NodeJS.EventEmitter) => {
+        if (typeof socket?.once === 'function') {
+          socket.once(url.protocol === 'https:' ? 'secureConnect' : 'connect', markDispatched)
+        }
+      })
+      req.on('error', (err) => {
+        if (onConfirmed4xx) onConfirmed4xx()
+        else fail(err)
+      })
+    }
     req.end(body)
   })
 }
@@ -448,6 +656,7 @@ export class LibsqlSession implements IDatabaseSession {
   readonly pipelineUrl: string
   private readonly authToken?: string
   private readonly tlsOptions?: tls.ConnectionOptions
+  private readonly tlsDisabled: boolean
   private readonly activeQueries = new Map<string, ActiveLibsqlQuery>()
   private readonly tableDetailsCache = new TableDetailsCache()
   private isClosed = false
@@ -459,6 +668,7 @@ export class LibsqlSession implements IDatabaseSession {
   ) {
     this.profile = profile
     this.authToken = authToken
+    this.tlsDisabled = tlsOverride === false
     this.tlsOptions = tlsOverride === false ? undefined : tlsOverride
     this.pipelineUrl = resolveLibsqlPipelineUrl(profile, authToken)
   }
@@ -541,8 +751,10 @@ export class LibsqlSession implements IDatabaseSession {
         : ''
       const isSingleLabelReplica =
         replicaPrefix.length > 0 &&
+        replicaPrefix.length <= 63 &&
+        nextHost.length <= 253 &&
         !replicaPrefix.includes('.') &&
-        /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(replicaPrefix)
+        /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(replicaPrefix)
       const isTrustedTursoReplica =
         isTursoManagedHost &&
         initial.protocol === 'https:' &&
@@ -575,6 +787,9 @@ export class LibsqlSession implements IDatabaseSession {
       baseUrl?: string | null
       signal?: AbortSignal
       timeoutMs?: number
+      mcpMode?: 'local' | 'turso'
+      mutation?: boolean
+      onDispatch?: () => void
     }
   ): Promise<{
     baton: string | null
@@ -585,7 +800,17 @@ export class LibsqlSession implements IDatabaseSession {
       throw new DatabaseDriverError('Session is closed', 'SESSION_CLOSED', 'libsql')
     }
 
+    const mutation = Boolean(options?.mcpMode && options?.mutation)
+    const unknownMutationError = (cause?: unknown): DatabaseDriverError =>
+      new DatabaseDriverError(
+        'LibSQL write outcome is unknown after dispatch',
+        'commit_outcome_unknown',
+        'libsql',
+        cause
+      )
+
     const targetUrl = this.resolveTargetUrl(options?.baseUrl)
+    const responseLimit = options?.mcpMode ? 1024 * 1024 : MAX_LIBSQL_RESPONSE_BYTES
     const payload: Record<string, unknown> = { requests }
     if (options?.baton) {
       payload.baton = options.baton
@@ -601,10 +826,13 @@ export class LibsqlSession implements IDatabaseSession {
     let rawText: string
     let responseOk: boolean
     let responseStatus: number
+    let retryAfter: string | undefined
     let fetchedResponse: Response | null = null
+    let dispatched = false
     try {
       const parsedTarget = new URL(targetUrl)
-      if (this.tlsOptions !== undefined) {
+      const localMcpHttp = options?.mcpMode === 'local' && MCP_LOCAL_HTTP_PIPELINE_RE.test(targetUrl)
+      if (!localMcpHttp && (this.tlsOptions !== undefined || options?.mcpMode !== undefined)) {
         if (parsedTarget.protocol !== 'https:') {
           throw new DatabaseDriverError(
             'Refusing to send LibSQL request over plaintext HTTP when TLS options are explicitly configured.',
@@ -616,14 +844,21 @@ export class LibsqlSession implements IDatabaseSession {
           parsedTarget,
           headers,
           bodyText,
-          this.tlsOptions,
+          this.tlsOptions ?? { rejectUnauthorized: true },
           combinedSignal,
-          MAX_LIBSQL_RESPONSE_BYTES
+          responseLimit,
+          () => {
+            options?.onDispatch?.()
+            dispatched = true
+          }
         )
         rawText = res.text
         responseOk = res.ok
         responseStatus = res.status
+        retryAfter = res.retryAfter
       } else {
+        options?.onDispatch?.()
+        dispatched = true
         fetchedResponse = await fetch(targetUrl, {
           method: 'POST',
           headers,
@@ -633,10 +868,19 @@ export class LibsqlSession implements IDatabaseSession {
         })
         responseOk = fetchedResponse.ok
         responseStatus = fetchedResponse.status
+        retryAfter = sanitizeHttpRetryAfter(fetchedResponse.headers?.get?.('retry-after'))
         rawText = ''
       }
     } catch (err: unknown) {
-      if (err instanceof DatabaseDriverError) throw err
+      if (err instanceof DatabaseDriverError) {
+        if (mutation && dispatched && (err.code === 'LIBSQL_RESPONSE_TOO_LARGE' || err.code === 'RESPONSE_TOO_LARGE')) {
+          throw unknownMutationError(err)
+        }
+        throw err
+      }
+      if (mutation && dispatched) {
+        throw unknownMutationError(err)
+      }
       const errName = (err as { name?: string })?.name
       if (options?.signal?.aborted) {
         throw new DatabaseDriverError('Query execution was cancelled', 'cancelled', 'libsql', err)
@@ -660,26 +904,40 @@ export class LibsqlSession implements IDatabaseSession {
     }
 
     if (fetchedResponse) {
+      const confirmedClientRejection = responseStatus >= 400 && responseStatus < 500 && responseStatus !== 408
       try {
-        rawText = await readBoundedResponseText(fetchedResponse, MAX_LIBSQL_RESPONSE_BYTES)
+        rawText = await readBoundedResponseText(fetchedResponse, responseLimit)
       } catch (err: unknown) {
-        if (err instanceof DatabaseDriverError) throw err
-        if (options?.signal?.aborted) {
-          throw new DatabaseDriverError('Query execution was cancelled', 'cancelled', 'libsql', err)
+        if (confirmedClientRejection) {
+          await fetchedResponse.body?.cancel?.().catch(() => {})
+          rawText = ''
+        } else if (mutation) {
+          throw unknownMutationError(err)
+        } else {
+          if (err instanceof DatabaseDriverError) throw err
+          if (options?.signal?.aborted) {
+            throw new DatabaseDriverError('Query execution was cancelled', 'cancelled', 'libsql', err)
+          }
+          throw new DatabaseDriverError(
+            options?.mcpMode
+              ? 'Invalid LibSQL Hrana response'
+              : `Invalid LibSQL Hrana response: ${scrubLibsqlErrorText(err instanceof Error ? err.message : String(err))}`,
+            'LIBSQL_PARSE_ERROR',
+            'libsql',
+            err
+          )
         }
-        throw new DatabaseDriverError(
-          `Invalid LibSQL Hrana response: ${scrubLibsqlErrorText(err instanceof Error ? err.message : String(err))}`,
-          'LIBSQL_PARSE_ERROR',
-          'libsql',
-          err
-        )
       }
     }
 
     if (!responseOk) {
+      const clientRejection = responseStatus >= 400 && responseStatus < 500 && responseStatus !== 408
+      const redirectRejection = responseStatus >= 300 && responseStatus < 400
+      const errorCode =
+        mutation && !clientRejection && !redirectRejection ? 'commit_outcome_unknown' : 'LIBSQL_ERROR'
       throw new DatabaseDriverError(
-        scrubLibsqlErrorText(rawText.trim()) || `LibSQL HTTP error ${responseStatus}`,
-        'LIBSQL_ERROR',
+        formatLibsqlHttpErrorMessage(responseStatus, rawText, retryAfter, !options?.mcpMode),
+        errorCode,
         'libsql'
       )
     }
@@ -688,12 +946,47 @@ export class LibsqlSession implements IDatabaseSession {
     try {
       parsed = JSON.parse(rawText) as HranaPipelineRawResponse
     } catch (err) {
+      if (mutation) {
+        throw unknownMutationError(err)
+      }
       throw new DatabaseDriverError(
-        `Invalid LibSQL Hrana response: ${scrubLibsqlErrorText(err instanceof Error ? err.message : String(err))}`,
+        options?.mcpMode
+          ? 'Invalid LibSQL Hrana response'
+          : `Invalid LibSQL Hrana response: ${scrubLibsqlErrorText(err instanceof Error ? err.message : String(err))}`,
         'LIBSQL_PARSE_ERROR',
         'libsql',
         err
       )
+    }
+
+    if (options?.mcpMode) {
+      const validBaton =
+        parsed?.baton === null ||
+        (typeof parsed?.baton === 'string' &&
+          parsed.baton.length > 0 &&
+          parsed.baton.length <= 4096 &&
+          !HRANA_CONTROL_CHARS_RE.test(parsed.baton))
+      if (!parsed || !validBaton || !Array.isArray(parsed.results)) {
+        if (mutation) throw unknownMutationError()
+        return invalidMcpHranaResponse()
+      }
+      if (options.mcpMode === 'local') {
+        if (parsed.base_url !== undefined && parsed.base_url !== null) {
+          if (mutation) throw unknownMutationError()
+          return invalidMcpHranaResponse()
+        }
+      } else if (parsed.base_url !== undefined && parsed.base_url !== null) {
+        if (typeof parsed.base_url !== 'string' || parsed.base_url.trim().length === 0) {
+          if (mutation) throw unknownMutationError()
+          return invalidMcpHranaResponse()
+        }
+        try {
+          this.resolveTargetUrl(parsed.base_url.trim())
+        } catch (err) {
+          if (mutation) throw unknownMutationError(err)
+          return invalidMcpHranaResponse()
+        }
+      }
     }
 
     const nextBaseUrl =
@@ -701,13 +994,163 @@ export class LibsqlSession implements IDatabaseSession {
         ? parsed.base_url.trim()
         : options?.baseUrl ?? null
     if (nextBaseUrl) {
-      this.resolveTargetUrl(nextBaseUrl)
+      try {
+        this.resolveTargetUrl(nextBaseUrl)
+      } catch (err) {
+        if (mutation) throw unknownMutationError(err)
+        throw err
+      }
     }
 
     return {
       baton: typeof parsed.baton === 'string' && parsed.baton.length > 0 ? parsed.baton : null,
       baseUrl: nextBaseUrl,
       results: Array.isArray(parsed.results) ? parsed.results : [],
+    }
+  }
+
+  async executeMcpSql(
+    sql: string,
+    signal: AbortSignal,
+    assertCurrent: () => void,
+    options?: { mode?: 'read' | 'write'; maxRows?: number; timeoutMs?: number; onDispatch?: () => void },
+  ) {
+    const mode = classifyMcpLibsqlPipelineUrl(this.pipelineUrl)
+    const write = options?.mode === 'write'
+    if (write && this.profile.readOnly) {
+      throw new DatabaseDriverError('Connection is read-only', 'READ_ONLY', 'libsql')
+    }
+    const validToken = this.authToken !== undefined
+      ? this.authToken.trim().length > 0 && this.authToken.length <= 4096 && !HRANA_CONTROL_CHARS_RE.test(this.authToken)
+      : mode === 'local' && !this.profile.hasAuthToken
+    if (!mode || !validToken || this.profile.sslRejectUnauthorized === false ||
+      this.tlsOptions?.rejectUnauthorized === false ||
+      (mode === 'turso' && (this.tlsDisabled || this.profile.ssl === false ||
+        this.profile.sslMode === 'disable' || this.profile.sslMode === 'require' || this.profile.sslMode === 'verify-ca' ||
+        this.tlsOptions?.ca !== undefined || this.tlsOptions?.checkServerIdentity || this.profile.tlsServername ||
+        this.tlsOptions?.servername || this.tlsOptions?.cert || this.tlsOptions?.key))) {
+      throw new DatabaseDriverError('LibSQL MCP requires a verified Turso or loopback endpoint', 'INVALID_ENDPOINT', 'libsql')
+    }
+    const maxRows = options?.maxRows ?? 20
+    if (!Number.isSafeInteger(maxRows) || maxRows < 1 || maxRows > 1000) {
+      throw new DatabaseDriverError('Invalid LibSQL MCP row limit', 'INVALID_PARAMS', 'libsql')
+    }
+    const boundedTimeoutMs =
+      typeof options?.timeoutMs === 'number' &&
+      Number.isSafeInteger(options.timeoutMs) &&
+      options.timeoutMs >= 1 &&
+      options.timeoutMs <= 60_000
+        ? options.timeoutMs
+        : undefined
+    signal.throwIfAborted()
+    assertCurrent()
+    if (!write) {
+      const bounded = boundSqliteSelect(sql, maxRows + 1)
+      const readTimeoutMs = boundedTimeoutMs ?? (mode === 'turso' ? 10_000 : 3500)
+      const result = await this.runMcpReadStream((stream) => stream.execute(bounded),
+        signal, assertCurrent, mode, readTimeoutMs, options?.onDispatch)
+      return {
+        columns: result.columns,
+        rows: result.rows.slice(0, maxRows),
+        rowCount: Math.min(maxRows, result.rows.length),
+        truncated: result.rows.length > maxRows,
+      }
+    }
+    const unknownOutcome = (cause?: unknown): DatabaseDriverError =>
+      new DatabaseDriverError(
+        'LibSQL write outcome is unknown after dispatch',
+        'commit_outcome_unknown',
+        'libsql',
+        cause
+      )
+    const { results, baton } = await this.sendHranaPipeline(
+      [{ type: 'execute', stmt: { sql } }, { type: 'close' }],
+      { signal, mcpMode: mode, mutation: true, timeoutMs: boundedTimeoutMs ?? 10_000, onDispatch: options?.onDispatch }
+    )
+    if (signal.aborted) {
+      throw unknownOutcome()
+    }
+    assertCurrent()
+    try {
+      const result = readMcpHranaResult(results[0], maxRows, true, true)
+      if (baton !== null || results.length !== 2 || results[1]?.type !== 'ok' || results[1]?.response?.type !== 'close') {
+        throw unknownOutcome()
+      }
+      const affectedRows = results[0]?.response?.result?.affected_row_count ?? 0
+      if (!Number.isSafeInteger(affectedRows) || affectedRows < 0) {
+        throw unknownOutcome()
+      }
+      return {
+        columns: result.columns,
+        rows: result.rows.slice(0, maxRows),
+        affectedRows,
+        truncated: Boolean(result.truncated) || result.rows.length > maxRows,
+      }
+    } catch (err: unknown) {
+      if (err instanceof DatabaseDriverError && err.code === 'INVALID_RESPONSE') {
+        throw unknownOutcome(err)
+      }
+      throw err
+    }
+  }
+
+  private async runMcpReadStream<T>(
+    execute: (stream: McpLibsqlReadStream) => Promise<T>,
+    signal: AbortSignal,
+    assertCurrent: () => void,
+    mode: 'local' | 'turso',
+    timeoutMs: number,
+    onDispatch?: () => void,
+  ): Promise<T> {
+    let activeBaseUrl: string | null = null
+    const send = (requests: HranaRequestItem[], baton: string | null, activeSignal?: AbortSignal, dispatch?: () => void) =>
+      this.sendHranaPipeline(requests, {
+        baton,
+        baseUrl: mode === 'turso' ? activeBaseUrl : null,
+        signal: activeSignal,
+        timeoutMs,
+        mcpMode: mode,
+        onDispatch: dispatch,
+      })
+    const checkActive = () => {
+      signal.throwIfAborted()
+      assertCurrent()
+    }
+    checkActive()
+    const first = await send([{ type: 'execute', stmt: { sql: 'BEGIN' } }], null, signal)
+    let baton = first.baton
+    if (mode === 'turso' && first.baseUrl) {
+      activeBaseUrl = first.baseUrl
+    }
+    try {
+      if (first.results.length !== 1 || !baton) return invalidMcpHranaResponse()
+      readMcpHranaResult(first.results[0])
+      const result = await execute({
+        execute: async (sql, args) => {
+          checkActive()
+          const response = await send([{
+            type: 'execute', stmt: { sql, args: args?.map(encodeHranaValue) },
+          }], baton, signal, onDispatch)
+          if (response.baton) baton = response.baton
+          if (mode === 'turso' && response.baseUrl) activeBaseUrl = response.baseUrl
+          if (response.results.length !== 1 || !response.baton) return invalidMcpHranaResponse()
+          const statementResult = readMcpHranaResult(response.results[0], 1001, true)
+          checkActive()
+          return statementResult
+        },
+      })
+      checkActive()
+      const end = await send([{ type: 'execute', stmt: { sql: 'ROLLBACK' } }, { type: 'close' }], baton, signal)
+      if (end.baton !== null || end.results.length !== 2 ||
+        end.results[1]?.type !== 'ok' || end.results[1]?.response?.type !== 'close') return invalidMcpHranaResponse()
+      readMcpHranaResult(end.results[0])
+      baton = null
+      checkActive()
+      return result
+    } finally {
+      if (baton) {
+        await send([{ type: 'execute', stmt: { sql: 'ROLLBACK' } }, { type: 'close' }], baton).catch(() => {})
+      }
     }
   }
 

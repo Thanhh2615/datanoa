@@ -4,12 +4,14 @@
 import {
   ENGINE_BY_ID,
   quoteIdent,
-  quoteTableRef,
   formatSqlLiteral,
   formatDdlForDisplay,
   formatConnectionScopedMessage,
   buildSelectPreviewQuery as buildCoreSelectPreviewQuery,
+  buildCountQueryForDialect,
+  buildQueryTemplateForDialect,
 } from './panel-core.js'
+import { getDriverCapabilities } from '../shared-driver-capabilities.js'
 import {
   $,
   setDbLogoElement,
@@ -31,6 +33,7 @@ import {
   computeMovedFolders,
 } from '../shared-connection-order.js'
 import { formatNumber, t, tp } from '../shared-i18n.js'
+import { formatCompactRowCountEstimate, resolveColumnTypeBadge } from '../shared-table-display.js'
 
 export function getExplorerObjectGroupLabel(driver) {
   if (driver === 'redis') return t('panel.explorer.keyspaces')
@@ -39,86 +42,23 @@ export function getExplorerObjectGroupLabel(driver) {
 }
 
 export function buildCountQueryForObject(conn, obj) {
-  const driver = conn?.driver || 'sqlite'
-  if (driver === 'mongodb') {
-    return `db.getCollection(${JSON.stringify(obj.name)}).countDocuments({});`
-  }
-  const qTable = quoteTableRef(obj.name, obj.schema, driver)
-  return `SELECT COUNT(*) AS row_count FROM ${qTable};`
+  return buildCountQueryForDialect(conn?.driver || 'sqlite', obj?.schema, obj?.name)
 }
 
 function buildSelectPreviewQuery(conn, obj) {
   return buildCoreSelectPreviewQuery(conn?.driver || 'sqlite', obj.name, obj.schema)
 }
 
-function buildMongoSampleFieldValue(type) {
-  if (/INT|NUMBER|DECIMAL|NUMERIC|DOUBLE|FLOAT|LONG/i.test(String(type || ''))) return 0
-  if (/BOOL/i.test(String(type || ''))) return false
-  return ''
-}
-
 export function generateSqlForTable(kind, conn, obj, details) {
   const driver = conn?.driver || 'sqlite'
-  if (driver === 'redis') {
-    if (kind === 'select') {
-      return obj.name === '(root)'
-        ? 'SCAN 0 MATCH * COUNT 50'
-        : `SCAN 0 MATCH ${obj.name} COUNT 50`
-    }
-    if (kind === 'insert') return 'SET key_name "value"'
-    if (kind === 'update') return 'SET key_name "updated_value" KEEPTTL'
-    return 'INFO keyspace'
-  }
-  if (driver === 'mongodb') {
-    const colCall = `db.getCollection(${JSON.stringify(obj.name)})`
-    if (kind === 'select') {
-      return `${colCall}.find({}).limit(100);`
-    }
-    const cols = (details?.columns || []).filter((c) => c.name !== '_id' && !c.isAutoIncrement)
-    const sampleDoc = {}
-    for (const c of cols.length > 0 ? cols : [{ name: 'name', type: 'String' }]) {
-      sampleDoc[c.name] = buildMongoSampleFieldValue(c.type)
-    }
-    if (kind === 'insert') {
-      return `${colCall}.insertOne(${JSON.stringify(sampleDoc, null, 2)});`
-    }
-    if (kind === 'update') {
-      return `${colCall}.updateOne({ _id: "" }, { $set: ${JSON.stringify(sampleDoc, null, 2)} });`
-    }
-    return `${colCall}.find({}).limit(100);`
-  }
-  const qTable = quoteTableRef(obj.name, obj.schema, driver)
-  const cols = details?.columns || []
-  if (kind === 'select') {
-    const colList = cols.length > 0 ? cols.map((c) => quoteIdent(c.name, driver)).join(', ') : '*'
-    if (driver === 'mssql') {
-      return `SELECT TOP 100 ${colList}\nFROM ${qTable};`
-    }
-    if (driver === 'oracle') {
-      return `SELECT ${colList}\nFROM ${qTable}\nFETCH FIRST 100 ROWS ONLY;`
-    }
-    return `SELECT ${colList}\nFROM ${qTable}\nLIMIT 100;`
-  }
-  if (kind === 'insert') {
-    const insertCols = cols.filter((c) => !c.isAutoIncrement)
-    const targetCols = insertCols.length > 0 ? insertCols : cols
-    if (targetCols.length === 0) return `INSERT INTO ${qTable} () VALUES ();`
-    const colNames = targetCols.map((c) => quoteIdent(c.name, driver)).join(', ')
-    const placeholders = targetCols.map((c) => `:${c.name}`).join(', ')
-    return `INSERT INTO ${qTable} (${colNames})\nVALUES (${placeholders});`
-  }
-  if (kind === 'update') {
-    const pks = cols.filter((c) => c.isPrimaryKey)
-    const nonPks = cols.filter((c) => !c.isPrimaryKey)
-    const setPart = (nonPks.length > 0 ? nonPks : cols)
-      .map((c) => `${quoteIdent(c.name, driver)} = :${c.name}`)
-      .join(', ')
-    const wherePart = (pks.length > 0 ? pks : cols.slice(0, 1))
-      .map((c) => `${quoteIdent(c.name, driver)} = :${c.name}`)
-      .join(' AND ')
-    return `UPDATE ${qTable}\nSET ${setPart || 'col = :val'}\nWHERE ${wherePart || '1 = 0'};`
-  }
-  return buildSelectPreviewQuery(conn, obj)
+  return buildQueryTemplateForDialect(
+    kind,
+    driver,
+    obj?.schema,
+    obj?.name,
+    details?.columns || [],
+    details?.primaryKey || []
+  )
 }
 
 export function closeContextMenu() {
@@ -146,6 +86,7 @@ export function createPanelExplorerController(ctx) {
     copyText,
     exportCurrentDataPage,
     exportCurrentSqlResult,
+    openSqlCellInspector,
     renderValueInspector,
     renderStagingBar,
     copyDataSelection,
@@ -165,6 +106,8 @@ export function createPanelExplorerController(ctx) {
     autoFitDataColumn,
     switchTab,
     openFullStudio,
+    getCurrentWorkspaceId = () => '',
+    getCurrentWorkspaceAlias = () => '',
     openDangerTableModal,
     openCreateTableModal,
     persistActiveConnectionId,
@@ -172,6 +115,7 @@ export function createPanelExplorerController(ctx) {
     renderSqlSafetyBanner,
     resetSqlSafetyBannerDismissal,
     setSqlText,
+    insertSqlAtCursor,
     populateFormFromProfile,
     openDeleteConfirmModal,
     savePanelViewState,
@@ -313,6 +257,10 @@ export function createPanelExplorerController(ctx) {
       if (reqSeq !== countRowsSeq || !getConnById(targetConnId)) return
       const cnt = res?.rows?.[0]?.[0]
       const countNum = typeof cnt === 'number' ? cnt : Number(cnt) || 0
+      if (obj.kind === 'table' || obj.kind === 'materialized_view') {
+        obj.estimatedRows = Math.max(0, Math.round(countNum))
+        renderExplorer()
+      }
       showBanner(
         tp(
           isMongo ? 'panel.explorer.countResultDocs' : 'panel.explorer.countResultRows',
@@ -438,6 +386,8 @@ export function createPanelExplorerController(ctx) {
     filterWrap.hidden = false
 
     const q = state.filter.trim().toLowerCase()
+    const workspaceId = getCurrentWorkspaceId()
+    const workspaceAlias = getCurrentWorkspaceAlias()
     const folderCounts = new Map()
     for (const c of state.connections) {
       const fk = normalizeConnectionFolderKey(c?.folder)
@@ -613,6 +563,22 @@ export function createPanelExplorerController(ctx) {
         ro.className = 'badge badge-ro'
         ro.textContent = 'RO' // i18n-ignore: Short Read-Only connection badge
         connItem.appendChild(ro)
+      }
+
+      const connScope = (conn.workspaceScope || '').trim()
+      const isPinnedHere = Boolean(
+        connScope &&
+          workspaceId &&
+          (connScope === workspaceId || (workspaceAlias && connScope === workspaceAlias))
+      )
+      if (isPinnedHere) {
+        const pinBadge = document.createElement('span')
+        pinBadge.className = 'badge badge-pin'
+        pinBadge.title = t('shared.workspacePins.heading')
+        pinBadge.setAttribute('aria-label', t('shared.workspacePins.heading'))
+        pinBadge.innerHTML =
+          '<svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2h4l-.5 3.5L9 7H3l1.5-1.5L4 2z"></path><path d="M6 7v3.5"></path></svg>'
+        connItem.appendChild(pinBadge)
       }
 
       const cActions = document.createElement('div')
@@ -831,27 +797,6 @@ export function createPanelExplorerController(ctx) {
             childrenBox.appendChild(staleBanner)
           }
 
-          if (conn.driver !== 'redis') {
-            const erRow = document.createElement('div')
-            erRow.className = 'datanoa-er-studio-row'
-            const erBtn = document.createElement('button')
-            erBtn.type = 'button'
-            erBtn.className = 'mini-btn datanoa-er-studio-btn'
-            erBtn.textContent = t('panel.explorer.openErBtn')
-            erBtn.title = t('panel.explorer.openErTitle')
-            erBtn.addEventListener('click', (e) => {
-              e.stopPropagation()
-              const connSchema = state.selectedSchemaByConn?.[conn.id]
-              void openFullStudio({
-                connectionId: conn.id,
-                ...(connSchema ? { schema: connSchema } : {}),
-                viewMode: 'er',
-              })
-            })
-            erRow.appendChild(erBtn)
-            childrenBox.appendChild(erRow)
-          }
-
           const listToShow = q && !connMatches ? matchingObjs : q ? matchingObjs : objects
           const tables = listToShow.filter((o) => o.kind === 'table')
           const views = listToShow.filter(
@@ -903,6 +848,16 @@ export function createPanelExplorerController(ctx) {
               nm.className = 'tree-name'
               nm.textContent =
                 hasMultiSchemas && obj.schema ? `${obj.schema}.${obj.name}` : obj.name
+
+              const estLabel =
+                obj.kind === 'table' || obj.kind === 'materialized_view'
+                  ? formatCompactRowCountEstimate(obj.estimatedRows)
+                  : null
+              if (estLabel && obj.estimatedRows !== undefined) {
+                nm.title = t('panel.explorer.estRowsTitle', {
+                  count: formatNumber(obj.estimatedRows),
+                })
+              }
 
               const actions = document.createElement('div')
               actions.className = 'tree-actions'
@@ -984,9 +939,26 @@ export function createPanelExplorerController(ctx) {
                 metaBox.className = 'tree-children'
 
                 if (details.columns?.length) {
+                  const fkByCol = new Map()
+                  for (const fk of details.foreignKeys || []) {
+                    if (!fkByCol.has(fk.column)) {
+                      fkByCol.set(fk.column, `${fk.referencedTable}.${fk.referencedColumn}`)
+                    }
+                  }
                   for (const col of details.columns) {
-                    const leaf = document.createElement('div')
-                    leaf.className = 'col-leaf'
+                    const leaf = document.createElement('button')
+                    leaf.type = 'button'
+                    leaf.className = 'col-leaf col-leaf-btn'
+                    const badge = resolveColumnTypeBadge(col.type || col.nativeType)
+                    const fkRef = fkByCol.get(col.name)
+                    const metaTitleParts = [
+                      col.name,
+                      badge?.label || col.type || col.nativeType || '',
+                      col.isPrimaryKey ? 'PK' : '',
+                      fkRef ? `FK -> ${fkRef}` : '',
+                      typeof col.nullable === 'boolean' ? (col.nullable ? 'NULL' : 'NOT NULL') : '',
+                    ].filter(Boolean)
+                    leaf.title = metaTitleParts.join(' · ')
                     const cName = document.createElement('span')
                     cName.className = 'col-leaf-name'
                     cName.textContent = col.name
@@ -997,12 +969,32 @@ export function createPanelExplorerController(ctx) {
                       pk.className = 'badge badge-pk'
                       pk.textContent = 'PK' // i18n-ignore: Primary key badge abbreviation
                       right.appendChild(pk)
+                    } else if (fkRef) {
+                      const fk = document.createElement('span')
+                      fk.className = 'badge badge-fk'
+                      fk.textContent = 'FK' // i18n-ignore: Foreign key badge abbreviation
+                      right.appendChild(fk)
                     }
                     const cType = document.createElement('span')
                     cType.className = 'col-leaf-type'
-                    cType.textContent = col.type || col.nativeType
+                    if (badge) {
+                      cType.dataset.typeTone = badge.tone
+                    }
+                    cType.textContent = badge?.label || col.type || col.nativeType
                     right.appendChild(cType)
                     leaf.append(cName, right)
+                    leaf.addEventListener('click', (e) => {
+                      e.stopPropagation()
+                      const ident =
+                        conn.driver === 'mongodb' || conn.driver === 'redis'
+                          ? col.name
+                          : quoteIdent(col.name, conn.driver)
+                      if (state.tab === 'sql' && typeof insertSqlAtCursor === 'function' && insertSqlAtCursor(ident)) {
+                        showBanner(t('panel.explorer.insertedColStatus', { column: col.name }), 'neutral')
+                        return
+                      }
+                      void copyText(ident, t('panel.explorer.copiedColStatus', { column: col.name }))
+                    })
                     metaBox.appendChild(leaf)
                   }
                 }
@@ -1121,12 +1113,15 @@ export function createPanelExplorerController(ctx) {
         if (node) nodes.push(node)
       }
       if (nodes.length === 0) return
+      const hasActiveConn = Boolean(
+        state.activeConnectionId && connList.some((c) => c.id === state.activeConnectionId)
+      )
 
       const collapseKey = getFolderCollapseKey(folderOrderKey)
       const isCollapsed = !q && isFolderSectionCollapsed(folderOrderKey)
       const canReorderFolder = hasReorderableFolders
       const folderGroup = document.createElement('div')
-      folderGroup.className = 'tree-folder-group'
+      folderGroup.className = `tree-folder-group${hasActiveConn ? ' has-active' : ''}`
       folderGroup.dataset.folderName = folderLabel
       folderGroup.dataset.folderOrderKey = folderOrderKey
       folderGroup.dataset.sectionKey = collapseKey
@@ -1135,7 +1130,7 @@ export function createPanelExplorerController(ctx) {
       }
 
       const folderHead = document.createElement('div')
-      folderHead.className = `tree-item tree-folder-item${canReorderFolder ? ' is-reorderable' : ''}`
+      folderHead.className = `tree-item tree-folder-item${hasActiveConn ? ' has-active' : ''}${canReorderFolder ? ' is-reorderable' : ''}`
       folderHead.setAttribute('role', 'button')
       folderHead.tabIndex = 0
       folderHead.title = tp(
@@ -1438,12 +1433,13 @@ export function createPanelExplorerController(ctx) {
       btn.className = `ctx-item${danger ? ' danger' : ''}`
       btn.setAttribute('role', 'menuitem')
       btn.disabled = Boolean(disabled)
-      if (opts?.action) btn.dataset.action = opts.action
-      if (opts?.title) btn.title = opts.title
       if (disabled) {
+        btn.setAttribute('aria-disabled', 'true')
         btn.style.opacity = '0.45'
         btn.style.cursor = 'not-allowed'
       }
+      if (opts?.action) btn.dataset.action = opts.action
+      if (opts?.title) btn.title = opts.title
       if (opts?.shortcut) {
         const lbl = document.createElement('span')
         lbl.className = 'ctx-item-label'
@@ -1475,6 +1471,10 @@ export function createPanelExplorerController(ctx) {
 
     if (target.type === 'dataDownload') {
       addHeader(t('panel.ctx.downloadPage'))
+      const activeConn = getActiveConn()
+      const dlCaps = getDriverCapabilities(activeConn?.driver || 'sqlite', {
+        readOnly: Boolean(activeConn?.readOnly),
+      })
       const formats = [
         { fmt: 'csv', label: 'CSV (.csv)', ext: 'csv', mime: 'text/csv;charset=utf-8' }, // i18n-ignore: Technical data format name
         { fmt: 'json', label: 'JSON (.json)', ext: 'json', mime: 'application/json;charset=utf-8' }, // i18n-ignore: Technical data format name
@@ -1484,7 +1484,14 @@ export function createPanelExplorerController(ctx) {
         { fmt: 'markdown', label: 'Markdown (.md)', ext: 'md', mime: 'text/markdown;charset=utf-8' }, // i18n-ignore: Technical data format name
       ]
       for (const f of formats) {
-        addItem(f.label, () => exportCurrentDataPage(f.fmt, true, f.ext, f.mime))
+        const disabled = f.fmt === 'sql-insert' && !dlCaps.supportsSqlWriteExport
+        addItem(
+          f.label,
+          () => exportCurrentDataPage(f.fmt, true, f.ext, f.mime),
+          false,
+          disabled,
+          disabled ? { title: t('panel.cap.sqlWriteExportUnsupported') } : null
+        )
       }
       positionMenu()
       return
@@ -1492,6 +1499,10 @@ export function createPanelExplorerController(ctx) {
 
     if (target.type === 'sqlDownload') {
       addHeader(t('panel.ctx.downloadResult'))
+      const activeConn = getActiveConn()
+      const dlCaps = getDriverCapabilities(activeConn?.driver || 'sqlite', {
+        readOnly: Boolean(activeConn?.readOnly),
+      })
       const formats = [
         { fmt: 'csv', label: 'CSV (.csv)', ext: 'csv', mime: 'text/csv;charset=utf-8' }, // i18n-ignore: Technical data format name
         { fmt: 'json', label: 'JSON (.json)', ext: 'json', mime: 'application/json;charset=utf-8' }, // i18n-ignore: Technical data format name
@@ -1500,7 +1511,14 @@ export function createPanelExplorerController(ctx) {
         { fmt: 'markdown', label: 'Markdown (.md)', ext: 'md', mime: 'text/markdown;charset=utf-8' }, // i18n-ignore: Technical data format name
       ]
       for (const f of formats) {
-        addItem(f.label, () => exportCurrentSqlResult(f.fmt, true, f.ext, f.mime))
+        const disabled = f.fmt === 'sql-insert' && !dlCaps.supportsSqlWriteExport
+        addItem(
+          f.label,
+          () => exportCurrentSqlResult(f.fmt, true, f.ext, f.mime),
+          false,
+          disabled,
+          disabled ? { title: t('panel.cap.sqlWriteExportUnsupported') } : null
+        )
       }
       positionMenu()
       return
@@ -1509,11 +1527,24 @@ export function createPanelExplorerController(ctx) {
     if (target.type === 'dataCanvas') {
       const conn = getActiveConn()
       const isConnRo = Boolean(conn?.readOnly)
+      const isView = Boolean(isActiveDataObjectView?.())
+      const caps = getDriverCapabilities(conn?.driver || 'sqlite', {
+        readOnly: isConnRo,
+        objectKind: isView ? 'view' : 'table',
+      })
       const pd = state.pageData
-      const canMutate = !isConnRo && !isSubmittingChanges() && !isActiveDataObjectView?.() && Boolean(pd)
+      const canMutate = caps.canEditGrid && !isSubmittingChanges() && Boolean(pd)
+      const mutateTip = isConnRo
+        ? t('panel.cap.readOnlyConnection')
+        : isView
+          ? t('panel.cap.readOnlyView')
+          : !caps.supportsGridEdit
+            ? t('panel.cap.gridEditUnsupported')
+            : undefined
+      const mutateOpts = !canMutate && mutateTip ? { title: mutateTip } : null
       addHeader(state.activeTable || t('panel.ctx.dataGridDefault'))
-      addItem(t('panel.ctx.pasteNewRows'), () => void triggerPanelPasteNewRows(), false, !canMutate)
-      addItem(t('panel.ctx.addBlankRow'), () => addBlankDataRow?.(), false, !canMutate)
+      addItem(t('panel.ctx.pasteNewRows'), () => void triggerPanelPasteNewRows(), false, !canMutate, mutateOpts)
+      addItem(t('panel.ctx.addBlankRow'), () => addBlankDataRow?.(), false, !canMutate, mutateOpts)
       positionMenu()
       return
     }
@@ -1523,8 +1554,21 @@ export function createPanelExplorerController(ctx) {
       const conn = getActiveConn()
       const driver = conn?.driver || 'sqlite'
       const isConnRo = Boolean(conn?.readOnly)
+      const isView = Boolean(isActiveDataObjectView?.())
+      const caps = getDriverCapabilities(driver, {
+        readOnly: isConnRo,
+        objectKind: isView ? 'view' : 'table',
+      })
       const pd = state.pageData
-      const canMutate = !isConnRo && !isSubmittingChanges() && !isActiveDataObjectView?.() && Boolean(pd)
+      const canMutate = caps.canEditGrid && !isSubmittingChanges() && Boolean(pd)
+      const mutateTip = isConnRo
+        ? t('panel.cap.readOnlyConnection')
+        : isView
+          ? t('panel.cap.readOnlyView')
+          : !caps.supportsGridEdit
+            ? t('panel.cap.gridEditUnsupported')
+            : undefined
+      const mutateOpts = !canMutate && mutateTip ? { title: mutateTip } : null
       addHeader(
         cellCount > 1
           ? tp('panel.ctx.colCellCount', cellCount, { col: col.name, count: formatNumber(cellCount) })
@@ -1544,18 +1588,37 @@ export function createPanelExplorerController(ctx) {
       addItem(t('panel.ctx.copyWithHeaders'), () => copyDataSelection('tsv', true))
       addItem(t('panel.ctx.copyCsv'), () => copyDataSelection('csv', true))
       addItem(t('panel.ctx.copyJson'), () => copyDataSelection('json', true))
-      addItem(t('panel.ctx.copySqlIn'), () => copyDataSelection('sql-in', false))
-      addItem(t('panel.ctx.copySqlInsert'), () => copyDataSelection('sql-insert', false))
-      addItem(t('panel.ctx.pasteSmart'), () => void triggerPanelPasteSmart(), false, !canMutate)
-      addItem(t('panel.ctx.pasteNewRowsCtrlShiftV'), () => void triggerPanelPasteNewRows(), false, !canMutate)
+      addItem(
+        t('panel.ctx.copySqlIn'),
+        () => copyDataSelection('sql-in', false),
+        false,
+        !caps.supportsSqlLiteralCopy,
+        !caps.supportsSqlLiteralCopy ? { title: t('panel.cap.sqlLiteralCopyUnsupported') } : null
+      )
+      addItem(
+        t('panel.ctx.copySqlInsert'),
+        () => copyDataSelection('sql-insert', false),
+        false,
+        !caps.supportsSqlWriteExport,
+        !caps.supportsSqlWriteExport ? { title: t('panel.cap.sqlWriteExportUnsupported') } : null
+      )
+      addItem(t('panel.ctx.pasteSmart'), () => void triggerPanelPasteSmart(), false, !canMutate, mutateOpts)
+      addItem(
+        t('panel.ctx.pasteNewRowsCtrlShiftV'),
+        () => void triggerPanelPasteNewRows(),
+        false,
+        !canMutate,
+        mutateOpts
+      )
       addSep()
       addItem(
         tp('panel.ctx.bulkSetNull', cellCount, { count: formatNumber(cellCount) }),
         () => bulkSetSelectedCellsValue(null),
         false,
-        !canMutate
+        !canMutate,
+        mutateOpts
       )
-      addItem(t('panel.ctx.bulkFillValue'), () => openBulkFillModal(), false, !canMutate)
+      addItem(t('panel.ctx.bulkFillValue'), () => openBulkFillModal(), false, !canMutate, mutateOpts)
       addSep()
       const qCol = quoteIdent(col.name, driver)
       if (val === null || val === undefined) {
@@ -1579,7 +1642,8 @@ export function createPanelExplorerController(ctx) {
         rowCount > 1 ? t('panel.ctx.cloneRows', { count: formatNumber(rowCount) }) : t('panel.ctx.cloneRow'),
         () => cloneSelectedRows(),
         false,
-        !canMutate
+        !canMutate,
+        mutateOpts
       )
       addItem(
         rowCount > 1
@@ -1587,7 +1651,8 @@ export function createPanelExplorerController(ctx) {
           : t('panel.ctx.markDeletedRow'),
         () => toggleDeleteSelectedRows(),
         true,
-        !canMutate || (!entry.isInsert && !pd?.canEdit)
+        !canMutate || (!entry.isInsert && !pd?.canEdit),
+        mutateOpts
       )
       positionMenu()
       return
@@ -1595,6 +1660,10 @@ export function createPanelExplorerController(ctx) {
 
     if (target.type === 'dataHeader') {
       const { col, colIdx } = target
+      const activeConn = getActiveConn()
+      const hdrCaps = getDriverCapabilities(activeConn?.driver || 'sqlite', {
+        readOnly: Boolean(activeConn?.readOnly),
+      })
       const tblKey = getActiveTableKey()
       const pinnedSet = getPinnedColsSet(tblKey)
       const isPinned = pinnedSet.has(col.name)
@@ -1604,10 +1673,16 @@ export function createPanelExplorerController(ctx) {
       addItem(t('panel.ctx.copyColumnName'), () =>
         copyText(col.name, t('panel.ctx.copiedName', { name: col.name }))
       )
-      addItem(t('panel.ctx.copySqlIn'), () => {
-        dataGridSel?.selectCol(colIdx)
-        copyDataSelection('sql-in', false)
-      })
+      addItem(
+        t('panel.ctx.copySqlIn'),
+        () => {
+          dataGridSel?.selectCol(colIdx)
+          copyDataSelection('sql-in', false)
+        },
+        false,
+        !hdrCaps.supportsSqlLiteralCopy,
+        !hdrCaps.supportsSqlLiteralCopy ? { title: t('panel.cap.sqlLiteralCopyUnsupported') } : null
+      )
       addSep()
       addItem(t(isPinned ? 'panel.ctx.unpinColumn' : 'panel.ctx.pinColumn'), () =>
         toggleColumnPinned(col.name)
@@ -1619,18 +1694,42 @@ export function createPanelExplorerController(ctx) {
     }
 
     if (target.type === 'sqlCell') {
-      const { colName, cellCount } = target
+      const { colName, cellCount, rowIdx, colIdx } = target
+      const activeConn = getActiveConn()
+      const sqlCaps = getDriverCapabilities(activeConn?.driver || 'sqlite', {
+        readOnly: Boolean(activeConn?.readOnly),
+      })
       addHeader(
         cellCount > 1
           ? tp('panel.ctx.colCellCount', cellCount, { col: colName, count: formatNumber(cellCount) })
           : colName
       )
+      if (
+        typeof openSqlCellInspector === 'function' &&
+        Number.isInteger(rowIdx) &&
+        Number.isInteger(colIdx)
+      ) {
+        addItem(t('panel.ctx.inspectSqlCell'), () => openSqlCellInspector(rowIdx, colIdx))
+        addSep()
+      }
       addItem(t('panel.ctx.copyTsv'), () => copySqlSelection('tsv', false))
       addItem(t('panel.ctx.copyWithHeaders'), () => copySqlSelection('tsv', true))
       addItem(t('panel.ctx.copyCsv'), () => copySqlSelection('csv', true))
       addItem(t('panel.ctx.copyJson'), () => copySqlSelection('json', true))
-      addItem(t('panel.ctx.copySqlIn'), () => copySqlSelection('sql-in', false))
-      addItem(t('panel.ctx.copySqlInsert'), () => copySqlSelection('sql-insert', false))
+      addItem(
+        t('panel.ctx.copySqlIn'),
+        () => copySqlSelection('sql-in', false),
+        false,
+        !sqlCaps.supportsSqlLiteralCopy,
+        !sqlCaps.supportsSqlLiteralCopy ? { title: t('panel.cap.sqlLiteralCopyUnsupported') } : null
+      )
+      addItem(
+        t('panel.ctx.copySqlInsert'),
+        () => copySqlSelection('sql-insert', false),
+        false,
+        !sqlCaps.supportsSqlWriteExport,
+        !sqlCaps.supportsSqlWriteExport ? { title: t('panel.cap.sqlWriteExportUnsupported') } : null
+      )
       addSep()
       addItem(t('panel.ctx.downloadCsv'), () =>
         exportCurrentSqlResult('csv', true, 'csv', 'text/csv;charset=utf-8')
@@ -1689,16 +1788,40 @@ export function createPanelExplorerController(ctx) {
     const { conn, obj } = target
     const isMongo = conn?.driver === 'mongodb'
     const isRedis = conn?.driver === 'redis'
+    const isReadOnly = Boolean(conn?.readOnly)
     if (target.type === 'object' && obj) {
+      const objKind = obj.kind || 'table'
+      const isViewObj = objKind === 'view' || objKind === 'materialized_view'
+      const caps = getDriverCapabilities(conn?.driver || 'sqlite', {
+        readOnly: isReadOnly,
+        objectKind: objKind,
+      })
+      const capDisabledOpts = (canDo, engineSupported, unsupportedKey, allowOnView = false) => {
+        if (canDo) return null
+        if (isReadOnly) return { title: t('panel.cap.readOnlyConnection') }
+        if (isViewObj && !allowOnView) return { title: t('panel.cap.readOnlyView') }
+        if (!engineSupported) return { title: t(unsupportedKey) }
+        return { title: t('panel.cap.unsupportedEngine') }
+      }
       addHeader(`${conn.name} · ${obj.name}`)
       addItem(t('panel.ctx.openData'), () => selectTableAndOpen(conn.id, obj.name, obj.schema, true))
-      if (obj.kind === 'table' && !isRedis && !isMongo) {
-        addItem(t('panel.ctx.editTableStructure'), async () => {
-          await selectTableAndOpen(conn.id, obj.name, obj.schema, false)
-          switchTab('structure')
-        })
+      if (objKind === 'table' && !isRedis && !isMongo) {
+        addItem(
+          t('panel.ctx.editTableStructure'),
+          async () => {
+            await selectTableAndOpen(conn.id, obj.name, obj.schema, false)
+            switchTab('structure')
+          },
+          false,
+          !caps.canEditStructure,
+          capDisabledOpts(
+            caps.canEditStructure,
+            caps.supportsStructureEdit,
+            'panel.cap.structureEditUnsupported'
+          )
+        )
       }
-      if (obj.kind === 'table' && !isRedis) {
+      if (objKind === 'table' && !isRedis) {
         addItem(
           t('panel.ctx.importData'),
           () =>
@@ -1710,7 +1833,8 @@ export function createPanelExplorerController(ctx) {
               action: 'import',
             }),
           false,
-          Boolean(conn.readOnly)
+          !caps.canImport,
+          capDisabledOpts(caps.canImport, caps.supportsImport, 'panel.cap.importUnsupported')
         )
       }
       addItem(t('panel.ctx.openInFullStudio'), () =>
@@ -1775,11 +1899,24 @@ export function createPanelExplorerController(ctx) {
       addItem(t(isMongo ? 'panel.ctx.generateFind' : 'panel.ctx.generateSelect'), () =>
         runSqlTemplateAction('select')
       )
-      addItem(t(isMongo ? 'panel.ctx.generateInsert' : 'panel.ctx.generateInsertSql'), () =>
-        runSqlTemplateAction('insert')
+      const writeQueryOpts = capDisabledOpts(
+        caps.canGenerateWriteQuery,
+        caps.supportsWriteConsole,
+        'panel.cap.writeQueryUnsupported'
       )
-      addItem(t(isMongo ? 'panel.ctx.generateUpdate' : 'panel.ctx.generateUpdateSql'), () =>
-        runSqlTemplateAction('update')
+      addItem(
+        t(isMongo ? 'panel.ctx.generateInsert' : 'panel.ctx.generateInsertSql'),
+        () => runSqlTemplateAction('insert'),
+        false,
+        !caps.canGenerateWriteQuery,
+        writeQueryOpts
+      )
+      addItem(
+        t(isMongo ? 'panel.ctx.generateUpdate' : 'panel.ctx.generateUpdateSql'),
+        () => runSqlTemplateAction('update'),
+        false,
+        !caps.canGenerateWriteQuery,
+        writeQueryOpts
       )
       addItem(
         t(isMongo ? 'panel.ctx.inspectSchemaIndexes' : 'panel.ctx.generateCreateDdl'),
@@ -1836,29 +1973,34 @@ export function createPanelExplorerController(ctx) {
       )
       if (!isRedis) {
         addSep()
-        if (obj.kind === 'table') {
+        if (objKind === 'table') {
           addItem(
             t(isMongo ? 'panel.ctx.truncateCollection' : 'panel.ctx.truncateTable'),
             () => openDangerTableModal('truncate', conn, obj),
             true,
-            Boolean(conn.readOnly)
+            !caps.canTruncate,
+            capDisabledOpts(caps.canTruncate, caps.supportsTruncate, 'panel.cap.truncateUnsupported')
           )
         }
         addItem(
           t(
             isMongo
               ? 'panel.ctx.dropCollection'
-              : obj.kind === 'view'
+              : objKind === 'view'
                 ? 'panel.ctx.dropView'
                 : 'panel.ctx.dropTable'
           ),
           () => openDangerTableModal('drop', conn, obj),
           true,
-          Boolean(conn.readOnly)
+          !caps.canDrop,
+          capDisabledOpts(caps.canDrop, caps.supportsDrop, 'panel.cap.dropUnsupported', true)
         )
       }
       addSep()
     } else {
+      const connCaps = getDriverCapabilities(conn?.driver || 'sqlite', {
+        readOnly: isReadOnly,
+      })
       addHeader(conn.name)
       addItem(t('panel.ctx.openInFullStudio'), () => openFullStudio({ connectionId: conn.id }))
       if (!isRedis) {
@@ -1872,11 +2014,25 @@ export function createPanelExplorerController(ctx) {
           })
         )
       }
-      if (!isRedis && !conn.readOnly) {
-        addItem(t(isMongo ? 'panel.ctx.newCollection' : 'panel.ctx.newTable'), () => {
-          if (state.activeConnectionId !== conn.id) activateConnection(conn.id)
-          openCreateTableModal()
-        })
+      if (!isRedis) {
+        const createDisabled = !connCaps.canCreateObject
+        const createOpts = createDisabled
+          ? {
+              title: isReadOnly
+                ? t('panel.cap.readOnlyConnection')
+                : t('panel.cap.createObjectUnsupported'),
+            }
+          : null
+        addItem(
+          t(isMongo ? 'panel.ctx.newCollection' : 'panel.ctx.newTable'),
+          () => {
+            if (state.activeConnectionId !== conn.id) activateConnection(conn.id)
+            openCreateTableModal()
+          },
+          false,
+          createDisabled,
+          createOpts
+        )
       }
       addItem(t('panel.ctx.jumpToConsole'), () => {
         if (state.activeConnectionId !== conn.id) {
@@ -1921,7 +2077,7 @@ export function createPanelExplorerController(ctx) {
 
     addItem(t('panel.ctx.editConnection'), () => populateFormFromProfile(conn, 'edit'))
     addItem(t('panel.ctx.duplicateConnection'), () => populateFormFromProfile(conn, 'duplicate'))
-    addItem(t('panel.ctx.refreshSchema'), () => loadSchema(conn.id))
+    addItem(t('panel.ctx.refreshSchema'), () => loadSchema(conn.id, { force: true, forceRefresh: true }))
     addSep()
     addItem(t('panel.ctx.deleteConnection'), () => openDeleteConfirmModal(conn), true)
 

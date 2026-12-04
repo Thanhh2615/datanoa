@@ -3,6 +3,7 @@
 
 import type { DatabaseDriverType, ForeignKeyInfo } from '../protocol.js'
 import { formatSqlInList, formatSqlLiteral } from '../drivers/common/sql-tools.js'
+import { getDriverCapabilities } from '../shared-driver-capabilities.js'
 import { t, tp } from '../shared-i18n.js'
 import type { SelectionSummary } from './grid-selection.js'
 import type { ColumnHeaderFilterOp } from './sql-column-filter.js'
@@ -97,10 +98,24 @@ export function buildGridCellContextMenu(opts: GridCellContextMenuOptions): HTML
     markSingleRowDeleted,
   } = opts
 
-  const gate = checkCellEditGate(model.canEdit, model.primaryKey)
+  const caps = getDriverCapabilities(dialect || 'sqlite')
+  const effectiveModelCanEdit = model.canEdit && caps.canEditGrid
+  const editDisabledTitle = !caps.canEditGrid
+    ? t('studio.cap.gridEditUnsupported')
+    : !model.canEdit
+      ? t('studio.cap.readOnlyConnection')
+      : undefined
+  const sqlLiteralDisabledTitle = !caps.supportsSqlLiteralCopy
+    ? t('studio.cap.sqlLiteralCopyUnsupported')
+    : undefined
+  const sqlWriteExportDisabledTitle = !caps.supportsSqlWriteExport
+    ? t('studio.cap.sqlWriteExportUnsupported')
+    : undefined
+
+  const gate = checkCellEditGate(effectiveModelCanEdit, model.primaryKey)
   const canEditRow =
     !interactionLocked &&
-    (gate.allowed || (model.canEdit && rowState?.kind === 'inserted')) &&
+    (gate.allowed || (effectiveModelCanEdit && rowState?.kind === 'inserted')) &&
     !rowState?.deleted
 
   const isMultiCell = summary.cellCount > 1
@@ -113,13 +128,20 @@ export function buildGridCellContextMenu(opts: GridCellContextMenuOptions): HTML
     label: string,
     disabled: boolean,
     onClick: () => void,
-    danger = false
+    danger = false,
+    title?: string
   ): void => {
     const btn = document.createElement('button')
     btn.type = 'button'
     btn.className = `datanoa-context-item${danger ? ' danger' : ''}`
     btn.textContent = label
     btn.disabled = disabled
+    if (disabled) {
+      btn.setAttribute('aria-disabled', 'true')
+    }
+    if (title) {
+      btn.title = title
+    }
     btn.addEventListener('click', () => {
       closeMenu()
       onClick()
@@ -163,36 +185,70 @@ export function buildGridCellContextMenu(opts: GridCellContextMenuOptions): HTML
     onNotify?.(t('studio.gridMenu.copiedJson'))
   })
 
-  addItem(t('studio.gridMenu.copySqlIn'), false, () => {
-    const sqlIn = copySelection('sql-in')
-    if (sqlIn) {
-      onNotify?.(t('studio.gridMenu.copiedSqlIn'))
-    }
-  })
+  addItem(
+    t('studio.gridMenu.copySqlIn'),
+    !caps.supportsSqlLiteralCopy,
+    () => {
+      if (!caps.supportsSqlLiteralCopy) return
+      const sqlIn = copySelection('sql-in')
+      if (sqlIn) {
+        onNotify?.(t('studio.gridMenu.copiedSqlIn'))
+      }
+    },
+    false,
+    sqlLiteralDisabledTitle
+  )
 
-  addItem(t('studio.gridMenu.copySqlInsert'), false, () => {
-    const sqlIns = copySelection('sql-insert')
-    if (sqlIns) {
-      onNotify?.(t('studio.gridMenu.copiedSqlInsert'))
-    }
-  })
+  addItem(
+    t('studio.gridMenu.copySqlInsert'),
+    !caps.supportsSqlWriteExport,
+    () => {
+      if (!caps.supportsSqlWriteExport) return
+      const sqlIns = copySelection('sql-insert')
+      if (sqlIns) {
+        onNotify?.(t('studio.gridMenu.copiedSqlInsert'))
+      }
+    },
+    false,
+    sqlWriteExportDisabledTitle
+  )
 
-  addItem(t('studio.gridMenu.copySqlLiteral'), false, () => {
-    const literal = formatSqlLiteral(rawValue, dialect)
-    copyTextToClipboard(literal)
-    const preview = literal.length > 60 ? `${literal.slice(0, 60)}...` : literal
-    onNotify?.(t('studio.gridMenu.copiedSqlLiteral', { literal: preview }))
-  })
+  addItem(
+    t('studio.gridMenu.copySqlLiteral'),
+    !caps.supportsSqlLiteralCopy,
+    () => {
+      if (!caps.supportsSqlLiteralCopy) return
+      const literal = formatSqlLiteral(rawValue, dialect)
+      copyTextToClipboard(literal)
+      const preview = literal.length > 60 ? `${literal.slice(0, 60)}...` : literal
+      onNotify?.(t('studio.gridMenu.copiedSqlLiteral', { literal: preview }))
+    },
+    false,
+    sqlLiteralDisabledTitle
+  )
 
-  const canInsertRows = !interactionLocked && model.canEdit
+  const canInsertRows = !interactionLocked && effectiveModelCanEdit
+  const pasteOverwriteDisabled = !canEditRow && !canInsertRows
 
-  addItem(t('studio.gridMenu.pasteOverwrite'), !canEditRow && !canInsertRows, () => {
-    void triggerPasteAction(false)
-  })
+  addItem(
+    t('studio.gridMenu.pasteOverwrite'),
+    pasteOverwriteDisabled,
+    () => {
+      void triggerPasteAction(false)
+    },
+    false,
+    pasteOverwriteDisabled ? editDisabledTitle : undefined
+  )
 
-  addItem(t('studio.gridMenu.pasteAsNewRows'), !canInsertRows, () => {
-    void triggerPasteAction(true)
-  })
+  addItem(
+    t('studio.gridMenu.pasteAsNewRows'),
+    !canInsertRows,
+    () => {
+      void triggerPasteAction(true)
+    },
+    false,
+    !canInsertRows ? editDisabledTitle : undefined
+  )
 
   addSep()
 
@@ -203,7 +259,7 @@ export function buildGridCellContextMenu(opts: GridCellContextMenuOptions): HTML
     }
   })
 
-  const canEditTargetCell = isMultiCell ? canEditRow : isCellEditable
+  const canEditTargetCell = isMultiCell ? canEditRow : isCellEditable && effectiveModelCanEdit
   const canSetNullTargetCell = isMultiCell ? canEditRow : canEditTargetCell && isColumnNullable
   addItem(
     isMultiCell
@@ -223,12 +279,20 @@ export function buildGridCellContextMenu(opts: GridCellContextMenuOptions): HTML
         }
         applyDirectNull()
       }
-    }
+    },
+    false,
+    !canSetNullTargetCell ? editDisabledTitle : undefined
   )
 
-  addItem(t('studio.gridMenu.bulkFillBtn'), !canEditTargetCell, () => {
-    openBulkFill(clientX, clientY, summary.cellCount || 1)
-  })
+  addItem(
+    t('studio.gridMenu.bulkFillBtn'),
+    !canEditTargetCell,
+    () => {
+      openBulkFill(clientX, clientY, summary.cellCount || 1)
+    },
+    false,
+    !canEditTargetCell ? editDisabledTitle : undefined
+  )
 
   addSep()
 
@@ -284,11 +348,12 @@ export function buildGridCellContextMenu(opts: GridCellContextMenuOptions): HTML
 
   addSep()
 
+  const cloneDisabled = !effectiveModelCanEdit || interactionLocked
   addItem(
     selectedRowCount > 1
       ? t('studio.gridMenu.cloneRows', { count: selectedRowCount })
       : t('studio.gridMenu.cloneRow'),
-    !model.canEdit || interactionLocked,
+    cloneDisabled,
     () => {
       if (selectedRowCount > 1) {
         const cloned = bulkCloneSelectedRows()
@@ -296,7 +361,9 @@ export function buildGridCellContextMenu(opts: GridCellContextMenuOptions): HTML
       } else {
         cloneSingleRow()
       }
-    }
+    },
+    false,
+    cloneDisabled ? editDisabledTitle : undefined
   )
 
   const delLabel =
@@ -306,9 +373,11 @@ export function buildGridCellContextMenu(opts: GridCellContextMenuOptions): HTML
         ? t('studio.gridMenu.restoreRow')
         : t('studio.gridMenu.markRowDeleted')
 
+  const delDisabled =
+    !effectiveModelCanEdit || interactionLocked || (!gate.allowed && rowState?.kind !== 'inserted')
   addItem(
     delLabel,
-    !model.canEdit || interactionLocked || (!gate.allowed && rowState?.kind !== 'inserted'),
+    delDisabled,
     () => {
       if (selectedRowCount > 1) {
         bulkMarkRowsDeleted()
@@ -316,7 +385,8 @@ export function buildGridCellContextMenu(opts: GridCellContextMenuOptions): HTML
         markSingleRowDeleted()
       }
     },
-    selectedRowCount > 1 || !rowState?.deleted
+    selectedRowCount > 1 || !rowState?.deleted,
+    delDisabled ? editDisabledTitle : undefined
   )
 
   document.body.appendChild(menu)
@@ -345,7 +415,11 @@ export function buildGridCanvasContextMenu(opts: GridCanvasContextMenuOptions): 
     btn.className = 'datanoa-context-item'
     btn.textContent = label
     btn.disabled = disabled
+    if (disabled) {
+      btn.setAttribute('aria-disabled', 'true')
+    }
     btn.addEventListener('click', () => {
+      if (disabled) return
       closeMenu()
       onClick()
     })
@@ -403,16 +477,33 @@ export function buildGridHeaderContextMenu(opts: GridHeaderContextMenuOptions): 
     autoFitColumn,
   } = opts
 
+  const caps = getDriverCapabilities(dialect || 'sqlite')
+  const sqlLiteralDisabledTitle = !caps.supportsSqlLiteralCopy
+    ? t('studio.cap.sqlLiteralCopyUnsupported')
+    : undefined
+
   const menu = document.createElement('div')
   menu.className = 'datanoa-context-menu'
 
-  const addItem = (label: string, disabled: boolean, onClick: () => void): void => {
+  const addItem = (
+    label: string,
+    disabled: boolean,
+    onClick: () => void,
+    title?: string
+  ): void => {
     const btn = document.createElement('button')
     btn.type = 'button'
     btn.className = 'datanoa-context-item'
     btn.textContent = label
     btn.disabled = disabled
+    if (disabled) {
+      btn.setAttribute('aria-disabled', 'true')
+    }
+    if (title) {
+      btn.title = title
+    }
     btn.addEventListener('click', () => {
+      if (disabled) return
       closeMenu()
       onClick()
     })
@@ -444,14 +535,19 @@ export function buildGridHeaderContextMenu(opts: GridHeaderContextMenuOptions): 
     onNotify?.(t('studio.gridMenu.copiedColValues', { count: lines.length, header }))
   })
 
-  addItem(t('studio.gridMenu.copySqlIn'), false, () => {
-    const vals = rowIndices.map((rIdx) => getCellValue(model.rows[rIdx], modelColIdx, header))
-    const sqlIn = formatSqlInList(vals, dialect, { deduplicate: true, columnName: header })
-    if (sqlIn) {
-      copyTextToClipboard(sqlIn)
-      onNotify?.(t('studio.gridMenu.copiedColSqlIn', { header }))
-    }
-  })
+  addItem(
+    t('studio.gridMenu.copySqlIn'),
+    !caps.supportsSqlLiteralCopy,
+    () => {
+      const vals = rowIndices.map((rIdx) => getCellValue(model.rows[rIdx], modelColIdx, header))
+      const sqlIn = formatSqlInList(vals, dialect, { deduplicate: true, columnName: header })
+      if (sqlIn) {
+        copyTextToClipboard(sqlIn)
+        onNotify?.(t('studio.gridMenu.copiedColSqlIn', { header }))
+      }
+    },
+    sqlLiteralDisabledTitle
+  )
 
   addItem(t('studio.gridMenu.copyColName'), false, () => {
     copyTextToClipboard(header)
