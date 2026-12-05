@@ -57,7 +57,7 @@
 - **Orca Directory：** **[在 Orca 中安装 Datanoa Studio →](https://orca.dev/plugins/thanhh2615.datanoa?catalog=community)** 或在 **Settings → Plugins → Community Plugins** 中搜索 **`Datanoa Studio`**。
 - **Orca CLI：**
   ```
-  orca plugin install https://github.com/Thanhh2615/datanoa#v1.4.0
+  orca plugin install https://github.com/Thanhh2615/datanoa#v1.4.1
   ```
 
 1. 打开 **Datanoa Studio**（点击 `+` → **Datanoa Studio**，或打开任意 `.sql` / `.datanoa` 文件），或在右侧边栏切换 **Datanoa** 侧边面板。

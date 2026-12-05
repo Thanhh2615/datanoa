@@ -64,6 +64,7 @@ import {
   inferDefaultRpcPriority,
   isPanelRateLimitError,
   isUnsupportedRpcMethodError,
+  readCoalescedOrcaSettings,
 } from '../shared-rpc-scheduler.js'
 import { getLocale, onLocaleChange, setLocale, t, tp } from '../shared-i18n.js'
 import { localizeConnectionCredentialError } from '../shared-connection-credential.js'
@@ -519,13 +520,28 @@ function buildLegacyStudioTableKey(
   return `${connectionId || ''}:${schema || ''}:${table || ''}`
 }
 
-function clearStoredActiveConnectionId(): void {
+function clearStoredActiveConnectionId(
+  scheduleHost?: (
+    method: string,
+    fn: () => Promise<unknown> | unknown,
+    opts?: { priority?: 'bypass' | 'foreground' | 'background' }
+  ) => Promise<unknown>
+): void {
   if (typeof window === 'undefined') return
   try {
-    if (typeof window.orca?.storage?.delete === 'function') {
-      void Promise.resolve(window.orca.storage.delete(ACTIVE_CONNECTION_STORAGE_KEY)).catch(() => {})
-    } else if (typeof window.orca?.storage?.set === 'function') {
-      void Promise.resolve(window.orca.storage.set(ACTIVE_CONNECTION_STORAGE_KEY, null)).catch(() => {})
+    const storageApi = window.orca?.storage
+    const run = (method: string, fn: () => unknown) =>
+      scheduleHost
+        ? scheduleHost(method, () => Promise.resolve(fn()), { priority: 'background' })
+        : Promise.resolve(fn())
+    if (typeof storageApi?.delete === 'function') {
+      void run('host:storage.delete', () => storageApi.delete(ACTIVE_CONNECTION_STORAGE_KEY)).catch(
+        () => {}
+      )
+    } else if (typeof storageApi?.set === 'function') {
+      void run('host:storage.set', () => storageApi.set(ACTIVE_CONNECTION_STORAGE_KEY, null)).catch(
+        () => {}
+      )
     }
   } catch {
     // Ignore storage write errors
@@ -932,6 +948,8 @@ export class DatanoaStudioEditor {
   private inFlightIntrospect = new Map<string, Promise<void>>()
   private readonly rpcScheduler = createPanelRpcScheduler({
     maxConcurrent: 4,
+    initialMaxConcurrent: 2,
+    bootYieldMicrotasks: 2,
     maxBackgroundConcurrent: 1,
   })
   private readonly snapshotCoalescer = createSessionSnapshotCoalescer((patch, meta) => {
@@ -967,6 +985,8 @@ export class DatanoaStudioEditor {
   private currentWorkspaceScope = ''
   private currentWorkspaceScopeAlias = ''
   private workspaceScopeRefreshSeq = 0
+  private inFlightWorkspaceScopeAliasContext = ''
+  private verifiedWorkspaceScopeAliasContext = ''
   private boundWorkspaceScope = ''
   private boundDocumentKey: string | null = null
   private boundConnectionId: string | null = null
@@ -2072,6 +2092,47 @@ export class DatanoaStudioEditor {
     'schema.dropTable',
     'schema.truncateTable',
   ])
+
+  private scheduleHostCall<T>(
+    method: string,
+    fn: () => Promise<T> | T,
+    options?: {
+      timeoutMs?: number
+      signal?: AbortSignal
+      priority?: 'bypass' | 'foreground' | 'background'
+      maxRetries?: number
+    }
+  ): Promise<T> {
+    return this.rpcScheduler.schedule(() => Promise.resolve(fn()), {
+      method,
+      priority: options?.priority ?? inferDefaultRpcPriority(method),
+      signal: options?.signal,
+      timeoutMs: options?.timeoutMs,
+      maxRetries: options?.maxRetries,
+    })
+  }
+
+  public attachHostDocumentSession(): void {
+    if (typeof window === 'undefined' || this.isDestroyed) return
+    const docApi = (
+      window as unknown as { orca?: { document?: { session: () => Promise<DocumentSessionLike> } } }
+    ).orca?.document
+    if (!docApi || typeof docApi.session !== 'function') return
+    void this.scheduleHostCall('host:document.session', () => docApi.session(), {
+      priority: 'foreground',
+    })
+      .then((session) => {
+        if (!session) return
+        if (this.isDestroyed) {
+          session.dispose?.()
+          return
+        }
+        this.attachDocumentSession(session)
+      })
+      .catch(() => {
+        // Non-fatal if document session is unavailable
+      })
+  }
 
   private async requestPlugin<T = unknown>(
     name: string,
@@ -4668,7 +4729,7 @@ export class DatanoaStudioEditor {
           connectionId,
           isManagedDoc: true,
         },
-        { priority: 'bypass' }
+        { priority: 'foreground' }
       )
       if (this.isDestroyed || !res) return
       if (res.status === 'active' && typeof res.activeDocPath === 'string' && res.activeDocPath) {
@@ -5092,7 +5153,7 @@ export class DatanoaStudioEditor {
         isUnloading = true
         this.destroy()
       }
-      let lastVisibilityRefreshAt = 0
+      let lastVisibilityRefreshAt = Date.now()
       const refreshOnFocusOrVisible = () => {
         if (this.isDestroyed) return
         if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
@@ -5103,6 +5164,7 @@ export class DatanoaStudioEditor {
           return
         }
         isUnloading = false
+        if (!this.hasRestoredBootState) return
         const now = Date.now()
         if (now - lastVisibilityRefreshAt < 150) return
         lastVisibilityRefreshAt = now
@@ -5196,6 +5258,7 @@ export class DatanoaStudioEditor {
           }
           this.currentWorkspaceScope = nextScope
           this.currentWorkspaceScopeAlias = ''
+          this.verifiedWorkspaceScopeAliasContext = ''
           if (nextScope && !this.boundWorkspaceScope) {
             this.boundWorkspaceScope = nextScope
           }
@@ -5205,71 +5268,21 @@ export class DatanoaStudioEditor {
           }
         })
       )
-      if (window.orca.host?.has?.('events.subscribe')) {
-        void window.orca.host
-          .call('events.subscribe', { event: 'workspace.changed' })
-          .catch(() => {})
-      }
     } catch {
       // Optional workspace.changed subscription
     }
 
-    try {
-      if (window.orca.host?.has?.('workspace.readContext')) {
-        const wsPromise = window.orca.host
-          .call('workspace.readContext')
-          .then(async (result) => {
-            if (this.isDestroyed) return
-            const scope = typeof result?.workspaceId === 'string' ? result.workspaceId.trim() : ''
-            const boundScope = this.getLocalWorkspaceIdSync()
-            const canonicalId = (result as { workspaceListId?: unknown } | null)?.workspaceListId
-            const canonicalScope = scope && typeof canonicalId === 'string' ? canonicalId.trim() : ''
-            if (boundScope && boundScope !== scope && boundScope !== canonicalScope) return
-            const needsAliasCheck = Boolean(boundScope && canonicalScope && boundScope !== canonicalScope)
-            const mapping = needsAliasCheck
-              ? await this.requestPlugin<PluginRequests['workspace.listScopes']['output']>(
-                  'workspace.listScopes'
-                ).catch(() => null)
-              : null
-            if (needsAliasCheck && (this.isDestroyed || this.getLocalWorkspaceIdSync() !== boundScope ||
-                !mapping?.currentScopeVerified || mapping.contextWorkspaceId !== scope ||
-                mapping.currentScopeId !== canonicalScope || mapping.currentScopeAlias !== boundScope)) return
-            this.currentWorkspaceScope = canonicalScope || scope
-            this.boundWorkspaceScope = canonicalScope || boundScope || scope
-            this.currentWorkspaceScopeAlias = mapping?.currentScopeAlias || ''
-            if (scope && !mapping) void this.refreshWorkspaceScopeAlias(scope)
-            const rawRoot = (result as { workspaceRoot?: unknown } | null | undefined)?.workspaceRoot
-            if (typeof rawRoot === 'string' && rawRoot.trim()) {
-              this.currentWorkspaceRoot = rawRoot.trim().replace(/\\/g, '/').replace(/\/+$/, '') || '/'
-            }
-            if (this.connections.length > 0 && this.hasRestoredBootState) {
-              this.reconcileWorkspacePinnedConnection()
-            }
-          })
-          .catch(() => {})
-          .finally(() => {
-            if (this.workspaceContextPromise === wsPromise) {
-              this.workspaceContextPromise = null
-            }
-          })
-        this.workspaceContextPromise = wsPromise
-      }
-    } catch {
-      // Optional workspace context
-    }
-
-    try {
-      if (window.orca.host?.has?.('editor.readTypography')) {
-        void window.orca.host
-          .call('editor.readTypography')
-          .then((typography) => {
-            if (this.isDestroyed) return
-            this.applyHostTypography(typography)
-          })
-          .catch(() => {})
-      }
-    } catch {
-      // Ignore typography query errors
+    let resolveBootWorkspaceContext: (() => void) | null = null
+    const shouldReadWorkspaceContext = Boolean(window.orca.host?.has?.('workspace.readContext'))
+    if (shouldReadWorkspaceContext) {
+      const wsPromise = new Promise<void>((resolve) => {
+        resolveBootWorkspaceContext = resolve
+      }).finally(() => {
+        if (this.workspaceContextPromise === wsPromise) {
+          this.workspaceContextPromise = null
+        }
+      })
+      this.workspaceContextPromise = wsPromise
     }
 
     try {
@@ -5620,6 +5633,12 @@ export class DatanoaStudioEditor {
       // Ignore if plugin event bus is mocked minimally
     }
 
+    const keymapSettingKeys = new Set([
+      'editorKeymap',
+      'shortcutRunStatement',
+      'shortcutRunAll',
+      'shortcutFormatSql',
+    ])
     try {
       const settingsApi = window.orca?.settings
       if (typeof settingsApi?.onDidChange === 'function') {
@@ -5631,16 +5650,10 @@ export class DatanoaStudioEditor {
           if (!k || k === 'all' || k === 'uiLanguage' || k.startsWith('datanoa.uiLanguage')) {
             void this.hydrateUiLanguageSetting()
           }
-          if (
-            !k ||
-            k === 'all' ||
-            k === 'editorKeymap' ||
-            k === 'shortcutRunStatement' ||
-            k === 'shortcutRunAll' ||
-            k === 'shortcutFormatSql' ||
-            k.startsWith('datanoa.editorKeymap') ||
-            k.startsWith('datanoa.shortcut')
-          ) {
+          const strippedKey = k.startsWith('datanoa.') ? k.slice('datanoa.'.length) : k
+          if (keymapSettingKeys.has(strippedKey)) {
+            void this.hydrateEditorKeymapSettings(strippedKey)
+          } else if (!k || k === 'all') {
             void this.hydrateEditorKeymapSettings()
           }
         })
@@ -5659,12 +5672,96 @@ export class DatanoaStudioEditor {
     })
     this.disposables.push({ dispose: unsubLocale })
 
-    void this.hydrateUiLanguageSetting()
+    // Enqueue foreground boot calls synchronously (rpcScheduler's bootYieldMicrotasks lets
+    // Orca's internal `events.subscribe` calls enter the host first while preserving connectionsSeq order).
+    void this.refreshConnections()
+    void this.hydrateBootHostSettings()
+
+    if (shouldReadWorkspaceContext) {
+      const finishWorkspaceContext = () => {
+        resolveBootWorkspaceContext?.()
+        resolveBootWorkspaceContext = null
+      }
+      try {
+        const hostApi = window.orca?.host
+        if (hostApi?.has?.('workspace.readContext')) {
+          void this.scheduleHostCall(
+            'host:workspace.readContext',
+            () => hostApi.call('workspace.readContext'),
+            { priority: 'foreground' }
+          )
+            .then(async (result) => {
+              if (this.isDestroyed) return
+              const scope = typeof result?.workspaceId === 'string' ? result.workspaceId.trim() : ''
+              const boundScope = this.getLocalWorkspaceIdSync()
+              const canonicalId = (result as { workspaceListId?: unknown } | null)?.workspaceListId
+              const canonicalScope = scope && typeof canonicalId === 'string' ? canonicalId.trim() : ''
+              if (boundScope && boundScope !== scope && boundScope !== canonicalScope) return
+              const needsAliasCheck = Boolean(boundScope && canonicalScope && boundScope !== canonicalScope)
+              const mapping = needsAliasCheck
+                ? await this.requestPlugin<PluginRequests['workspace.listScopes']['output']>(
+                    'workspace.listScopes'
+                  ).catch(() => null)
+                : null
+              if (
+                needsAliasCheck &&
+                (this.isDestroyed ||
+                  this.getLocalWorkspaceIdSync() !== boundScope ||
+                  !mapping?.currentScopeVerified ||
+                  mapping.contextWorkspaceId !== scope ||
+                  mapping.currentScopeId !== canonicalScope ||
+                  mapping.currentScopeAlias !== boundScope)
+              ) {
+                return
+              }
+              const nextScope = canonicalScope || scope
+              if (nextScope !== this.currentWorkspaceScope) {
+                this.verifiedWorkspaceScopeAliasContext = ''
+              }
+              this.currentWorkspaceScope = nextScope
+              this.boundWorkspaceScope = canonicalScope || boundScope || scope
+              this.currentWorkspaceScopeAlias = mapping?.currentScopeAlias || ''
+              if (scope && !mapping) void this.refreshWorkspaceScopeAlias(scope)
+              const rawRoot = (result as { workspaceRoot?: unknown } | null | undefined)?.workspaceRoot
+              if (typeof rawRoot === 'string' && rawRoot.trim()) {
+                this.currentWorkspaceRoot =
+                  rawRoot.trim().replace(/\\/g, '/').replace(/\/+$/, '') || '/'
+              }
+              if (this.connections.length > 0 && this.hasRestoredBootState) {
+                this.reconcileWorkspacePinnedConnection()
+              }
+            })
+            .catch(() => {})
+            .finally(finishWorkspaceContext)
+        } else {
+          finishWorkspaceContext()
+        }
+      } catch {
+        finishWorkspaceContext()
+      }
+    }
+
+    // Background hydration strictly after foreground boot work is queued.
+    try {
+      const hostApi = window.orca?.host
+      if (hostApi?.has?.('editor.readTypography')) {
+        void this.scheduleHostCall(
+          'host:editor.readTypography',
+          () => hostApi.call('editor.readTypography'),
+          { priority: 'background' }
+        )
+          .then((typography) => {
+            if (this.isDestroyed) return
+            this.applyHostTypography(typography)
+          })
+          .catch(() => {})
+      }
+    } catch {
+      // Ignore typography query errors
+    }
     void this.hydrateAiStatus()
     void this.hydrateMcpStatus()
     void this.hydrateLogsBadge()
-    void this.hydrateEditorKeymapSettings()
-    void this.refreshConnections()
   }
 
   private updateVimModePill(snapshot: VimModeSnapshot): void {
@@ -5680,29 +5777,91 @@ export class DatanoaStudioEditor {
     this.vimModePillEl.dataset.vimMode = snapshot.mode
   }
 
-  private async hydrateEditorKeymapSettings(): Promise<void> {
+  private applyKeymapSettingsSnapshot(
+    snapshot: Record<string, unknown>,
+    changedKey?: string
+  ): void {
+    const raw: Record<string, unknown> = changedKey
+      ? {
+          editorKeymap: this.currentKeymapSettings.editorKeymap,
+          shortcutRunStatement: this.currentKeymapSettings.shortcutRunStatement,
+          shortcutRunAll: this.currentKeymapSettings.shortcutRunAll,
+          shortcutFormatSql: this.currentKeymapSettings.shortcutFormatSql,
+        }
+      : {}
+    if (changedKey && typeof snapshot[changedKey] !== 'string') {
+      delete raw[changedKey]
+    }
+    if (typeof snapshot.editorKeymap === 'string') raw.editorKeymap = snapshot.editorKeymap
+    if (typeof snapshot.shortcutRunStatement === 'string') {
+      raw.shortcutRunStatement = snapshot.shortcutRunStatement
+    }
+    if (typeof snapshot.shortcutRunAll === 'string') raw.shortcutRunAll = snapshot.shortcutRunAll
+    if (typeof snapshot.shortcutFormatSql === 'string') {
+      raw.shortcutFormatSql = snapshot.shortcutFormatSql
+    }
+    this.currentKeymapSettings = normalizeShortcutSettings(raw)
+    this.sqlConsole?.applyKeymapSettings(this.currentKeymapSettings)
+    if (this.sqlConsole) {
+      this.updateVimModePill(this.sqlConsole.getVimModeSnapshot())
+    }
+  }
+
+  private async applyHydratedUiLanguageValue(settingVal: unknown): Promise<void> {
+    if (this.isDestroyed) return
+    this.currentUiLanguageSetting = normalizeUiLanguageSetting(settingVal)
+    const hostLocale = this.readHostOrcaLocale()
+    const nextLocale = await setLocale(settingVal, hostLocale)
+    if (this.isDestroyed) return
+    if (nextLocale !== this.appliedLocale) {
+      this.applyLocale()
+    } else {
+      this.syncLanguageButtonState()
+    }
+  }
+
+  private async hydrateBootHostSettings(): Promise<void> {
+    if (typeof window === 'undefined' || this.isDestroyed) return
+    const settingsApi = window.orca?.settings
+    if (typeof settingsApi?.get !== 'function') {
+      await this.applyHydratedUiLanguageValue(undefined)
+      return
+    }
+    try {
+      const snapshot = await readCoalescedOrcaSettings(
+        settingsApi,
+        [
+          'uiLanguage',
+          'editorKeymap',
+          'shortcutRunStatement',
+          'shortcutRunAll',
+          'shortcutFormatSql',
+        ],
+        (fn, opts) => this.rpcScheduler.schedule(fn, opts)
+      )
+      if (this.isDestroyed) return
+      this.applyKeymapSettingsSnapshot(snapshot)
+      await this.applyHydratedUiLanguageValue(snapshot.uiLanguage)
+    } catch {
+      // Ignore if host settings are unavailable
+    }
+  }
+
+  private async hydrateEditorKeymapSettings(changedKey?: string): Promise<void> {
     if (typeof window === 'undefined' || typeof window.orca?.settings?.get !== 'function') {
       return
     }
     try {
-      const [editorKeymap, shortcutRunStatement, shortcutRunAll, shortcutFormatSql] =
-        await Promise.all([
-          window.orca.settings.get('editorKeymap'),
-          window.orca.settings.get('shortcutRunStatement'),
-          window.orca.settings.get('shortcutRunAll'),
-          window.orca.settings.get('shortcutFormatSql'),
-        ])
+      const targetKeys = changedKey
+        ? [changedKey]
+        : ['editorKeymap', 'shortcutRunStatement', 'shortcutRunAll', 'shortcutFormatSql']
+      const snapshot = await readCoalescedOrcaSettings(
+        window.orca.settings,
+        targetKeys,
+        (fn, opts) => this.rpcScheduler.schedule(fn, opts)
+      )
       if (this.isDestroyed) return
-      const raw: Record<string, unknown> = {}
-      if (typeof editorKeymap === 'string') raw.editorKeymap = editorKeymap
-      if (typeof shortcutRunStatement === 'string') raw.shortcutRunStatement = shortcutRunStatement
-      if (typeof shortcutRunAll === 'string') raw.shortcutRunAll = shortcutRunAll
-      if (typeof shortcutFormatSql === 'string') raw.shortcutFormatSql = shortcutFormatSql
-      this.currentKeymapSettings = normalizeShortcutSettings(raw)
-      this.sqlConsole?.applyKeymapSettings(this.currentKeymapSettings)
-      if (this.sqlConsole) {
-        this.updateVimModePill(this.sqlConsole.getVimModeSnapshot())
-      }
+      this.applyKeymapSettingsSnapshot(snapshot, changedKey)
     } catch {
       // Ignore if host settings are unavailable
     }
@@ -5748,7 +5907,10 @@ export class DatanoaStudioEditor {
     try {
       await saveOrcaSettingsPatch(
         { uiLanguage: this.currentUiLanguageSetting },
-        { forceKeys: ['uiLanguage'] }
+        {
+          forceKeys: ['uiLanguage'],
+          scheduleHost: (method, fn, opts) => this.scheduleHostCall(method, fn, opts),
+        }
       )
     } catch {
       // Continue applying locale locally even if host settings persistence is unavailable
@@ -5766,20 +5928,15 @@ export class DatanoaStudioEditor {
   private async hydrateUiLanguageSetting(): Promise<void> {
     if (typeof window === 'undefined' || this.isDestroyed) return
     try {
-      const settingVal =
+      const snapshot =
         typeof window.orca?.settings?.get === 'function'
-          ? await window.orca.settings.get('uiLanguage')
-          : undefined
-      if (this.isDestroyed) return
-      this.currentUiLanguageSetting = normalizeUiLanguageSetting(settingVal)
-      const hostLocale = this.readHostOrcaLocale()
-      const nextLocale = await setLocale(settingVal, hostLocale)
-      if (this.isDestroyed) return
-      if (nextLocale !== this.appliedLocale) {
-        this.applyLocale()
-      } else {
-        this.syncLanguageButtonState()
-      }
+          ? await readCoalescedOrcaSettings(
+              window.orca.settings,
+              ['uiLanguage'],
+              (fn, opts) => this.rpcScheduler.schedule(fn, opts)
+            )
+          : {}
+      await this.applyHydratedUiLanguageValue(snapshot.uiLanguage)
     } catch {
       // Ignore if host settings are unavailable
     }
@@ -6342,10 +6499,13 @@ export class DatanoaStudioEditor {
             this.reconcileSelectedSchemasFromSnapshot(workerSnap.viewState, false)
           }
         }
-        if (!this.appliedBootIntent && !hasLocalState && !restoredFromWorker && typeof window.orca?.storage?.get === 'function') {
+        const hostStorageApi = window.orca?.storage
+        if (!this.appliedBootIntent && !hasLocalState && !restoredFromWorker && typeof hostStorageApi?.get === 'function') {
           try {
-            const hostSaved = (await window.orca.storage.get(
-              STUDIO_VIEW_STATE_STORAGE_KEY
+            const hostSaved = (await this.scheduleHostCall(
+              'host:storage.get',
+              () => hostStorageApi.get(STUDIO_VIEW_STATE_STORAGE_KEY),
+              { priority: 'foreground' }
             )) as StudioPersistedViewState | null
             if (seq !== this.connectionsSeq || this.isDestroyed) return
             if (!this.appliedBootIntent && hostSaved && typeof hostSaved === 'object') {
@@ -6375,14 +6535,19 @@ export class DatanoaStudioEditor {
         if (seq !== this.connectionsSeq || this.isDestroyed) return
         this.resolveInitialDocDecision(decision.docText, decision.navToken, claimed, decision.documentRevision)
       }
-      if (typeof window.orca?.storage?.get === 'function') {
+      const activeConnStorageApi = window.orca?.storage
+      if (typeof activeConnStorageApi?.get === 'function') {
         if (
           !this.pendingDocConnectionId &&
           !this.activeConnectionId &&
           !this.storedActiveConnectionId
         ) {
           try {
-            const stored = await window.orca.storage.get(ACTIVE_CONNECTION_STORAGE_KEY)
+            const stored = await this.scheduleHostCall(
+              'host:storage.get',
+              () => activeConnStorageApi.get(ACTIVE_CONNECTION_STORAGE_KEY),
+              { priority: 'foreground' }
+            )
             if (seq !== this.connectionsSeq || this.isDestroyed) return
             if (typeof stored === 'string' && stored.trim().length > 0) {
               this.storedActiveConnectionId = stored.trim()
@@ -6788,19 +6953,43 @@ export class DatanoaStudioEditor {
   }
 
   private async refreshWorkspaceScopeAlias(contextId: string): Promise<void> {
+    const cleanContextId = contextId.trim()
+    if (!cleanContextId) return
+    if (
+      cleanContextId === this.inFlightWorkspaceScopeAliasContext ||
+      cleanContextId === this.verifiedWorkspaceScopeAliasContext
+    ) {
+      return
+    }
     const seq = ++this.workspaceScopeRefreshSeq
     const requestedScope = this.currentWorkspaceScope
-    const result = await this.requestPlugin<PluginRequests['workspace.listScopes']['output']>(
-      'workspace.listScopes'
-    ).catch(() => null)
-    if (this.isDestroyed || seq !== this.workspaceScopeRefreshSeq || requestedScope !== this.currentWorkspaceScope ||
-        result?.contextWorkspaceId !== contextId || !result.currentScopeVerified || !result.currentScopeId) return
-    const alias = result.currentScopeAlias || ''
-    if (result.currentScopeId !== requestedScope && alias !== requestedScope) return
-    if (result.currentScopeId === requestedScope && alias === this.currentWorkspaceScopeAlias) return
-    this.currentWorkspaceScope = result.currentScopeId
-    this.currentWorkspaceScopeAlias = alias
-    if (this.connections.length && this.hasRestoredBootState) this.reconcileWorkspacePinnedConnection()
+    this.inFlightWorkspaceScopeAliasContext = cleanContextId
+    try {
+      const result = await this.requestPlugin<PluginRequests['workspace.listScopes']['output']>(
+        'workspace.listScopes'
+      ).catch(() => null)
+      if (
+        this.isDestroyed ||
+        seq !== this.workspaceScopeRefreshSeq ||
+        requestedScope !== this.currentWorkspaceScope ||
+        result?.contextWorkspaceId !== cleanContextId ||
+        !result.currentScopeVerified ||
+        !result.currentScopeId
+      ) {
+        return
+      }
+      this.verifiedWorkspaceScopeAliasContext = cleanContextId
+      const alias = result.currentScopeAlias || ''
+      if (result.currentScopeId !== requestedScope && alias !== requestedScope) return
+      if (result.currentScopeId === requestedScope && alias === this.currentWorkspaceScopeAlias) return
+      this.currentWorkspaceScope = result.currentScopeId
+      this.currentWorkspaceScopeAlias = alias
+      if (this.connections.length && this.hasRestoredBootState) this.reconcileWorkspacePinnedConnection()
+    } finally {
+      if (this.inFlightWorkspaceScopeAliasContext === cleanContextId) {
+        this.inFlightWorkspaceScopeAliasContext = ''
+      }
+    }
   }
 
   private updateConnectionSelector(skipAutoIntrospect = false): void {
@@ -6880,15 +7069,20 @@ export class DatanoaStudioEditor {
         typeof this.isStrictConnectionBoundTab === 'function' && this.isStrictConnectionBoundTab()
       if (connectionId) {
         this.storedActiveConnectionId = connectionId
-        if (
-          !isStrictBound &&
-          typeof window !== 'undefined' &&
-          typeof window.orca?.storage?.set === 'function'
-        ) {
+        const storageApi = typeof window !== 'undefined' ? window.orca?.storage : undefined
+        if (!isStrictBound && typeof storageApi?.set === 'function') {
           try {
-            void Promise.resolve(
-              window.orca.storage.set(ACTIVE_CONNECTION_STORAGE_KEY, connectionId)
-            ).catch(() => {})
+            if (typeof this.scheduleHostCall === 'function') {
+              void this.scheduleHostCall(
+                'host:storage.set',
+                () => storageApi.set(ACTIVE_CONNECTION_STORAGE_KEY, connectionId),
+                { priority: 'background' }
+              ).catch(() => {})
+            } else {
+              void Promise.resolve(
+                storageApi.set(ACTIVE_CONNECTION_STORAGE_KEY, connectionId)
+              ).catch(() => {})
+            }
           } catch {
             // Ignore storage write errors
           }
@@ -6899,7 +7093,11 @@ export class DatanoaStudioEditor {
       } else {
         this.storedActiveConnectionId = null
         if (!isStrictBound) {
-          clearStoredActiveConnectionId()
+          clearStoredActiveConnectionId(
+            typeof this.scheduleHostCall === 'function'
+              ? (method, fn, opts) => this.scheduleHostCall(method, fn, opts)
+              : undefined
+          )
         }
       }
     }
@@ -8701,7 +8899,11 @@ export class DatanoaStudioEditor {
   private async openAiSettingsModal(initialRole?: AiRole): Promise<void> {
     await openSharedAiConfigModal({
       rpc: (name, input, opts) => this.requestPlugin(name, input, opts),
-      saveSettings: saveOrcaSettingsPatch,
+      saveSettings: (patch, opts) =>
+        saveOrcaSettingsPatch(patch, {
+          ...opts,
+          scheduleHost: (method, fn, hostOpts) => this.scheduleHostCall(method, fn, hostOpts),
+        }),
       initialStatus: this.aiStatus,
       ...(initialRole ? { initialRole } : {}),
       onStatusUpdated: (snapshot) => this.applyAiStatus(snapshot),
@@ -13664,7 +13866,11 @@ export class DatanoaStudioEditor {
     }
     if (this.storedActiveConnectionId && !liveConnIds.has(this.storedActiveConnectionId)) {
       this.storedActiveConnectionId = null
-      clearStoredActiveConnectionId()
+      clearStoredActiveConnectionId(
+        typeof this.scheduleHostCall === 'function'
+          ? (method, fn, opts) => this.scheduleHostCall(method, fn, opts)
+          : undefined
+      )
       pruned = true
     }
     if (this.activeConnectionId && !liveConnIds.has(this.activeConnectionId)) {
@@ -14921,21 +15127,4 @@ export function initializeEditor(): DatanoaStudioEditor | null {
 
 // Bootstrap custom editor frame immediately (0ms warm-cache paint), then attach orca.document session
 const editor = initializeEditor()
-if (
-  editor &&
-  typeof window !== 'undefined' &&
-  (window as unknown as { orca?: { document?: { session: () => Promise<DocumentSessionLike> } } }).orca?.document
-) {
-  void (
-    window as unknown as { orca: { document: { session: () => Promise<DocumentSessionLike> } } }
-  ).orca.document
-    .session()
-    .then((session) => {
-      if (session) {
-        editor.attachDocumentSession(session)
-      }
-    })
-    .catch(() => {
-      // Non-fatal if document session is unavailable
-    })
-}
+editor?.attachHostDocumentSession()

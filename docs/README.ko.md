@@ -57,7 +57,7 @@
 - **Orca Directory:** **[Orca에서 Datanoa Studio 설치 →](https://orca.dev/plugins/thanhh2615.datanoa?catalog=community)** 또는 **Settings → Plugins → Community Plugins**에서 **`Datanoa Studio`**를 검색하세요.
 - **Orca CLI:**
   ```
-  orca plugin install https://github.com/Thanhh2615/datanoa#v1.4.0
+  orca plugin install https://github.com/Thanhh2615/datanoa#v1.4.1
   ```
 
 1. **Datanoa Studio**를 열거나(`+` → **Datanoa Studio**, 또는 아무 `.sql` / `.datanoa` 파일 열기) 오른쪽 사이드바에서 **Datanoa** 사이드 패널을 켜세요.

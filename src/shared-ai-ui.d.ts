@@ -159,6 +159,11 @@ export function renderSharedAiFixPanel(
 
 export interface SaveOrcaSettingsPatchOptions {
   forceKeys?: Iterable<string>
+  scheduleHost?: <T>(
+    method: string,
+    fn: () => Promise<T> | T,
+    options?: { priority?: 'bypass' | 'foreground' | 'background' }
+  ) => Promise<T>
 }
 
 export interface OpenSharedAiConfigModalOptions {

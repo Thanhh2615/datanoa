@@ -12,6 +12,8 @@ export interface RpcScheduleOptions {
 
 export interface PanelRpcSchedulerConfig {
   maxConcurrent?: number
+  initialMaxConcurrent?: number
+  bootYieldMicrotasks?: number
   maxBackgroundConcurrent?: number
   maxRateLimitRetries?: number
   baseBackoffMs?: number
@@ -19,7 +21,7 @@ export interface PanelRpcSchedulerConfig {
 }
 
 export interface PanelRpcScheduler {
-  schedule<T>(fn: () => Promise<T>, opts?: RpcScheduleOptions): Promise<T>
+  schedule<T>(fn: () => Promise<T> | T, opts?: RpcScheduleOptions): Promise<T>
   reset(): void
   dispose(): void
 }
@@ -38,3 +40,8 @@ export function createPanelRpcScheduler(config?: PanelRpcSchedulerConfig): Panel
 export function createSessionSnapshotCoalescer(
   sendFn: (patch: Record<string, unknown>, meta?: { sync: boolean; seq: number }) => Promise<unknown> | void
 ): SessionSnapshotCoalescer
+export function readCoalescedOrcaSettings(
+  settingsApi: { get?: (key?: string) => unknown } | null | undefined,
+  keys: readonly string[],
+  scheduleFn?: <T>(fn: () => Promise<T> | T, opts?: RpcScheduleOptions) => Promise<T>
+): Promise<Record<string, unknown>>

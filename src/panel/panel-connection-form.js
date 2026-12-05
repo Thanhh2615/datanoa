@@ -635,29 +635,51 @@ export function createPanelConnectionFormController(ctx) {
     enhanceCollapsibleSelectDropdown(wsSel, dropdownOpts)
   }
 
-  async function refreshPanelByodAndWorkspaces() {
+  let inFlightByodRefreshPromise = null
+  let pendingForcedByodRefresh = false
+
+  async function refreshPanelByodAndWorkspaces(options) {
+    const force = Boolean(options?.force)
+    if (inFlightByodRefreshPromise) {
+      if (force) pendingForcedByodRefresh = true
+      return inFlightByodRefreshPromise
+    }
     const reqSeq = ++refreshByodSeq
+    const run = (async () => {
+      try {
+        const [drvRes, defRes, wsRes] = await Promise.all([
+          rpc('drivers.list').catch(() => null),
+          rpc('drivers.defaultPaths').catch(() => null),
+          rpc('workspace.listScopes').catch(() => null),
+        ])
+        if (reqSeq !== refreshByodSeq) return
+        if (defRes?.platform) {
+          byodHostPlatform = defRes.platform
+        }
+        if (defRes?.paths) {
+          Object.assign(byodDefaultDirs, defRes.paths)
+        }
+        if (defRes?.templates && typeof defRes.templates === 'object') {
+          byodStarterTemplates = { ...byodStarterTemplates, ...defRes.templates }
+        }
+        const list = Array.isArray(drvRes) ? drvRes : Array.isArray(drvRes?.drivers) ? drvRes.drivers : []
+        byodRegistryMap = new Map(list.filter((i) => i?.id).map((i) => [i.id, i]))
+        syncPanelByodBox()
+        renderWorkspaceScopeOptions(wsRes)
+      } catch {}
+    })()
+    inFlightByodRefreshPromise = run
     try {
-      const [drvRes, defRes, wsRes] = await Promise.all([
-        rpc('drivers.list').catch(() => null),
-        rpc('drivers.defaultPaths').catch(() => null),
-        rpc('workspace.listScopes').catch(() => null),
-      ])
-      if (reqSeq !== refreshByodSeq) return
-      if (defRes?.platform) {
-        byodHostPlatform = defRes.platform
+      return await run
+    } finally {
+      if (inFlightByodRefreshPromise === run) {
+        inFlightByodRefreshPromise = null
+        if (pendingForcedByodRefresh) {
+          pendingForcedByodRefresh = false
+          void refreshPanelByodAndWorkspaces()
+        }
       }
-      if (defRes?.paths) {
-        Object.assign(byodDefaultDirs, defRes.paths)
-      }
-      if (defRes?.templates && typeof defRes.templates === 'object') {
-        byodStarterTemplates = { ...byodStarterTemplates, ...defRes.templates }
-      }
-      const list = Array.isArray(drvRes) ? drvRes : Array.isArray(drvRes?.drivers) ? drvRes.drivers : []
-      byodRegistryMap = new Map(list.filter((i) => i?.id).map((i) => [i.id, i]))
-      syncPanelByodBox()
-      renderWorkspaceScopeOptions(wsRes)
-    } catch {}
+    }
   }
 
   function renderPanelFolderChips() {
@@ -1114,13 +1136,13 @@ export function createPanelConnectionFormController(ctx) {
             }
             if (res.item?.status === 'local-verified') {
               byodPendingSha.delete(driverId)
-              await refreshPanelByodAndWorkspaces()
+              await refreshPanelByodAndWorkspaces({ force: true })
               if (state.formDriver === driverId) {
                 showFormNotice(t('panel.form.byodDriverVerified', { driver: driverId }), 'success')
               }
             } else {
               byodPendingSha.set(driverId, { localPath: res.dirPath || targetDir, sha256: res.inspect.sha256 })
-              await refreshPanelByodAndWorkspaces()
+              await refreshPanelByodAndWorkspaces({ force: true })
               if (state.formDriver === driverId) {
                 showFormNotice(
                   res.installPackage
@@ -1203,7 +1225,7 @@ export function createPanelConnectionFormController(ctx) {
             trustedSha256: pending.sha256,
           })
           byodPendingSha.delete(driverId)
-          await refreshPanelByodAndWorkspaces()
+          await refreshPanelByodAndWorkspaces({ force: true })
           if (state.formDriver === driverId) {
             showFormNotice(t('panel.form.byodDriverVerifiedReady', { driver: driverId }), 'success')
           }
@@ -1362,7 +1384,9 @@ export function createPanelConnectionFormController(ctx) {
     }
 
     renderPanelFolderChips()
-    void refreshPanelByodAndWorkspaces()
+    if (state.formOpen) {
+      void refreshPanelByodAndWorkspaces()
+    }
   }
 
   function resetConnectionForm() {

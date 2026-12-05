@@ -1,6 +1,6 @@
 {
   "name": "datanoa",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "Multi-engine database client and SQL studio for Orca across 12 built-in engines + 7 BYOD drivers with ER diagrams, Visual EXPLAIN, Vim keymaps, SSH/TLS, opt-in AI SQL Assistant, and opt-in Local MCP Server.",
   "keywords": [
     "orca",

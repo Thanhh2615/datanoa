@@ -20,6 +20,9 @@ const BACKGROUND_METHODS = new Set([
   'drivers.list',
   'drivers.defaultPaths',
   'workspace.listScopes',
+  'host:editor.readTypography',
+  'host:storage.set',
+  'host:storage.delete',
 ])
 
 const RETRYABLE_READ_METHODS = new Set([
@@ -54,6 +57,12 @@ const RETRYABLE_READ_METHODS = new Set([
   'ui.tableDisplayState.get',
   'ui.erLayoutState.get',
   'logs.list',
+  'host:workspace.readContext',
+  'host:editor.readTypography',
+  'host:settings.get',
+  'host:storage.get',
+  'host:storage.keys',
+  'host:document.session',
 ])
 
 const RATE_LIMIT_CODES = new Set(['rate_limited', 'too_many_requests', 'TOO_MANY_REQUESTS'])
@@ -127,6 +136,8 @@ function createAbortError(message = 'Aborted') {
  * Creates a prioritized concurrency scheduler with shared cooldown/backoff on host rate limits.
  * @param {{
  *   maxConcurrent?: number;
+ *   initialMaxConcurrent?: number;
+ *   bootYieldMicrotasks?: number;
  *   maxBackgroundConcurrent?: number;
  *   maxRateLimitRetries?: number;
  *   baseBackoffMs?: number;
@@ -135,6 +146,14 @@ function createAbortError(message = 'Aborted') {
  */
 export function createPanelRpcScheduler(config = {}) {
   const maxConcurrent = Math.max(1, Number(config.maxConcurrent) || 4)
+  const rawInitial = Number(config.initialMaxConcurrent)
+  const initialMaxConcurrent =
+    Number.isFinite(rawInitial) && rawInitial > 0
+      ? Math.max(1, Math.min(maxConcurrent, Math.floor(rawInitial)))
+      : maxConcurrent
+  const rawBootYield = Number(config.bootYieldMicrotasks)
+  const bootYieldMicrotasks =
+    Number.isFinite(rawBootYield) && rawBootYield > 0 ? Math.min(8, Math.floor(rawBootYield)) : 0
   const maxBackgroundConcurrent = Math.max(1, Number(config.maxBackgroundConcurrent) || 1)
   const defaultMaxRetries =
     Number.isFinite(Number(config.maxRateLimitRetries)) ? Math.max(0, Number(config.maxRateLimitRetries)) : 3
@@ -144,6 +163,9 @@ export function createPanelRpcScheduler(config = {}) {
   let epoch = 0
   let inFlight = 0
   let bgInFlight = 0
+  let bootRamped = initialMaxConcurrent >= maxConcurrent
+  let bootYieldDone = bootYieldMicrotasks === 0
+  let bootYieldScheduled = false
   let cooldownUntil = 0
   let cooldownTimer = null
   const fgQueue = []
@@ -238,6 +260,9 @@ export function createPanelRpcScheduler(config = {}) {
             drainQueues()
             return
           }
+          if (tracksSlot && !bootRamped) {
+            bootRamped = true
+          }
           finishQueuedEntry(entry, null, res)
           drainQueues()
         },
@@ -252,13 +277,22 @@ export function createPanelRpcScheduler(config = {}) {
           const rateLimited = entry.retryableMethod
             ? isPanelRateLimitError(err)
             : isGenuineHostPanelRateLimitError(err)
+          if (!rateLimited && tracksSlot && !bootRamped) {
+            bootRamped = true
+          }
           const shouldRetry =
             entry.retryableMethod &&
             rateLimited &&
             entry.attempt < entry.maxRetries &&
             !entry.signal?.aborted
           if (rateLimited) {
-            const backoffMs = Math.min(maxBackoffMs, baseBackoffMs * 2 ** entry.attempt)
+            const expBackoff = Math.min(maxBackoffMs, baseBackoffMs * 2 ** entry.attempt)
+            const rawRetryAfter =
+              err && typeof err === 'object' ? Number(err.retryAfterMs) : Number.NaN
+            const backoffMs =
+              Number.isFinite(rawRetryAfter) && rawRetryAfter > 0
+                ? Math.min(Math.max(maxBackoffMs, 5000), Math.max(expBackoff, Math.ceil(rawRetryAfter)))
+                : expBackoff
             const nextCooldown = Date.now() + backoffMs
             if (nextCooldown > cooldownUntil) cooldownUntil = nextCooldown
             if (!shouldRetry) {
@@ -306,14 +340,37 @@ export function createPanelRpcScheduler(config = {}) {
       )
   }
 
+  function scheduleBootYieldDrain() {
+    if (bootYieldDone || bootYieldScheduled) return
+    bootYieldScheduled = true
+    const runEpoch = epoch
+    let chain = Promise.resolve()
+    for (let i = 0; i < bootYieldMicrotasks; i++) {
+      chain = chain.then(() => undefined)
+    }
+    void chain.then(() => {
+      if (runEpoch !== epoch) return
+      bootYieldScheduled = false
+      bootYieldDone = true
+      drainQueues()
+    })
+  }
+
   function drainQueues() {
+    if (!bootYieldDone) {
+      if (fgQueue.length > 0 || bgQueue.length > 0) {
+        scheduleBootYieldDrain()
+      }
+      return
+    }
     const now = Date.now()
     if (now < cooldownUntil && (fgQueue.length > 0 || bgQueue.length > 0)) {
       armCooldownTimer(cooldownUntil - now)
       return
     }
 
-    while (fgQueue.length > 0 && inFlight < maxConcurrent) {
+    const activeMaxConcurrent = bootRamped ? maxConcurrent : initialMaxConcurrent
+    while (fgQueue.length > 0 && inFlight < activeMaxConcurrent) {
       const entry = fgQueue.shift()
       if (!entry || entry.settled) continue
       if (entry.signal?.aborted) {
@@ -324,7 +381,7 @@ export function createPanelRpcScheduler(config = {}) {
       executeAttempt(entry, entry.epoch, true)
     }
 
-    const bgCap = maxConcurrent <= 2 ? maxConcurrent : maxConcurrent - 1
+    const bgCap = activeMaxConcurrent <= 2 ? activeMaxConcurrent : activeMaxConcurrent - 1
     while (
       fgQueue.length === 0 &&
       bgQueue.length > 0 &&
@@ -404,6 +461,9 @@ export function createPanelRpcScheduler(config = {}) {
 
   function reset() {
     epoch += 1
+    bootRamped = initialMaxConcurrent >= maxConcurrent
+    bootYieldDone = bootYieldMicrotasks === 0
+    bootYieldScheduled = false
     cooldownUntil = 0
     clearCooldownTimer()
     const retryEntries = Array.from(pendingRetryTimers.entries())
@@ -525,4 +585,86 @@ export function createSessionSnapshotCoalescer(sendFn) {
     flushSync,
     reset,
   }
+}
+
+const bulkSettingsSupportByApi = new WeakMap()
+
+/**
+ * Reads Orca plugin settings with minimal host IPC round-trips:
+ * - Single key: one scheduled `settings.get(key)` call.
+ * - Multiple keys: one scheduled `settings.get()` snapshot call, falling back sequentially
+ *   per key only for minimal test mocks where `get()` without arguments returns a non-object.
+ * @param {{ get?: (key?: string) => unknown } | null | undefined} settingsApi
+ * @param {readonly string[]} keys
+ * @param {<T>(fn: () => Promise<T> | T, opts?: { method?: string; priority?: 'bypass' | 'foreground' | 'background' }) => Promise<T>} [scheduleFn]
+ * @returns {Promise<Record<string, unknown>>}
+ */
+export async function readCoalescedOrcaSettings(settingsApi, keys, scheduleFn) {
+  if (!settingsApi || typeof settingsApi.get !== 'function') return {}
+  const keyList = Array.isArray(keys)
+    ? keys.filter((k) => typeof k === 'string' && k.length > 0)
+    : []
+  const runScheduled = (fn) =>
+    typeof scheduleFn === 'function'
+      ? scheduleFn(() => Promise.resolve(fn()), {
+          method: 'host:settings.get',
+          priority: 'foreground',
+        })
+      : Promise.resolve(fn())
+
+  if (keyList.length === 1) {
+    try {
+      const val = await runScheduled(() => settingsApi.get(keyList[0]))
+      return val !== undefined ? { [keyList[0]]: val } : {}
+    } catch {
+      return {}
+    }
+  }
+
+  const cachedBulkSupport = bulkSettingsSupportByApi.get(settingsApi)
+  if (cachedBulkSupport !== false) {
+    let snapshot
+    let aborted = false
+    let rateLimited = false
+    try {
+      snapshot = await runScheduled(() => settingsApi.get())
+    } catch (err) {
+      aborted = Boolean(err && typeof err === 'object' && err.name === 'AbortError')
+      rateLimited = isPanelRateLimitError(err)
+      snapshot = undefined
+    }
+
+    if (snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot)) {
+      bulkSettingsSupportByApi.set(settingsApi, true)
+      if (keyList.length === 0) return { ...snapshot }
+      const out = {}
+      for (const key of keyList) {
+        if (Object.prototype.hasOwnProperty.call(snapshot, key)) {
+          out[key] = snapshot[key]
+        }
+      }
+      return out
+    }
+
+    if (aborted || rateLimited) return {}
+    bulkSettingsSupportByApi.set(settingsApi, false)
+  }
+
+  if (keyList.length === 0) return {}
+
+  const out = {}
+  for (const key of keyList) {
+    try {
+      const val = await runScheduled(() => settingsApi.get(key))
+      if (val !== undefined) out[key] = val
+    } catch (err) {
+      if (
+        (err && typeof err === 'object' && err.name === 'AbortError') ||
+        isPanelRateLimitError(err)
+      ) {
+        break
+      }
+    }
+  }
+  return out
 }
