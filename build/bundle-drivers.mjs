@@ -25,7 +25,7 @@ if (!fs.existsSync(vendorDir)) {
 const PINNED_VENDOR_VERSIONS = {
   pg: '8.23.1',
   'pg-cursor': '2.22.1',
-  mysql2: '3.24.6',
+  mysql2: '3.26.0',
   'iconv-lite': '0.7.3',
   mongodb: '7.9.1',
   bson: '7.3.4',
@@ -608,7 +608,7 @@ function assertStaticIconvImport(outfile, bundleName) {
 // to config.host. DNS-only SNI, TLS materials, rejectUnauthorized, async guards, cache keys and
 // error wiring stay untouched. node_modules is never modified: the patch lives only in memory
 // while bundling the locked module.
-const MYSQL2_VERSION = '3.24.6'
+const MYSQL2_VERSION = PINNED_VENDOR_VERSIONS.mysql2
 const MYSQL2_CONNECTION = 'node_modules/mysql2/lib/base/connection.js'
 const TLS_IDENTITY_ANCHOR = `        checkServerIdentity: verifyIdentity
           ? Tls.checkServerIdentity

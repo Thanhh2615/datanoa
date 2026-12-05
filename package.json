@@ -63,7 +63,7 @@
     "fast-check": "^4.11.0",
     "mongodb": "7.9.1",
     "mssql": "12.8.1",
-    "mysql2": "3.24.6",
+    "mysql2": "3.26.0",
     "node-sql-parser": "5.4.0",
     "oracledb": "26.0.0",
     "pg": "8.23.1",
