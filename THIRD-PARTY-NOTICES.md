@@ -27,12 +27,11 @@ Datanoa incorporates or bundles the following open-source software components ac
 | `native-duplexpair` | `1.0.0` | `vendor/mssql.js` | MIT | Anna Henningsen |
 | `iconv-lite` | `0.7.3` | `vendor/iconv-lite.js` | MIT | Alexander Shtuchkin |
 | `safer-buffer` | `2.1.2` | `vendor/iconv-lite.js`, `vendor/ssh2.js` | MIT | Nikita Skovoroda |
-| `mysql2` | `3.24.6` | `vendor/mysql2.js` | MIT | Andrey Sidorov and contributors |
+| `mysql2` | `3.26.0` | `vendor/mysql2.js` | MIT | Andrey Sidorov and contributors |
 | `long` | `5.3.2` | `vendor/mysql2.js` | Apache-2.0 | The Closure Library Authors; Daniel Wirtz / The long.js Authors |
-| `sql-escaper` | `1.9.1` | `vendor/mysql2.js` | MIT | Weslley Araújo, Andrey Sidorov, Douglas Wilson, and contributors |
+| `sql-escaper` | `1.10.3` | `vendor/mysql2.js` | MIT | Weslley Araújo, Andrey Sidorov, Douglas Wilson, and contributors |
 | `is-property` | `1.0.2` | `vendor/mysql2.js` | MIT | Mikola Lysenko |
 | `lru.min` | `1.1.5` | `vendor/mysql2.js` | MIT | Weslley Araújo |
-| `named-placeholders` | `1.1.6` | `vendor/mysql2.js` | MIT | Andrey Sidorov |
 | `generate-function` | `2.3.1` | `vendor/mysql2.js` | MIT | Mathias Buus |
 | `pg` | `8.23.1` | `vendor/pg.js` | MIT | Brian Carlson |
 | `pg-protocol` | `1.16.1` | `vendor/pg.js` | MIT | Brian Carlson |
@@ -525,11 +524,10 @@ The following bundled packages are licensed under the MIT License, with each com
 
 ### `vendor/mysql2.js`
 
-- **`mysql2@3.24.6`**: `Copyright (c) 2016 Andrey Sidorov (sidorares@yandex.ru) and contributors`
-- **`sql-escaper@1.9.1`**: `Copyright (c) 2026 Weslley Araújo, Andrey Sidorov, Douglas Wilson, and contributors.`
+- **`mysql2@3.26.0`**: `Copyright (c) 2016 Andrey Sidorov (sidorares@yandex.ru) and contributors`
+- **`sql-escaper@1.10.3`**: `Copyright (c) 2026 Weslley Araújo, Andrey Sidorov, Douglas Wilson, and contributors.`
 - **`is-property@1.0.2`**: `Copyright (c) 2013 Mikola Lysenko`
 - **`lru.min@1.1.5`**: `Copyright (c) 2024-current Weslley Araújo (@wellwelwel)`
-- **`named-placeholders@1.1.6`**: `Copyright (c) 2014 Andrey Sidorov`
 - **`generate-function@2.3.1`**: `Copyright (c) 2014 Mathias Buus`
 
 ### `vendor/pg.js`
