@@ -489,5 +489,21 @@
   "shared.safety.readOnlyNonSelect": "Führt eine Nicht-SELECT-Anweisung ({verb}) über eine schreibgeschützte Verbindung aus — clientseitige Prüfungen sind nur eine zusätzliche Schutzschicht; im Produktivbetrieb ist ein schreibgeschütztes Datenbankkonto erforderlich.",
   "shared.safety.readOnlyFunctionCall": "Ruft die SQL-Funktion \"{fn}\" über eine schreibgeschützte Verbindung auf — SQL-Funktionen können Nebenwirkungen auslösen, wenn das Datenbankkonto Schreibrechte besitzt. Im Produktivbetrieb ist ein schreibgeschütztes Datenbankkonto erforderlich.",
   "shared.safety.readOnlyBadgeFunction": "SCHREIBSCHUTZ-FUNKTION",
-  "shared.safety.readOnlyBadgeNonSelect": "NICHT-SELECT"
+  "shared.safety.readOnlyBadgeNonSelect": "NICHT-SELECT",
+  "shared.logs.connectionFilterAria": "Protokolle nach Verbindung filtern",
+  "shared.logs.allConnections": "Alle Verbindungen",
+  "shared.logs.showDetails": "Einzelheiten",
+  "shared.logs.hideDetails": "Ausblenden",
+  "shared.logs.copyEntryTitle": "Protokolleintrag mit Diagnosedetails kopieren",
+  "shared.logs.detailStage": "Phase",
+  "shared.logs.detailConnection": "Verbindung",
+  "shared.logs.detailTarget": "Ziel",
+  "shared.logs.detailCodes": "Fehlercodes",
+  "shared.logs.detailError": "Treiberfehler",
+  "shared.logs.detailInfo": "Detailangabe",
+  "shared.logs.detailHint": "Hinweis",
+  "shared.logs.detailWhere": "Kontext",
+  "shared.logs.detailCauses": "Ursachenkette",
+  "shared.logs.detailRemedy": "Lösungsvorschlag",
+  "shared.logs.detailStack": "Stacktrace (Zugangsdaten geschwärzt)"
 }

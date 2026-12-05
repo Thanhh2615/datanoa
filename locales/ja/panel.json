@@ -1291,5 +1291,6 @@
   "panel.palette.cmd.savedQueriesKeywords": "保存済み クエリ スニペット ライブラリ sql",
   "panel.savedQueries.allDialects": "すべての方言",
   "panel.savedQueries.activeDialectOnly": "{driver} のみ",
-  "panel.savedQueries.closeAria": "保存済みクエリを閉じる"
+  "panel.savedQueries.closeAria": "保存済みクエリを閉じる",
+  "panel.conn.duplicateTargetFocused": "このデータベースに接続済みの既存タブ「{name}」に切り替えました。"
 }

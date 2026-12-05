@@ -489,5 +489,21 @@
   "shared.safety.readOnlyNonSelect": "Chạy câu lệnh không phải SELECT ({verb}) trên kết nối chỉ đọc — kiểm tra phía ứng dụng chỉ là lớp phòng vệ bổ sung; môi trường sản xuất cần tài khoản cơ sở dữ liệu chỉ đọc.",
   "shared.safety.readOnlyFunctionCall": "Gọi hàm SQL \"{fn}\" trên kết nối chỉ đọc — hàm SQL vẫn có thể gây tác dụng phụ nếu tài khoản cơ sở dữ liệu có quyền ghi. Môi trường sản xuất cần tài khoản cơ sở dữ liệu chỉ đọc.",
   "shared.safety.readOnlyBadgeFunction": "HÀM CHỈ ĐỌC",
-  "shared.safety.readOnlyBadgeNonSelect": "KHÔNG PHẢI SELECT"
+  "shared.safety.readOnlyBadgeNonSelect": "KHÔNG PHẢI SELECT",
+  "shared.logs.connectionFilterAria": "Lọc log theo kết nối",
+  "shared.logs.allConnections": "Tất cả kết nối",
+  "shared.logs.showDetails": "Chi tiết",
+  "shared.logs.hideDetails": "Ẩn",
+  "shared.logs.copyEntryTitle": "Sao chép dòng log kèm chi tiết chẩn đoán",
+  "shared.logs.detailStage": "Giai đoạn",
+  "shared.logs.detailConnection": "Kết nối",
+  "shared.logs.detailTarget": "Đích kết nối",
+  "shared.logs.detailCodes": "Mã lỗi",
+  "shared.logs.detailError": "Lỗi từ driver",
+  "shared.logs.detailInfo": "Chi tiết DB",
+  "shared.logs.detailHint": "Gợi ý DB",
+  "shared.logs.detailWhere": "Ngữ cảnh",
+  "shared.logs.detailCauses": "Chuỗi nguyên nhân",
+  "shared.logs.detailRemedy": "Gợi ý xử lý",
+  "shared.logs.detailStack": "Stack trace (đã ẩn thông tin nhạy cảm)"
 }

@@ -489,5 +489,21 @@
   "shared.safety.readOnlyNonSelect": "Ejecuta una sentencia que no es SELECT ({verb}) en una conexión de solo lectura — los controles del cliente son defensa en profundidad; en producción se requiere una cuenta de base de datos de solo lectura.",
   "shared.safety.readOnlyFunctionCall": "Invoca la función SQL \"{fn}\" en una conexión de solo lectura — las funciones SQL pueden producir efectos secundarios si la cuenta de base de datos tiene privilegios de escritura. En producción se requiere una cuenta de base de datos de solo lectura.",
   "shared.safety.readOnlyBadgeFunction": "FUNCIÓN SOLO LECTURA",
-  "shared.safety.readOnlyBadgeNonSelect": "NO SELECT"
+  "shared.safety.readOnlyBadgeNonSelect": "NO SELECT",
+  "shared.logs.connectionFilterAria": "Filtrar registros por conexión",
+  "shared.logs.allConnections": "Todas las conexiones",
+  "shared.logs.showDetails": "Detalles",
+  "shared.logs.hideDetails": "Ocultar",
+  "shared.logs.copyEntryTitle": "Copiar entrada de registro con detalles de diagnóstico",
+  "shared.logs.detailStage": "Etapa",
+  "shared.logs.detailConnection": "Conexión",
+  "shared.logs.detailTarget": "Destino",
+  "shared.logs.detailCodes": "Códigos de error",
+  "shared.logs.detailError": "Error del controlador",
+  "shared.logs.detailInfo": "Detalle",
+  "shared.logs.detailHint": "Sugerencia",
+  "shared.logs.detailWhere": "Contexto",
+  "shared.logs.detailCauses": "Cadena de causas",
+  "shared.logs.detailRemedy": "Solución sugerida",
+  "shared.logs.detailStack": "Traza de pila (credenciales ocultas)"
 }

@@ -489,5 +489,21 @@
   "shared.safety.readOnlyNonSelect": "읽기 전용 연결에서 SELECT가 아닌 문({verb})을 실행합니다 — 클라이언트 검사는 심층 방어용이며, 운영 환경에서는 읽기 전용 데이터베이스 계정이 필요합니다.",
   "shared.safety.readOnlyFunctionCall": "읽기 전용 연결에서 SQL 함수 \"{fn}\"을(를) 호출합니다 — 데이터베이스 계정에 쓰기 권한이 있으면 SQL 함수가 부작용을 일으킬 수 있습니다. 운영 환경에서는 읽기 전용 데이터베이스 계정이 필요합니다.",
   "shared.safety.readOnlyBadgeFunction": "읽기 전용 함수",
-  "shared.safety.readOnlyBadgeNonSelect": "비-SELECT"
+  "shared.safety.readOnlyBadgeNonSelect": "비-SELECT",
+  "shared.logs.connectionFilterAria": "연결별 로그 필터링",
+  "shared.logs.allConnections": "모든 연결",
+  "shared.logs.showDetails": "상세",
+  "shared.logs.hideDetails": "숨기기",
+  "shared.logs.copyEntryTitle": "진단 세부 정보가 포함된 로그 항목 복사",
+  "shared.logs.detailStage": "단계",
+  "shared.logs.detailConnection": "연결",
+  "shared.logs.detailTarget": "대상",
+  "shared.logs.detailCodes": "오류 코드",
+  "shared.logs.detailError": "드라이버 오류",
+  "shared.logs.detailInfo": "세부 정보",
+  "shared.logs.detailHint": "힌트",
+  "shared.logs.detailWhere": "컨텍스트",
+  "shared.logs.detailCauses": "원인 체인",
+  "shared.logs.detailRemedy": "해결 제안",
+  "shared.logs.detailStack": "스택 추적(자격 증명 마스킹됨)"
 }

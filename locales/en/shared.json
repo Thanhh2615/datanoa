@@ -489,5 +489,21 @@
   "shared.safety.readOnlyNonSelect": "Runs a non-SELECT statement ({verb}) on a Read-Only connection — client-side checks are defense-in-depth; production use requires a read-only database account.",
   "shared.safety.readOnlyFunctionCall": "Calls SQL function \"{fn}\" on a Read-Only connection — SQL functions can still have side effects if the database account has write privileges. Production use requires a read-only database account.",
   "shared.safety.readOnlyBadgeFunction": "READ-ONLY FUNCTION",
-  "shared.safety.readOnlyBadgeNonSelect": "NON-SELECT"
+  "shared.safety.readOnlyBadgeNonSelect": "NON-SELECT",
+  "shared.logs.connectionFilterAria": "Filter logs by connection",
+  "shared.logs.allConnections": "All connections",
+  "shared.logs.showDetails": "Details",
+  "shared.logs.hideDetails": "Hide",
+  "shared.logs.copyEntryTitle": "Copy log entry with diagnostic details",
+  "shared.logs.detailStage": "Stage",
+  "shared.logs.detailConnection": "Connection",
+  "shared.logs.detailTarget": "Target",
+  "shared.logs.detailCodes": "Error codes",
+  "shared.logs.detailError": "Driver error",
+  "shared.logs.detailInfo": "Detail",
+  "shared.logs.detailHint": "Hint",
+  "shared.logs.detailWhere": "Context",
+  "shared.logs.detailCauses": "Cause chain",
+  "shared.logs.detailRemedy": "Suggested fix",
+  "shared.logs.detailStack": "Stack trace (credentials redacted)"
 }

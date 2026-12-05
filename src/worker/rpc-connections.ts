@@ -32,6 +32,7 @@ import {
   validateD1EndpointUrl,
   validateLibsqlEndpointUrl,
 } from '../drivers/common/connection-uri'
+import { getDriverTestRawError } from '../drivers/common/driver'
 import { isByodDriverId, type DriverManager } from '../drivers/driver-manager'
 import { parseMssqlUrlBoolParam, parseMssqlUrlEncryptParam } from '../drivers/mssql/driver'
 import {
@@ -60,12 +61,16 @@ import {
   resolveLibsqlEndpointCandidate,
 } from '../drivers/common/ssh-hop-secrets'
 import type { WorkerSchemaMetadataCache } from './ai-sql-context'
+import { buildConnectionTargetSummary } from './error-diagnostics'
 import type { ErLayoutStateStore } from './er-layout-state-store'
 import type { SessionManager } from './session-manager'
 import type { SshHostKeyChallengeStore } from './ssh-host-key-challenge-store'
+import type { StudioTabRegistry } from './studio-tab-registry'
 import type { TableDisplayStateStore } from './table-display-state-store'
+import { isDiagnosticErrorLogged, logStructuredDiagnosticError } from './worker-logs'
 import {
   appendActionableTlsErrorHint,
+  cleanupConnectionStudioDocsOnDelete,
   clearPersistedSelectedSchema,
   clearUiDataCacheForConnection,
   createHostError,
@@ -76,8 +81,10 @@ import {
   getUiSessionSnapshot,
   listDirectoryForPicker,
   listWorkspaceScopesForUi,
+  migrateConnectionStudioDocsOnRename,
   normalizeOrcaWorkerError,
   normalizeSqliteProfile,
+  type StudioOpenIntentStore,
   readHostConfigBackup,
   sanitizeConnectionProfile,
   saveUiSessionSnapshot,
@@ -97,6 +104,8 @@ export interface ConnectionHandlersDeps {
   challengeStore?: SshHostKeyChallengeStore
   tableDisplayStateStore?: TableDisplayStateStore
   erLayoutStateStore?: ErLayoutStateStore
+  studioTabRegistry?: StudioTabRegistry
+  studioOpenIntents?: StudioOpenIntentStore
 }
 
 export interface ConnectionHandlersController {
@@ -1087,6 +1096,8 @@ export function registerConnectionHandlers({
   challengeStore,
   tableDisplayStateStore,
   erLayoutStateStore,
+  studioTabRegistry,
+  studioOpenIntents,
 }: ConnectionHandlersDeps): ConnectionHandlersController {
   const connectionsQueue = createSerializedQueue()
   const detectedCandidates = new Map<string, DetectedCandidateSecret>()
@@ -1254,10 +1265,12 @@ export function registerConnectionHandlers({
         return await fn()
       }
 
+      let previousProfile: ConnectionProfile | undefined
       const executeSaveMutation = async (): Promise<ConnectionProfile[]> => {
         const list = await sessionManager.getStoredConnections()
         const idx = list.findIndex((c) => c.id === id)
         const existing = idx >= 0 ? list[idx] : undefined
+        previousProfile = existing ? { ...existing } : undefined
         const sourceProfile = input.sourceConnectionId
           ? list.find((c) => c.id === input.sourceConnectionId)
           : undefined
@@ -1606,6 +1619,18 @@ export function registerConnectionHandlers({
             }
           })
         } catch (saveErr) {
+          logStructuredDiagnosticError(orca, {
+            source: 'Connection',
+            actionLabel: 'Save failed',
+            err: saveErr,
+            context: {
+              operation: 'connection.save',
+              connectionId: id,
+              connectionName: normalized.name,
+              driver: normalized.driver,
+              target: buildConnectionTargetSummary(normalized),
+            },
+          })
           await runStorageLocked(async () => {
             await restoreConnectionStorage(orca.storage, prevPrimaryStorage, prevLegacyStorage)
           })
@@ -1643,6 +1668,18 @@ export function registerConnectionHandlers({
       schemaCache?.invalidateConnection(id)
       await clearPersistedSelectedSchema(orca, id)
 
+      const savedProfile = nextList.find((c) => c.id === id)
+      if (studioTabRegistry && previousProfile && savedProfile) {
+        await migrateConnectionStudioDocsOnRename(
+          orca,
+          sessionManager,
+          studioTabRegistry,
+          studioOpenIntents,
+          previousProfile,
+          savedProfile
+        ).catch(() => {})
+      }
+
       orca.panels.post('connections.changed', { count: nextList.length })
       return { ok: true, id }
     })
@@ -1660,9 +1697,13 @@ export function registerConnectionHandlers({
         }
         return await fn()
       }
+      let deletedProfileName: string | undefined
+      let existedBeforeDelete = false
       const executeDeleteMutation = async (): Promise<ConnectionProfile[]> => {
         const list = await sessionManager.getStoredConnections()
         const existingTarget = list.find((c) => c.id === input.id)
+        existedBeforeDelete = Boolean(existingTarget)
+        deletedProfileName = existingTarget?.name
         const hopIds = (existingTarget?.sshJumpHosts ?? []).map((h) => h.hopId)
         const updated = list.filter((c) => c.id !== input.id)
         const prevPrimaryStorage = await orca.storage.get(SAVED_CONNECTIONS_STORAGE_KEY)
@@ -1679,6 +1720,18 @@ export function registerConnectionHandlers({
           })
           return updated
         } catch (delErr) {
+          logStructuredDiagnosticError(orca, {
+            source: 'Connection',
+            actionLabel: 'Delete failed',
+            err: delErr,
+            context: {
+              operation: 'connection.delete',
+              connectionId: input.id,
+              connectionName: deletedProfileName,
+              driver: existingTarget?.driver,
+              target: buildConnectionTargetSummary(existingTarget),
+            },
+          })
           await runStorageLocked(async () => {
             await restoreConnectionStorage(orca.storage, prevPrimaryStorage, prevLegacyStorage)
           })
@@ -1699,6 +1752,18 @@ export function registerConnectionHandlers({
       await clearUiDataCacheForConnection(input.id)
       await tableDisplayStateStore?.deleteByConnection(input.id).catch(() => {})
       await erLayoutStateStore?.deleteByConnection(input.id).catch(() => {})
+      if (
+        studioTabRegistry &&
+        (existedBeforeDelete ||
+          studioTabRegistry.findLiveTabsByConnectionAcrossWorkspaces(input.id).length > 0)
+      ) {
+        await cleanupConnectionStudioDocsOnDelete(
+          orca,
+          studioTabRegistry,
+          input.id,
+          deletedProfileName
+        ).catch(() => {})
+      }
 
       const validUpdated = updated.filter(
         (c) => c && typeof c.id === 'string' && c.id.length > 0 && !c.id.startsWith('ws_')
@@ -2094,18 +2159,36 @@ export function registerConnectionHandlers({
         sessionManager.getMcpProfileRevision(secretLookupId) !== testedRevision) {
       throw createHostError('conflict', 'Connection changed while preparing the test. Retry the test.')
     }
+    const testStartedAt = Date.now()
     try {
       const result = await sessionManager.testConnection(normalized, secret, extraSecrets)
       if (!result.ok) {
-        if (typeof result.message === 'string') {
-          const safeMsg = appendActionableTlsErrorHint(scrubCredentialsInText(result.message))
-          orca.log(`[Connection] Test failed (${normalized.driver}): ${safeMsg}`)
-          return {
-            ...result,
-            message: safeMsg,
-          }
+        const rawCause = getDriverTestRawError(result)
+        const safeMsg =
+          typeof result.message === 'string'
+            ? appendActionableTlsErrorHint(scrubCredentialsInText(result.message))
+            : 'Connection test failed'
+        if (!isDiagnosticErrorLogged(rawCause)) {
+          logStructuredDiagnosticError(orca, {
+            source: 'Connection',
+            actionLabel: 'Test failed',
+            err: rawCause ?? new Error(safeMsg),
+            context: {
+              operation: 'connection.test',
+              connectionId: normalized.id || undefined,
+              connectionName: normalized.name || undefined,
+              driver: normalized.driver,
+              target: buildConnectionTargetSummary(normalized),
+              durationMs: Date.now() - testStartedAt,
+            },
+          })
         }
-        orca.log(`[Connection] Test failed (${normalized.driver}): Connection test failed`)
+        return typeof result.message === 'string'
+          ? {
+              ...result,
+              message: safeMsg,
+            }
+          : result
       }
       return result
     } catch (err: unknown) {
@@ -2116,11 +2199,19 @@ export function registerConnectionHandlers({
       if (typeof errCode === 'string' && PASSTHROUGH_TEST_HOST_ERROR_CODES.has(errCode)) {
         const cleanedErr = scrubAndEnhanceWorkerError(err)
         if (errCode !== 'cancelled') {
-          const rawMsg =
-            cleanedErr instanceof Error ? cleanedErr.message : String(cleanedErr ?? errCode)
-          orca.log(
-            `[Connection] Test failed (${normalized.driver}, ${errCode}): ${scrubCredentialsInText(rawMsg)}`
-          )
+          logStructuredDiagnosticError(orca, {
+            source: 'Connection',
+            actionLabel: 'Test failed',
+            err,
+            context: {
+              operation: 'connection.test',
+              connectionId: normalized.id || undefined,
+              connectionName: normalized.name || undefined,
+              driver: normalized.driver,
+              target: buildConnectionTargetSummary(normalized),
+              durationMs: Date.now() - testStartedAt,
+            },
+          })
         }
         throw cleanedErr
       }
@@ -2130,7 +2221,19 @@ export function registerConnectionHandlers({
           : undefined
       const rawMsg = err instanceof Error ? err.message : String(err)
       const safeMsg = formatActionableWorkerErrorMessage(rawMsg || 'Connection test failed', err)
-      orca.log(`[Connection] Test failed (${normalized.driver}): ${safeMsg}`)
+      logStructuredDiagnosticError(orca, {
+        source: 'Connection',
+        actionLabel: 'Test failed',
+        err,
+        context: {
+          operation: 'connection.test',
+          connectionId: normalized.id || undefined,
+          connectionName: normalized.name || undefined,
+          driver: normalized.driver,
+          target: buildConnectionTargetSummary(normalized),
+          durationMs: Date.now() - testStartedAt,
+        },
+      })
       return {
         ok: false,
         message: safeMsg,
@@ -2516,12 +2619,13 @@ export function registerConnectionHandlers({
 
   registerHandler('ui.getSessionSnapshot', async (input) => {
     const surface = input?.surface === 'studio' ? 'studio' : 'panel'
-    return await getUiSessionSnapshot(orca, surface)
+    return await getUiSessionSnapshot(orca, surface, input?.scopeKey)
   })
 
   registerHandler('ui.saveSessionSnapshot', async (input) => {
     const surface = input?.surface === 'studio' ? 'studio' : 'panel'
     return await saveUiSessionSnapshot(orca, surface, {
+      scopeKey: input?.scopeKey,
       viewState: input?.viewState,
       dataCache: input?.dataCache,
     })

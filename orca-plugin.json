@@ -54,7 +54,7 @@
       "theme": "dark"
     }
   ],
-  "description": "Multi-engine database client & SQL studio for Orca: 12 built-in engines (PostgreSQL, MySQL, MariaDB, SQLite, CockroachDB, ClickHouse, MSSQL, Oracle, MongoDB, Redis, LibSQL/Turso, D1) + 7 BYOD drivers. Interactive ER diagrams, Visual EXPLAIN trees, Vim/custom keymaps, virtual grid & table designer, SSH tunnels/TLS, opt-in AI SQL Assistant (inline ghost completion & EXPLAIN analysis), and opt-in Local MCP Server.",
+  "description": "Database client & SQL studio for Orca: 12 built-in engines (PostgreSQL, MySQL, MariaDB, SQLite, CockroachDB, ClickHouse, MSSQL, Oracle, MongoDB, Redis, LibSQL/Turso, D1) + 7 BYOD. ER diagrams, Visual EXPLAIN, grid, table designer, Vim, SSH/TLS, AI SQL Assistant (inline ghost completion) & Local MCP.",
   "engines": {
     "orca": ">=1.4.248"
   },

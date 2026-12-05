@@ -1530,5 +1530,11 @@
   "studio.cap.truncateUnsupported": "Truncate is not supported for this database engine",
   "studio.cap.dropUnsupported": "Drop is not supported for this database engine",
   "studio.cap.sqlWriteExportUnsupported": "SQL INSERT/UPDATE export is not supported for this database engine",
-  "studio.cap.sqlLiteralCopyUnsupported": "SQL literal / IN list copy is not supported for this database engine"
+  "studio.cap.sqlLiteralCopyUnsupported": "SQL literal / IN list copy is not supported for this database engine",
+  "studio.status.openStudioFailed": "Unable to open Studio tab for this connection.",
+  "studio.tab.duplicateTargetFocused": "Already open in tab \"{name}\" for the same database — focused that tab.",
+  "studio.tab.focusActiveTab": "Switch to active tab",
+  "studio.tab.renamedNotice": "This connection was renamed to \"{name}\" and opened in a new tab. You can safely close this old tab.",
+  "studio.tab.deletedNotice": "This connection has been deleted. You can close this tab.",
+  "studio.tab.duplicateGuardNotice": "This database connection is already open in tab \"{name}\" in this workspace. Duplicate tabs are disabled to prevent conflicts."
 }

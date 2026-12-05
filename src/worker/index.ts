@@ -14,11 +14,18 @@ import { registerQueryAndTxHandlers } from './rpc-query-tx'
 import { SchemaCatalog } from './schema-catalog'
 import { SessionManager } from './session-manager'
 import { SshHostKeyChallengeStore } from './ssh-host-key-challenge-store'
+import { StudioTabRegistry } from './studio-tab-registry'
 import { TableDisplayStateStore } from './table-display-state-store'
 import { TxOwnershipController } from './tx-ownership'
+import {
+  computePhysicalTargetKey,
+  doesManagedDocPathMatchProfile,
+  normalizeManagedStudioDocPath,
+} from './connection-identity'
 import { createLoggedOrcaApi, registerLogHandlers, WorkerLogBuffer } from './worker-logs'
 import {
   claimStudioOpenIntentForPanel,
+  cleanupSupersededDocIfUnused,
   clearInMemoryUiSessionSnapshots,
   clearUiDataCacheForConnection,
   createQueryRuntimeTracker,
@@ -26,10 +33,12 @@ import {
   createStudioOpenIntentStore,
   fitResponseWithinOrcaIpcLimit,
   flushHostConfigBackupWrites,
+  isLegacyStudioDocPath,
   isStudioOpenIntentAliasCurrent,
   normalizeOrcaWorkerError,
   openStudioDocumentInOrca,
   readStudioOpenIntentForPanel,
+  resolveWorkspaceManagedDocPathByKey,
   type WorkerRegisterHandler,
 } from './worker-utils'
 
@@ -62,6 +71,7 @@ let prevTeardownPromise: Promise<void> = Promise.resolve()
 let activationGeneration = 0
 const queryTracker = createQueryRuntimeTracker()
 const studioOpenIntents = createStudioOpenIntentStore()
+const studioTabRegistry = new StudioTabRegistry()
 
 function captureAndResetWorkerHandles() {
   const prev = {
@@ -170,6 +180,9 @@ export default function activate(rawOrca: OrcaWorkerApi): void {
     handler: (input: never, ctx: PanelRequestContext) => unknown
   ) => {
     return rawHandle(name as never, async (input: unknown, ctx: PanelRequestContext) => {
+      if (ctx?.panel?.surface === 'editor' && ctx.panel.id) {
+        studioTabRegistry.touchPanel(ctx.panel.id)
+      }
       try {
         const res = await handler(input as never, ctx)
         return fitResponseWithinOrcaIpcLimit(sanitizeJsonPayload(res)) as never
@@ -233,6 +246,8 @@ export default function activate(rawOrca: OrcaWorkerApi): void {
     challengeStore,
     tableDisplayStateStore,
     erLayoutStateStore,
+    studioTabRegistry,
+    studioOpenIntents,
   })
   registerDataAndSchemaHandlers({
     orca,
@@ -259,7 +274,256 @@ export default function activate(rawOrca: OrcaWorkerApi): void {
   const consumeStudioNavToken = createStudioNavTokenConsumer(orca)
   registerLogHandlers(registerHandler, logBuffer)
   registerHandler('studio.open', async (input) => {
-    return await openStudioDocumentInOrca(orca, input, sessionManager, studioOpenIntents)
+    return await openStudioDocumentInOrca(
+      orca,
+      input,
+      sessionManager,
+      studioOpenIntents,
+      studioTabRegistry
+    )
+  })
+  registerHandler('studio.registerTab', async (input, ctx) => {
+    if (ctx?.panel?.surface !== 'editor' || !ctx.panel.id) {
+      return { ok: true as const, status: 'active' as const }
+    }
+    const workspaceId = typeof input?.workspaceId === 'string' ? input.workspaceId.trim() : ''
+    const rawDocPath = typeof input?.docPath === 'string' ? input.docPath.trim() : ''
+    const documentKey = typeof input?.documentKey === 'string' ? input.documentKey.trim() : ''
+    const connectionId = typeof input?.connectionId === 'string' ? input.connectionId.trim() : ''
+    const isManagedDoc = Boolean(input?.isManagedDoc)
+
+    if (documentKey) {
+      const superseded = studioTabRegistry.getSupersededRecord(documentKey)
+      if (superseded) {
+        return {
+          ok: true as const,
+          status: 'superseded' as const,
+          activeDocPath: superseded.newDocPath,
+          activeConnectionId: superseded.connectionId,
+          activeConnectionName: superseded.newConnectionName,
+          reason: 'renamed' as const,
+        }
+      }
+    }
+
+    // Authoritatively resolve the real `.datanoa/<name>.datanoa` path from storage/disk by
+    // unique `documentKey` first, because Orca's sandboxed `orca/frame` API does not expose file
+    // paths to custom editor iframes. Only fall back to client-supplied path when unknown on disk.
+    const authoritativeDocPath =
+      workspaceId && documentKey
+        ? await resolveWorkspaceManagedDocPathByKey(orca, workspaceId, documentKey)
+        : ''
+    const docPath = authoritativeDocPath || normalizeManagedStudioDocPath(rawDocPath)
+
+    if (!workspaceId || !connectionId || !isManagedDoc || !docPath) {
+      return { ok: true as const, status: 'active' as const }
+    }
+
+    const profile = await sessionManager.findProfile(connectionId)
+    if (!profile || studioTabRegistry.isConnectionDeleted(connectionId)) {
+      studioTabRegistry.unregisterByPanel(ctx.panel.id)
+      return {
+        ok: true as const,
+        status: 'deleted' as const,
+        reason: 'deleted' as const,
+      }
+    }
+
+    const incomingIsNamedTab = !isLegacyStudioDocPath(docPath)
+
+    // Reject stale pre-rename tabs (e.g. `.datanoa/redis.datanoa` after connection renamed to `av`)
+    // so they never hijack StudioTabRegistry or get refocused from Side Panel.
+    if (incomingIsNamedTab && !doesManagedDocPathMatchProfile(docPath, profile)) {
+      studioTabRegistry.unregisterByPanel(ctx.panel.id)
+      const existingCurrent = studioTabRegistry.findLiveTabByConnection(
+        workspaceId,
+        connectionId,
+        ctx.panel.id
+      )
+      return {
+        ok: true as const,
+        status: 'superseded' as const,
+        activeDocPath: existingCurrent?.docPath || undefined,
+        activeConnectionId: connectionId,
+        activeConnectionName: profile.name,
+        reason: 'renamed' as const,
+      }
+    }
+
+    // Perform duplicate checks + registration synchronously in one JS turn (zero await between
+    // check and register) so concurrent studio.registerTab calls cannot race and both become active.
+    const existingSameConn = studioTabRegistry.findLiveTabByConnection(
+      workspaceId,
+      connectionId,
+      ctx.panel.id
+    )
+    if (existingSameConn) {
+      const safeExistingPath = normalizeManagedStudioDocPath(existingSameConn.docPath)
+      if (incomingIsNamedTab && isLegacyStudioDocPath(safeExistingPath)) {
+        studioTabRegistry.markTabsSuperseded(
+          workspaceId,
+          existingSameConn.connectionId,
+          safeExistingPath,
+          docPath,
+          profile.name
+        )
+        try {
+          orca.panels?.post?.('studio.tabSuperseded', {
+            workspaceId,
+            connectionId: existingSameConn.connectionId,
+            oldDocPath: safeExistingPath,
+            oldDocumentKey: existingSameConn.documentKey,
+            newDocPath: docPath,
+            newConnectionName: profile.name,
+          })
+        } catch {
+          // Optional event bus
+        }
+      } else {
+        if (safeExistingPath) {
+          try {
+            await orca.host.call('editor.open', {
+              workspaceId,
+              path: safeExistingPath,
+            })
+          } catch {
+            // Best-effort focus original tab
+          }
+        }
+        return {
+          ok: true as const,
+          status: 'duplicate' as const,
+          activeDocPath: safeExistingPath || undefined,
+          activeConnectionId: existingSameConn.connectionId,
+          activeConnectionName: profile.name,
+          reason: 'same-connection' as const,
+        }
+      }
+    }
+
+    const physicalTargetKey = computePhysicalTargetKey(profile)
+    const existingSameTarget = physicalTargetKey
+      ? studioTabRegistry.findLiveTabByPhysicalTarget(
+          workspaceId,
+          physicalTargetKey,
+          ctx.panel.id
+        )
+      : null
+    if (existingSameTarget) {
+      const safeTargetPath = normalizeManagedStudioDocPath(existingSameTarget.docPath)
+      if (incomingIsNamedTab && isLegacyStudioDocPath(safeTargetPath)) {
+        studioTabRegistry.markTabsSuperseded(
+          workspaceId,
+          existingSameTarget.connectionId,
+          safeTargetPath,
+          docPath,
+          profile.name
+        )
+        try {
+          orca.panels?.post?.('studio.tabSuperseded', {
+            workspaceId,
+            connectionId: existingSameTarget.connectionId,
+            oldDocPath: safeTargetPath,
+            oldDocumentKey: existingSameTarget.documentKey,
+            newDocPath: docPath,
+            newConnectionName: profile.name,
+          })
+        } catch {
+          // Optional event bus
+        }
+      } else {
+        const existingProfile = await sessionManager.findProfile(existingSameTarget.connectionId)
+        if (safeTargetPath) {
+          try {
+            await orca.host.call('editor.open', {
+              workspaceId,
+              path: safeTargetPath,
+            })
+          } catch {
+            // Best-effort focus original tab
+          }
+        }
+        return {
+          ok: true as const,
+          status: 'duplicate' as const,
+          activeDocPath: safeTargetPath || undefined,
+          activeConnectionId: existingSameTarget.connectionId,
+          activeConnectionName: existingProfile?.name || existingSameTarget.connectionId,
+          reason: 'same-target' as const,
+        }
+      }
+    }
+
+    studioTabRegistry.register({
+      panelId: ctx.panel.id,
+      workspaceId,
+      docPath,
+      documentKey: documentKey || ctx.panel.id,
+      connectionId,
+      physicalTargetKey,
+      isManagedDoc,
+    })
+    return {
+      ok: true as const,
+      status: 'active' as const,
+      activeDocPath: docPath,
+      activeConnectionId: connectionId,
+      activeConnectionName: profile.name,
+    }
+  })
+  registerHandler('studio.heartbeatTab', async (input, ctx) => {
+    if (ctx?.panel?.surface !== 'editor' || !ctx.panel.id) {
+      return { ok: true, status: 'active' as const }
+    }
+    const documentKey = typeof input?.documentKey === 'string' ? input.documentKey.trim() : ''
+    const connectionId = typeof input?.connectionId === 'string' ? input.connectionId.trim() : ''
+    if (documentKey) {
+      const superseded = studioTabRegistry.getSupersededRecord(documentKey)
+      if (superseded) {
+        return {
+          ok: true,
+          status: 'superseded' as const,
+          activeDocPath: superseded.newDocPath,
+          activeConnectionName: superseded.newConnectionName,
+        }
+      }
+    }
+    if (connectionId && studioTabRegistry.isConnectionDeleted(connectionId)) {
+      studioTabRegistry.unregisterByPanel(ctx.panel.id)
+      return { ok: true, status: 'deleted' as const }
+    }
+    const liveTab = studioTabRegistry.getTabByPanel(ctx.panel.id)
+    if (liveTab && connectionId) {
+      const profile = await sessionManager.findProfile(connectionId)
+      if (!profile) {
+        studioTabRegistry.unregisterByPanel(ctx.panel.id)
+        return { ok: true, status: 'deleted' as const }
+      }
+      if (!isLegacyStudioDocPath(liveTab.docPath) && !doesManagedDocPathMatchProfile(liveTab.docPath, profile)) {
+        studioTabRegistry.unregisterByPanel(ctx.panel.id)
+        return {
+          ok: true,
+          status: 'superseded' as const,
+          activeConnectionName: profile.name,
+        }
+      }
+    }
+    studioTabRegistry.touchPanel(ctx.panel.id)
+    return { ok: true, status: 'active' as const }
+  })
+  registerHandler('studio.unregisterTab', async (input, ctx) => {
+    if (ctx?.panel?.surface === 'editor' && ctx.panel.id) {
+      const prevTab = studioTabRegistry.getTabByPanel(ctx.panel.id)
+      studioTabRegistry.unregisterByPanel(ctx.panel.id)
+      const docKey =
+        prevTab?.documentKey ||
+        (typeof input?.documentKey === 'string' ? input.documentKey.trim() : '')
+      const superseded = studioTabRegistry.consumeSupersededForPanel(ctx.panel.id, docKey || undefined)
+      if (superseded) {
+        await cleanupSupersededDocIfUnused(orca, studioTabRegistry, superseded)
+      }
+    }
+    return { ok: true as const }
   })
   registerHandler('studio.readOpenIntent', async (input, ctx) => {
     const query = input ?? {}
@@ -282,12 +546,12 @@ export default function activate(rawOrca: OrcaWorkerApi): void {
 
   orca.commands.register('datanoa.openSqliteFile', async () => {
     orca.log('Datanoa: openSqliteFile command invoked')
-    await openStudioDocumentInOrca(orca, undefined, sessionManager, studioOpenIntents)
+    await openStudioDocumentInOrca(orca, undefined, sessionManager, studioOpenIntents, studioTabRegistry)
   })
 
   orca.commands.register('datanoa.newQuery', async () => {
     orca.log('Datanoa: newQuery command invoked')
-    await openStudioDocumentInOrca(orca, undefined, sessionManager, studioOpenIntents)
+    await openStudioDocumentInOrca(orca, undefined, sessionManager, studioOpenIntents, studioTabRegistry)
   })
 }
 
@@ -296,6 +560,7 @@ export async function deactivate(): Promise<void> {
   const prevHandles = captureAndResetWorkerHandles()
   queryTracker.clear()
   studioOpenIntents.clear()
+  studioTabRegistry.clear()
   clearInMemoryUiSessionSnapshots()
   prevTeardownPromise = prevTeardownPromise
     .then(() => disposeCapturedHandles(prevHandles))

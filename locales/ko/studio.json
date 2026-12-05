@@ -1530,5 +1530,11 @@
   "studio.cap.truncateUnsupported": "이 데이터베이스 엔진에서는 Truncate가 지원되지 않습니다",
   "studio.cap.dropUnsupported": "이 데이터베이스 엔진에서는 Drop이 지원되지 않습니다",
   "studio.cap.sqlWriteExportUnsupported": "이 데이터베이스 엔진에서는 SQL INSERT/UPDATE 내보내기가 지원되지 않습니다",
-  "studio.cap.sqlLiteralCopyUnsupported": "이 데이터베이스 엔진에서는 SQL 리터럴 / IN 목록 복사가 지원되지 않습니다"
+  "studio.cap.sqlLiteralCopyUnsupported": "이 데이터베이스 엔진에서는 SQL 리터럴 / IN 목록 복사가 지원되지 않습니다",
+  "studio.status.openStudioFailed": "이 연결의 Studio 탭을 열 수 없습니다.",
+  "studio.tab.duplicateTargetFocused": "동일한 데이터베이스가 탭 \"{name}\"에 이미 열려 있어 해당 탭으로 이동했습니다.",
+  "studio.tab.focusActiveTab": "활성 탭으로 이동",
+  "studio.tab.renamedNotice": "이 연결의 이름이 \"{name}\"(으)로 변경되어 새 탭에서 열렸습니다. 이 이전 탭은 닫으셔도 됩니다.",
+  "studio.tab.deletedNotice": "이 연결은 삭제되었습니다. 이 탭을 닫으셔도 됩니다.",
+  "studio.tab.duplicateGuardNotice": "이 데이터베이스 연결은 이 워크스페이스의 \"{name}\" 탭에 이미 열려 있습니다. 충돌 방지를 위해 중복 탭이 비활성화되었습니다."
 }

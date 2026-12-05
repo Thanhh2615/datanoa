@@ -489,5 +489,21 @@
   "shared.safety.readOnlyNonSelect": "読み取り専用接続で SELECT 以外の文（{verb}）を実行します — クライアント側の検査は多層防御であり、本番環境では読み取り専用権限のデータベースアカウントが必要です。",
   "shared.safety.readOnlyFunctionCall": "読み取り専用接続で SQL 関数「{fn}」を呼び出します — データベースアカウントに書き込み権限がある場合、SQL 関数が副作用を起こす可能性があります。本番環境では読み取り専用アカウントが必要です。",
   "shared.safety.readOnlyBadgeFunction": "読み取り専用・関数",
-  "shared.safety.readOnlyBadgeNonSelect": "非 SELECT"
+  "shared.safety.readOnlyBadgeNonSelect": "非 SELECT",
+  "shared.logs.connectionFilterAria": "接続別にログを絞り込む",
+  "shared.logs.allConnections": "すべての接続",
+  "shared.logs.showDetails": "詳細",
+  "shared.logs.hideDetails": "閉じる",
+  "shared.logs.copyEntryTitle": "診断詳細を含むログ行をコピー",
+  "shared.logs.detailStage": "フェーズ",
+  "shared.logs.detailConnection": "接続",
+  "shared.logs.detailTarget": "接続先",
+  "shared.logs.detailCodes": "エラーコード",
+  "shared.logs.detailError": "ドライバーエラー",
+  "shared.logs.detailInfo": "詳細情報",
+  "shared.logs.detailHint": "ヒント",
+  "shared.logs.detailWhere": "コンテキスト",
+  "shared.logs.detailCauses": "原因チェーン",
+  "shared.logs.detailRemedy": "対処のヒント",
+  "shared.logs.detailStack": "スタックトレース（認証情報はマスク済み）"
 }

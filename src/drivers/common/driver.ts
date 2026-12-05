@@ -534,6 +534,22 @@ function extractTlsErrorCode(err: unknown): string | undefined {
   return undefined
 }
 
+const driverTestRawErrors = new WeakMap<object, unknown>()
+
+export function attachDriverTestRawError<T extends { ok: boolean; message?: string }>(
+  result: T,
+  err: unknown
+): T {
+  if (result && typeof result === 'object' && err !== undefined) {
+    driverTestRawErrors.set(result, err)
+  }
+  return result
+}
+
+export function getDriverTestRawError(result: unknown): unknown {
+  return result && typeof result === 'object' ? driverTestRawErrors.get(result) : undefined
+}
+
 export async function runDriverConnectionTest(
   createSession: () => Promise<IDatabaseSession>,
   formatError: (err: unknown) => string
@@ -544,16 +560,23 @@ export async function runDriverConnectionTest(
     session = await createSession()
     result = await session.test()
     if (!result.ok && typeof result.message === 'string') {
+      const rawCause = getDriverTestRawError(result)
       result = {
         ...result,
         message: appendActionableTlsErrorHint(result.message),
       }
+      if (rawCause !== undefined) {
+        attachDriverTestRawError(result, rawCause)
+      }
     }
   } catch (err: unknown) {
-    result = {
-      ok: false,
-      message: appendActionableTlsErrorHint(formatError(err), extractTlsErrorCode(err)),
-    }
+    result = attachDriverTestRawError(
+      {
+        ok: false,
+        message: appendActionableTlsErrorHint(formatError(err), extractTlsErrorCode(err)),
+      },
+      err
+    )
   } finally {
     if (session) {
       await session.close().catch(() => {})

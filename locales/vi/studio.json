@@ -1530,5 +1530,11 @@
   "studio.cap.truncateUnsupported": "Truncate không được hỗ trợ cho hệ quản trị cơ sở dữ liệu này",
   "studio.cap.dropUnsupported": "Drop không được hỗ trợ cho hệ quản trị cơ sở dữ liệu này",
   "studio.cap.sqlWriteExportUnsupported": "Xuất SQL INSERT/UPDATE không được hỗ trợ cho hệ quản trị cơ sở dữ liệu này",
-  "studio.cap.sqlLiteralCopyUnsupported": "Sao chép giá trị SQL / danh sách IN không được hỗ trợ cho hệ quản trị cơ sở dữ liệu này"
+  "studio.cap.sqlLiteralCopyUnsupported": "Sao chép giá trị SQL / danh sách IN không được hỗ trợ cho hệ quản trị cơ sở dữ liệu này",
+  "studio.status.openStudioFailed": "Không thể mở tab Studio cho kết nối này.",
+  "studio.tab.duplicateTargetFocused": "Kết nối tới cùng cơ sở dữ liệu này đang mở ở tab \"{name}\" — đã chuyển sang tab đó.",
+  "studio.tab.focusActiveTab": "Chuyển sang tab đang hoạt động",
+  "studio.tab.renamedNotice": "Kết nối này đã đổi tên thành \"{name}\" và được mở ở tab mới. Bạn có thể đóng tab cũ này.",
+  "studio.tab.deletedNotice": "Kết nối này đã bị xóa. Bạn có thể đóng tab này.",
+  "studio.tab.duplicateGuardNotice": "Kết nối cơ sở dữ liệu này đang mở sẵn ở tab \"{name}\" trong workspace này. Tab trùng lặp đã bị khóa để tránh xung đột."
 }

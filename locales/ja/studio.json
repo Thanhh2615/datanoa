@@ -1530,5 +1530,11 @@
   "studio.cap.truncateUnsupported": "このデータベースエンジンでは Truncate はサポートされていません",
   "studio.cap.dropUnsupported": "このデータベースエンジンでは Drop はサポートされていません",
   "studio.cap.sqlWriteExportUnsupported": "このデータベースエンジンでは SQL INSERT/UPDATE エクスポートはサポートされていません",
-  "studio.cap.sqlLiteralCopyUnsupported": "このデータベースエンジンでは SQL リテラル / IN リストのコピーはサポートされていません"
+  "studio.cap.sqlLiteralCopyUnsupported": "このデータベースエンジンでは SQL リテラル / IN リストのコピーはサポートされていません",
+  "studio.status.openStudioFailed": "この接続の Studio タブを開けませんでした。",
+  "studio.tab.duplicateTargetFocused": "同じデータベースのタブ「{name}」がすでに開いているため切り替えました。",
+  "studio.tab.focusActiveTab": "アクティブなタブへ移動",
+  "studio.tab.renamedNotice": "この接続は「{name}」に名前変更され、新しいタブで開かれました。この古いタブは閉じて問題ありません。",
+  "studio.tab.deletedNotice": "この接続は削除されました。このタブを閉じてください。",
+  "studio.tab.duplicateGuardNotice": "このデータベース接続はこのワークスペース内のタブ「{name}」ですでに開かれています。競合防止のため重複タブは無効化されています。"
 }

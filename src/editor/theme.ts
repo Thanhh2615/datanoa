@@ -4475,6 +4475,78 @@ export const EDITOR_BASE_STYLE = `
       grid-template-columns: 1fr;
     }
   }
+
+  .datanoa-tab-lifecycle-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+    background: rgba(245, 158, 11, 0.14);
+    color: var(--text, #f4f4f5);
+    font-size: 12px;
+    line-height: 1.4;
+    flex-shrink: 0;
+  }
+
+  .datanoa-tab-lifecycle-banner[data-kind="deleted"] {
+    background: rgba(239, 68, 68, 0.14);
+  }
+
+  .datanoa-tab-lifecycle-banner[data-kind="duplicate"] {
+    background: rgba(59, 130, 246, 0.14);
+  }
+
+  .datanoa-tab-lifecycle-banner-msg {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .datanoa-tab-lifecycle-banner-btn {
+    padding: 4px 10px;
+    border-radius: 5px;
+    border: 1px solid var(--border-strong, var(--border, rgba(255, 255, 255, 0.2)));
+    background: var(--raised, rgba(255, 255, 255, 0.08));
+    color: inherit;
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .datanoa-tab-lifecycle-banner-btn:hover {
+    background: var(--hover, rgba(255, 255, 255, 0.15));
+  }
+
+  html.light .datanoa-tab-lifecycle-banner,
+  body.light .datanoa-tab-lifecycle-banner {
+    border-bottom-color: var(--border, rgba(15, 23, 42, 0.12));
+    background: rgba(245, 158, 11, 0.12);
+    color: var(--text, #09090b);
+  }
+
+  html.light .datanoa-tab-lifecycle-banner[data-kind="deleted"],
+  body.light .datanoa-tab-lifecycle-banner[data-kind="deleted"] {
+    background: rgba(220, 38, 38, 0.1);
+  }
+
+  html.light .datanoa-tab-lifecycle-banner[data-kind="duplicate"],
+  body.light .datanoa-tab-lifecycle-banner[data-kind="duplicate"] {
+    background: rgba(37, 99, 235, 0.1);
+  }
+
+  html.light .datanoa-tab-lifecycle-banner-btn,
+  body.light .datanoa-tab-lifecycle-banner-btn {
+    border-color: var(--border-strong, rgba(15, 23, 42, 0.18));
+    background: var(--raised, rgba(15, 23, 42, 0.05));
+    color: var(--text, #09090b);
+  }
+
+  html.light .datanoa-tab-lifecycle-banner-btn:hover,
+  body.light .datanoa-tab-lifecycle-banner-btn:hover {
+    background: var(--hover, rgba(15, 23, 42, 0.1));
+  }
 `
 
 export const EDITOR_STYLE = `${EDITOR_BASE_STYLE}

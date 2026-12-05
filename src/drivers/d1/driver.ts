@@ -36,6 +36,7 @@ import {
   buildCombinedAbortSignal,
   createUnsupportedTransactionError,
   createUnsupportedTransactionState,
+  attachDriverTestRawError,
   formatHttpRateLimitMessage,
   runDriverConnectionTest,
   sanitizeHttpRetryAfter,
@@ -1118,12 +1119,15 @@ export class D1Session implements IDatabaseSession {
       await this.execute('SELECT 1;')
       return { ok: true, message: 'Cloudflare D1 connection valid' }
     } catch (err: unknown) {
-      return {
-        ok: false,
-        message:
-          scrubDriverErrorText(err instanceof Error ? err.message : '') ||
-          'Failed to connect to Cloudflare D1',
-      }
+      return attachDriverTestRawError(
+        {
+          ok: false,
+          message:
+            scrubDriverErrorText(err instanceof Error ? err.message : '') ||
+            'Failed to connect to Cloudflare D1',
+        },
+        err
+      )
     }
   }
 

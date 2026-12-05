@@ -1530,5 +1530,11 @@
   "studio.cap.truncateUnsupported": "Truncate no es compatible con este motor de base de datos",
   "studio.cap.dropUnsupported": "Drop no es compatible con este motor de base de datos",
   "studio.cap.sqlWriteExportUnsupported": "La exportación de SQL INSERT/UPDATE no es compatible con este motor de base de datos",
-  "studio.cap.sqlLiteralCopyUnsupported": "La copia de literales SQL / lista IN no es compatible con este motor de base de datos"
+  "studio.cap.sqlLiteralCopyUnsupported": "La copia de literales SQL / lista IN no es compatible con este motor de base de datos",
+  "studio.status.openStudioFailed": "No se pudo abrir la pestaña de Studio para esta conexión.",
+  "studio.tab.duplicateTargetFocused": "Ya hay una pestaña \"{name}\" abierta para la misma base de datos; se enfocó esa pestaña.",
+  "studio.tab.focusActiveTab": "Ir a la pestaña activa",
+  "studio.tab.renamedNotice": "Esta conexión cambió de nombre a \"{name}\" y se abrió en una nueva pestaña. Puedes cerrar esta pestaña anterior.",
+  "studio.tab.deletedNotice": "Esta conexión ha sido eliminada. Puedes cerrar esta pestaña.",
+  "studio.tab.duplicateGuardNotice": "Esta conexión ya está abierta en la pestaña \"{name}\" de este espacio de trabajo. Las pestañas duplicadas están deshabilitadas para evitar conflictos."
 }

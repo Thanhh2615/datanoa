@@ -936,10 +936,12 @@ export class DatanoaStudioEditor {
   })
   private readonly snapshotCoalescer = createSessionSnapshotCoalescer((patch, meta) => {
     if (typeof window === 'undefined' || !window.orca?.plugin?.request) return
+    if (this.tabLifecycleBannerState) return
     const priority = meta?.sync ? 'bypass' : 'background'
+    const scopeKey = this.getSessionScopeKey()
     return this.requestPlugin(
       'ui.saveSessionSnapshot',
-      { surface: 'studio', ...patch },
+      { surface: 'studio', ...(scopeKey ? { scopeKey } : {}), ...patch },
       { priority }
     ).catch(() => {})
   })
@@ -967,6 +969,18 @@ export class DatanoaStudioEditor {
   private workspaceScopeRefreshSeq = 0
   private boundWorkspaceScope = ''
   private boundDocumentKey: string | null = null
+  private boundConnectionId: string | null = null
+  private boundDocPath: string | null = null
+  private tabLifecycleBannerState: {
+    kind: 'superseded' | 'deleted' | 'duplicate'
+    message: string
+    targetConnectionId?: string
+    targetConnectionName?: string
+  } | null = null
+  private tabLifecycleBannerEl: HTMLElement | null = null
+  private tabHeartbeatTimer: ReturnType<typeof setInterval> | null = null
+  private tabVisibilityCleanup: (() => void) | null = null
+  private lastRegisteredTabKey = ''
   private documentRevision = 0
   private documentIdentityRevision = 0
   private hasEditedDocumentSql = false
@@ -1114,8 +1128,17 @@ export class DatanoaStudioEditor {
     this.activeTimerStops.clear()
   }
 
+  private getSessionScopeKey(): string | undefined {
+    if (typeof this.boundConnectionId === 'string' && this.boundConnectionId.trim()) {
+      return this.boundConnectionId.trim()
+    }
+    return undefined
+  }
+
   private readLocalStudioViewState(): StudioPersistedViewState | null {
-    return readLocalStudioViewState()
+    const scopeKey =
+      typeof this.getSessionScopeKey === 'function' ? this.getSessionScopeKey() : undefined
+    return readLocalStudioViewState(scopeKey)
   }
 
   private recordSelectedSchema(connectionId: string, schema: string, explicit: boolean): void {
@@ -1731,12 +1754,13 @@ export class DatanoaStudioEditor {
   }
 
   private restoreStudioViewStateFromLocal(): void {
+    const scopeKey = this.getSessionScopeKey()
     const saved = this.readLocalStudioViewState()
     if (saved) {
       this.hasRestoredLocalViewState = true
       this.applyRestoredStudioViewState(saved)
     }
-    const warm = readLocalStudioWarmCache()
+    const warm = readLocalStudioWarmCache(scopeKey)
     if (warm) {
       this.hydrateWarmCacheIntoDom(warm)
     }
@@ -1829,7 +1853,9 @@ export class DatanoaStudioEditor {
     )
   }
 
-  private isManagedStudioDocument(hasMetadataHeaders: boolean): boolean {
+  private isManagedStudioDocument(
+    hasMetadataHeaders = this.preservedMetadataLines.length > 0 || Boolean(this.boundDocumentKey)
+  ): boolean {
     const docPath = this.getLocalDocumentPathSync().toLowerCase()
     if (docPath.endsWith('.datanoa')) return true
     if (docPath.endsWith('.sql')) return false
@@ -1886,7 +1912,9 @@ export class DatanoaStudioEditor {
         }
       })(),
     }
-    writeStudioViewStateSnapshot(snapshot)
+    if (this.tabLifecycleBannerState) return
+    const scopeKey = this.getSessionScopeKey()
+    writeStudioViewStateSnapshot(snapshot, scopeKey)
     const workerViewState: StudioPersistedViewState = { ...snapshot }
     if (this.utf8ByteLength(workerViewState) > 200_000) {
       delete workerViewState.consoleTabs
@@ -1932,7 +1960,7 @@ export class DatanoaStudioEditor {
   }
 
   private saveStudioDataCache(): void {
-    if (this.isDestroyed || typeof window === 'undefined') return
+    if (this.isDestroyed || this.tabLifecycleBannerState || typeof window === 'undefined') return
     if (
       !this.hasRestoredBootState &&
       !this.hasRestoredLocalViewState &&
@@ -1980,7 +2008,7 @@ export class DatanoaStudioEditor {
         pageData: null,
         lastSqlResult: null,
       }
-      writeLocalStudioWarmCache(cachePayload)
+      writeLocalStudioWarmCache(cachePayload, this.getSessionScopeKey())
 
       const workerPayload: Record<string, unknown> = {
         ...cachePayload,
@@ -2029,6 +2057,22 @@ export class DatanoaStudioEditor {
     }
   }
 
+  private static readonly LIFECYCLE_GUARDED_WRITE_RPCS: ReadonlySet<string> = new Set([
+    'query.run',
+    'query.explain',
+    'data.applyChanges',
+    'data.updateCell',
+    'data.copyImport.open',
+    'data.copyImport.write',
+    'data.copyImport.commit',
+    'tx.begin',
+    'tx.commit',
+    'schema.alterTable',
+    'schema.createTable',
+    'schema.dropTable',
+    'schema.truncateTable',
+  ])
+
   private async requestPlugin<T = unknown>(
     name: string,
     input?: Record<string, unknown>,
@@ -2039,6 +2083,13 @@ export class DatanoaStudioEditor {
       maxRetries?: number
     }
   ): Promise<T> {
+    if (
+      this.tabLifecycleBannerState &&
+      DatanoaStudioEditor.LIFECYCLE_GUARDED_WRITE_RPCS.has(name)
+    ) {
+      this.updateStatus(this.tabLifecycleBannerState.message)
+      throw new Error(this.tabLifecycleBannerState.message)
+    }
     if (typeof window === 'undefined' || !window.orca?.plugin?.request) {
       throw new Error(t('studio.conn.orcaBridgeUnavailable'))
     }
@@ -2255,6 +2306,19 @@ export class DatanoaStudioEditor {
     dom.connSelectEl.addEventListener('change', () => {
       this.hasUserInteraction = true
       const nextId = this.connSelectEl?.value || null
+      if (
+        this.isStrictConnectionBoundTab() &&
+        this.boundConnectionId &&
+        nextId &&
+        nextId !== this.boundConnectionId
+      ) {
+        if (this.connSelectEl) {
+          this.connSelectEl.value = this.boundConnectionId
+          syncStudioSelectTooltip(this.connSelectEl, t('studio.conn.activeTitle'))
+        }
+        void this.openConnectionInSeparateStudioTab(nextId)
+        return
+      }
       this.pendingDocConnectionId = null
       this.pendingDocTable = null
       this.pendingDocSchema = undefined
@@ -3926,17 +3990,39 @@ export class DatanoaStudioEditor {
             }
           }
         | undefined
-      return (
+      const fromContext =
         this.normalizeStudioDocPath(orcaAny?.context?.document?.relPath) ||
         this.normalizeStudioDocPath(orcaAny?.context?.document?.path)
-      )
+      if (fromContext) return fromContext
+    }
+    return this.boundDocPath ? this.normalizeStudioDocPath(this.boundDocPath) : ''
+  }
+
+  private extractNormalizedManagedRelPath(docPath: string): string {
+    const cleaned = this.normalizeStudioDocPath(docPath)
+    if (!cleaned) return ''
+    const key = this.workspacePathComparisonKey(cleaned)
+    const lowerKey = key.toLowerCase()
+    if (lowerKey.startsWith('.datanoa/') && lowerKey.endsWith('.datanoa')) {
+      const rest = key.slice('.datanoa/'.length)
+      if (rest.length > '.datanoa'.length && !rest.includes('/') && !rest.includes('..')) {
+        return `.datanoa/${rest}`
+      }
     }
     return ''
   }
 
+  private isStrictConnectionBoundTab(): boolean {
+    if (!this.boundConnectionId || !this.boundDocumentKey) return false
+    const localRel = this.extractNormalizedManagedRelPath(this.getLocalDocumentPathSync())
+    if (localRel && localRel.toLowerCase() === '.datanoa/studio.datanoa') {
+      return false
+    }
+    return this.isManagedStudioDocument()
+  }
+
   private isExactManagedStudioDocPath(docPath: string): boolean {
-    const managedPath = '.datanoa/studio.datanoa'
-    return this.workspacePathComparisonKey(this.normalizeStudioDocPath(docPath)) === managedPath
+    return this.extractNormalizedManagedRelPath(docPath).length > 0
   }
 
   private needsStudioWorkspaceContext(): boolean {
@@ -3948,16 +4034,16 @@ export class DatanoaStudioEditor {
   private shouldNotifyAutomaticMetadataChange(): boolean {
     if (this.boundDocumentKey) return false
     const docPath = this.getLocalDocumentPathSync()
-    if (!this.currentWorkspaceRoot && docPath.toLowerCase().endsWith('/.datanoa/studio.datanoa')) return false
+    if (!this.currentWorkspaceRoot && /(?:^|\/)\.datanoa\/[^/]+\.datanoa$/i.test(docPath)) return false
     return !this.isExactManagedStudioDocPath(docPath)
   }
 
   private getManagedStudioRouteIdentity(): { docPath: string; documentKey: string | null } | null {
     const localDocPath = this.getLocalDocumentPathSync()
-    const isExactManaged = this.isExactManagedStudioDocPath(localDocPath)
-    if (this.boundDocumentKey && (!localDocPath || isExactManaged)) {
+    const managedRelPath = this.extractNormalizedManagedRelPath(localDocPath)
+    if (this.boundDocumentKey && (!localDocPath || Boolean(managedRelPath))) {
       return {
-        docPath: isExactManaged ? '.datanoa/studio.datanoa' : '',
+        docPath: managedRelPath || '',
         documentKey: this.boundDocumentKey,
       }
     }
@@ -3982,9 +4068,11 @@ export class DatanoaStudioEditor {
     const localDocPath = this.getLocalDocumentPathSync()
     if (isModernIntent) {
       return Boolean(
-        openedWorkspaceId && openedDocumentKey && openedDocumentKey === this.boundDocumentKey &&
-        openedDocPath === '.datanoa/studio.datanoa' &&
-        (!localDocPath || this.isExactManagedStudioDocPath(localDocPath))
+        openedWorkspaceId &&
+          openedDocumentKey &&
+          openedDocumentKey === this.boundDocumentKey &&
+          this.isExactManagedStudioDocPath(openedDocPath) &&
+          (!localDocPath || this.isExactManagedStudioDocPath(localDocPath))
       )
     }
     if (localDocPath.toLowerCase().endsWith('.sql')) {
@@ -4304,7 +4392,11 @@ export class DatanoaStudioEditor {
       this.preservedMetadataLines = stripDatanoaNavTokenHeader(
         stripDatanoaActionHeader(stripDatanoaViewModeHeader(parsed.metadataLines))
       )
-      const targetConnId = this.activeConnectionId || this.pendingDocConnectionId || this.storedActiveConnectionId
+      const targetConnId =
+        this.boundConnectionId ||
+        this.activeConnectionId ||
+        this.pendingDocConnectionId ||
+        this.storedActiveConnectionId
       if (targetConnId) {
         upsertDatanoaMetadataHeader(this.preservedMetadataLines, 'connectionId', targetConnId)
       }
@@ -4380,6 +4472,247 @@ export class DatanoaStudioEditor {
     })
   }
 
+  private async openConnectionInSeparateStudioTab(connectionId: string): Promise<void> {
+    if (!connectionId || this.isDestroyed) return
+    if (typeof window === 'undefined' || typeof window.orca?.plugin?.request !== 'function') return
+    try {
+      const res = await this.requestPlugin<PluginRequests['studio.open']['output']>('studio.open', {
+        connectionId,
+        workspaceId: this.getLocalWorkspaceIdSync() || undefined,
+      })
+      if (this.isDestroyed) return
+      if (!res?.ok) {
+        this.updateStatus(res?.message || t('studio.status.openStudioFailed'))
+        return
+      }
+      if (res.deduplicated && res.dedupeReason === 'same-target') {
+        const targetName = res.resolvedConnectionName || res.tabTitle || connectionId
+        this.updateStatus(
+          t('studio.tab.duplicateTargetFocused', { name: targetName })
+        )
+      }
+    } catch {
+      // Ignore tab switch error
+    }
+  }
+
+  private renderTabLifecycleBanner(): void {
+    if (!this.rootEl) return
+    if (!this.tabLifecycleBannerState) {
+      this.tabLifecycleBannerEl?.remove()
+      this.tabLifecycleBannerEl = null
+      return
+    }
+    const state = this.tabLifecycleBannerState
+    if (!this.tabLifecycleBannerEl) {
+      const banner = document.createElement('div')
+      banner.className = 'datanoa-tab-lifecycle-banner'
+      banner.setAttribute('role', 'status')
+      const headerEl = this.rootEl.querySelector('.datanoa-header')
+      if (headerEl && headerEl.nextSibling) {
+        this.rootEl.insertBefore(banner, headerEl.nextSibling)
+      } else {
+        this.rootEl.prepend(banner)
+      }
+      this.tabLifecycleBannerEl = banner
+    }
+    const banner = this.tabLifecycleBannerEl
+    banner.dataset.kind = state.kind
+    banner.textContent = ''
+    const msgEl = document.createElement('span')
+    msgEl.className = 'datanoa-tab-lifecycle-banner-msg'
+    msgEl.textContent = state.message
+    banner.appendChild(msgEl)
+    if (state.targetConnectionId) {
+      const btn = document.createElement('button')
+      btn.type = 'button'
+      btn.className = 'datanoa-tab-lifecycle-banner-btn'
+      btn.textContent = t('studio.tab.focusActiveTab')
+      const targetId = state.targetConnectionId
+      btn.addEventListener('click', () => {
+        void this.openConnectionInSeparateStudioTab(targetId)
+      })
+      banner.appendChild(btn)
+    }
+  }
+
+  private enterTabLifecycleBanner(state: {
+    kind: 'superseded' | 'deleted' | 'duplicate'
+    message: string
+    targetConnectionId?: string
+    targetConnectionName?: string
+  }): void {
+    this.tabLifecycleBannerState = state
+    this.stopTabHeartbeat()
+    // Keep superseded tabs' document cleanup deferred until the old Orca editor tab actually closes
+    // (`pagehide` / `destroy()`), so the worker never unlinks `.datanoa/<old>.datanoa` while Orca
+    // still holds the tab open (which would cause ENOENT).
+    if (state.kind !== 'superseded') {
+      this.unregisterLiveStudioTab()
+    }
+    this.renderTabLifecycleBanner()
+    this.updateStatus(state.message)
+  }
+
+  private stopTabHeartbeat(): void {
+    if (this.tabHeartbeatTimer !== null) {
+      clearInterval(this.tabHeartbeatTimer)
+      this.tabHeartbeatTimer = null
+    }
+    if (this.tabVisibilityCleanup) {
+      this.tabVisibilityCleanup()
+      this.tabVisibilityCleanup = null
+    }
+  }
+
+  private sendTabHeartbeatNow(): void {
+    if (this.isDestroyed || this.tabLifecycleBannerState) {
+      this.stopTabHeartbeat()
+      return
+    }
+    if (typeof window === 'undefined' || typeof window.orca?.plugin?.request !== 'function') return
+    const workspaceId = this.getLocalWorkspaceIdSync()
+    const documentKey = this.boundDocumentKey || ''
+    const connectionId = this.boundConnectionId || ''
+    if (!workspaceId || !documentKey || !connectionId) return
+    void this.requestPlugin<PluginRequests['studio.heartbeatTab']['output']>(
+      'studio.heartbeatTab',
+      { workspaceId, documentKey, connectionId },
+      { priority: 'background' }
+    )
+      .then((res) => {
+        if (this.isDestroyed || !res) return
+        if (res.status === 'superseded') {
+          this.enterTabLifecycleBanner({
+            kind: 'superseded',
+            message: t('studio.tab.renamedNotice', {
+              name: res.activeConnectionName || '',
+            }),
+            targetConnectionId: connectionId,
+            targetConnectionName: res.activeConnectionName,
+          })
+        } else if (res.status === 'deleted') {
+          this.enterTabLifecycleBanner({
+            kind: 'deleted',
+            message: t('studio.tab.deletedNotice'),
+          })
+        }
+      })
+      .catch(() => {})
+  }
+
+  private startTabHeartbeat(): void {
+    this.stopTabHeartbeat()
+    if (this.isDestroyed || this.tabLifecycleBannerState) return
+    if (typeof window === 'undefined' || typeof window.orca?.plugin?.request !== 'function') return
+    this.tabHeartbeatTimer = setInterval(() => {
+      this.sendTabHeartbeatNow()
+    }, 20_000)
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      const onVisibilityChange = () => {
+        if (!document.hidden) {
+          this.sendTabHeartbeatNow()
+        }
+      }
+      document.addEventListener('visibilitychange', onVisibilityChange)
+      this.tabVisibilityCleanup = () => {
+        document.removeEventListener('visibilitychange', onVisibilityChange)
+      }
+    }
+  }
+
+  private unregisterLiveStudioTab(): void {
+    this.lastRegisteredTabKey = ''
+    if (typeof window === 'undefined' || typeof window.orca?.plugin?.request !== 'function') return
+    const workspaceId = this.getLocalWorkspaceIdSync()
+    const documentKey = this.boundDocumentKey || ''
+    if (!documentKey && !workspaceId) return
+    try {
+      void this.requestPlugin(
+        'studio.unregisterTab',
+        {
+          ...(workspaceId ? { workspaceId } : {}),
+          ...(documentKey ? { documentKey } : {}),
+        },
+        { priority: 'bypass' }
+      ).catch(() => {})
+    } catch {
+      // Ignore unregister errors on teardown
+    }
+  }
+
+  private async registerLiveStudioTab(): Promise<void> {
+    if (this.isDestroyed || this.tabLifecycleBannerState) return
+    if (typeof window === 'undefined' || typeof window.orca?.plugin?.request !== 'function') return
+    const isManaged = this.isManagedStudioDocument()
+    const connectionId = this.boundConnectionId || (isManaged ? this.activeConnectionId : null)
+    const documentKey = this.boundDocumentKey || ''
+    if (!isManaged || !connectionId || !documentKey) return
+    if (!this.getLocalWorkspaceIdSync() && this.workspaceContextPromise) {
+      await this.workspaceContextPromise.catch(() => {})
+      if (this.isDestroyed || this.tabLifecycleBannerState) return
+    }
+    const workspaceId = this.getLocalWorkspaceIdSync()
+    if (!workspaceId) return
+    const docPath = this.extractNormalizedManagedRelPath(this.getLocalDocumentPathSync())
+    const regKey = `${workspaceId}|${docPath}|${documentKey}|${connectionId}`
+    if (regKey === this.lastRegisteredTabKey) return
+    this.lastRegisteredTabKey = regKey
+    try {
+      const res = await this.requestPlugin<PluginRequests['studio.registerTab']['output']>(
+        'studio.registerTab',
+        {
+          workspaceId,
+          docPath,
+          documentKey,
+          connectionId,
+          isManagedDoc: true,
+        },
+        { priority: 'bypass' }
+      )
+      if (this.isDestroyed || !res) return
+      if (res.status === 'active' && typeof res.activeDocPath === 'string' && res.activeDocPath) {
+        const resolvedRel = this.extractNormalizedManagedRelPath(res.activeDocPath)
+        if (resolvedRel) {
+          this.boundDocPath = resolvedRel
+          this.lastRegisteredTabKey = `${workspaceId}|${resolvedRel}|${documentKey}|${connectionId}`
+        }
+      }
+      if (res.status === 'superseded') {
+        this.enterTabLifecycleBanner({
+          kind: 'superseded',
+          message: t('studio.tab.renamedNotice', {
+            name: res.activeConnectionName || '',
+          }),
+          targetConnectionId: res.activeConnectionId || connectionId,
+          targetConnectionName: res.activeConnectionName,
+        })
+        return
+      }
+      if (res.status === 'deleted') {
+        this.enterTabLifecycleBanner({
+          kind: 'deleted',
+          message: t('studio.tab.deletedNotice'),
+        })
+        return
+      }
+      if (res.status === 'duplicate') {
+        this.enterTabLifecycleBanner({
+          kind: 'duplicate',
+          message: t('studio.tab.duplicateGuardNotice', {
+            name: res.activeConnectionName || res.activeConnectionId || '',
+          }),
+          targetConnectionId: res.activeConnectionId,
+          targetConnectionName: res.activeConnectionName,
+        })
+        return
+      }
+      this.startTabHeartbeat()
+    } catch {
+      this.lastRegisteredTabKey = ''
+    }
+  }
+
   public attachDocumentSession(session: DocumentSessionLike): void {
     this.replaceSub?.dispose()
     this.replaceSub = null
@@ -4390,12 +4723,28 @@ export class DatanoaStudioEditor {
     this.pendingModernOpenIntents.clear()
     this.pendingInitialDocDecision = null
     this.appliedBootIntent = false
+    this.lastRegisteredTabKey = ''
+    this.boundDocPath = null
     this.boundDocumentKey =
       typeof session.value === 'string' ? extractDatanoaDocumentKey(session.value) : null
+    if (typeof session.value === 'string' && session.value.length > 0 && this.boundDocumentKey) {
+      const parsedHeader = parseDatanoaDocument(session.value)
+      if (parsedHeader.docPath) {
+        const headerRel = this.extractNormalizedManagedRelPath(parsedHeader.docPath)
+        if (headerRel) this.boundDocPath = headerRel
+      }
+      if (
+        this.isManagedStudioDocument(parsedHeader.metadataLines.length > 0) &&
+        parsedHeader.connectionId
+      ) {
+        this.boundConnectionId = parsedHeader.connectionId
+      }
+    }
     const syncWsId = this.getLocalWorkspaceIdSync()
     if (syncWsId && !this.boundWorkspaceScope) {
       this.boundWorkspaceScope = syncWsId
     }
+    void this.registerLiveStudioTab()
     this.scheduleStudioIntentRead()
     if (typeof session.value === 'string' && session.value.length > 0) {
       const docText = session.value
@@ -4479,6 +4828,10 @@ export class DatanoaStudioEditor {
           this.pendingIntentReadSeq++
           this.pendingModernOpenIntents.clear()
           this.boundDocumentKey = nextKey
+          const parsedNext = parseDatanoaDocument(next)
+          this.boundDocPath = parsedNext.docPath
+            ? this.extractNormalizedManagedRelPath(parsedNext.docPath) || null
+            : null
           this.appliedBootIntent = false
           this.scheduleStudioIntentRead()
         }
@@ -4577,6 +4930,8 @@ export class DatanoaStudioEditor {
       }
       const onBeforeUnload = (): void => {
         isUnloading = true
+        this.stopTabHeartbeat()
+        this.unregisterLiveStudioTab()
         this.erDiagramView?.flushPendingLayoutSave(true)
         this.snapshotCoalescer.enqueue({ dataCache: null })
         this.flushStudioViewState()
@@ -4592,6 +4947,7 @@ export class DatanoaStudioEditor {
       const onWindowPageShow = (): void => {
         clearUnloadResetTimer()
         isUnloading = false
+        void this.registerLiveStudioTab()
       }
       window.addEventListener('beforeunload', onBeforeUnload)
       window.addEventListener('pageshow', onWindowPageShow)
@@ -4963,8 +5319,63 @@ export class DatanoaStudioEditor {
         window.orca.plugin.on('studio.opened', (payload) => {
           const p =
             payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : null
+          if (p && this.tabLifecycleBannerState?.kind === 'superseded') {
+            const openedDocKey = typeof p.documentKey === 'string' ? p.documentKey : ''
+            const openedConnId = typeof p.connectionId === 'string' ? p.connectionId : ''
+            if (
+              openedDocKey &&
+              this.boundDocumentKey &&
+              openedDocKey === this.boundDocumentKey &&
+              (!this.boundConnectionId || openedConnId === this.boundConnectionId)
+            ) {
+              this.tabLifecycleBannerState = null
+              this.renderTabLifecycleBanner()
+              this.lastRegisteredTabKey = ''
+              void this.registerLiveStudioTab()
+            }
+          }
           const request = this.applyStudioOpenIntent(p, 'event')
           if (typeof p?.sequence === 'number') this.trackModernOpenIntent(request)
+        })
+      )
+      track(
+        window.orca.plugin.on('studio.tabSuperseded', (payload) => {
+          if (!payload || typeof payload !== 'object') return
+          const connId = typeof payload.connectionId === 'string' ? payload.connectionId : ''
+          const wsId = typeof payload.workspaceId === 'string' ? payload.workspaceId : ''
+          const oldDocPath = typeof payload.oldDocPath === 'string' ? payload.oldDocPath : ''
+          const oldDocumentKey =
+            typeof payload.oldDocumentKey === 'string' ? payload.oldDocumentKey : ''
+          const newName =
+            typeof payload.newConnectionName === 'string' ? payload.newConnectionName : ''
+          const effectiveConnId = this.boundConnectionId || this.activeConnectionId || ''
+          if (!effectiveConnId || connId !== effectiveConnId) return
+          const localWs = this.getLocalWorkspaceIdSync()
+          if (wsId && localWs && !workspaceIdsMatch(wsId, localWs)) return
+          if (oldDocumentKey && this.boundDocumentKey) {
+            if (oldDocumentKey !== this.boundDocumentKey) return
+          } else {
+            const localRel = this.extractNormalizedManagedRelPath(this.getLocalDocumentPathSync())
+            if (oldDocPath && localRel && oldDocPath.toLowerCase() !== localRel.toLowerCase()) return
+            if (oldDocPath && !localRel) return
+          }
+          this.enterTabLifecycleBanner({
+            kind: 'superseded',
+            message: t('studio.tab.renamedNotice', { name: newName }),
+            targetConnectionId: connId,
+            targetConnectionName: newName,
+          })
+        })
+      )
+      track(
+        window.orca.plugin.on('studio.connectionDeleted', (payload) => {
+          if (!payload || typeof payload !== 'object' || !this.boundConnectionId) return
+          const connId = typeof payload.connectionId === 'string' ? payload.connectionId : ''
+          if (connId !== this.boundConnectionId) return
+          this.enterTabLifecycleBanner({
+            kind: 'deleted',
+            message: t('studio.tab.deletedNotice'),
+          })
         })
       )
       track(
@@ -5843,7 +6254,10 @@ export class DatanoaStudioEditor {
               viewState?: StudioPersistedViewState | null
               dataCache?: StudioWarmCacheSnapshot | null
               updatedAt?: number
-            }>('ui.getSessionSnapshot', { surface: 'studio' }).catch(() => null)
+            }>('ui.getSessionSnapshot', {
+              surface: 'studio',
+              ...(this.getSessionScopeKey() ? { scopeKey: this.getSessionScopeKey() } : {}),
+            }).catch(() => null)
           : Promise.resolve(null),
       ])
       if (seq !== this.connectionsSeq || this.isDestroyed) return
@@ -5863,9 +6277,25 @@ export class DatanoaStudioEditor {
         }
         if (seq !== this.connectionsSeq || this.isDestroyed) return
       }
+      const prevActiveConnJson = this.activeConnectionId
+        ? JSON.stringify(this.connections.find((c) => c.id === this.activeConnectionId) ?? null)
+        : ''
       const prevConnectionsSig = JSON.stringify(this.connections)
       this.connections = conns || []
       const connsChanged = prevConnectionsSig !== JSON.stringify(this.connections)
+      const nextActiveConnJson = this.activeConnectionId
+        ? JSON.stringify(this.connections.find((c) => c.id === this.activeConnectionId) ?? null)
+        : ''
+      if (
+        !needsBootSnap &&
+        this.activeConnectionId &&
+        prevActiveConnJson &&
+        nextActiveConnJson &&
+        prevActiveConnJson !== nextActiveConnJson
+      ) {
+        // Worker closes the cached DB session on connection.save; reset loaded flag so next introspection reconnects cleanly.
+        this.hasLoadedActiveConnection = false
+      }
       const liveConnIds = new Set(this.connections.map((c) => c.id))
       let prunedStale = this.pruneStaleConnectionCaches(liveConnIds)
       const prevFolderOrderSig = JSON.stringify(this.folderOrder)
@@ -6337,6 +6767,10 @@ export class DatanoaStudioEditor {
   }
 
   private reconcileWorkspacePinnedConnection(): void {
+    if (this.isStrictConnectionBoundTab()) {
+      this.updateConnectionSelector()
+      return
+    }
     const pinned =
       !this.hasUserInteraction && !this.pendingDocConnectionId && !this.appliedBootIntent
         ? this.findPinnedConnectionForCurrentWorkspace()
@@ -6374,7 +6808,19 @@ export class DatanoaStudioEditor {
 
     let targetId: string | null = null
     const workspacePinned = this.findPinnedConnectionForCurrentWorkspace()
-    if (
+    if (this.isStrictConnectionBoundTab() && this.boundConnectionId) {
+      if (this.connections.some((c) => c.id === this.boundConnectionId)) {
+        targetId = this.boundConnectionId
+      } else if (this.hasRestoredBootState) {
+        if (!this.tabLifecycleBannerState) {
+          this.enterTabLifecycleBanner({
+            kind: 'deleted',
+            message: t('studio.tab.deletedNotice'),
+          })
+        }
+        targetId = null
+      }
+    } else if (
       this.pendingDocConnectionId &&
       this.connections.some((c) => c.id === this.pendingDocConnectionId)
     ) {
@@ -6430,9 +6876,15 @@ export class DatanoaStudioEditor {
     }
 
     if (changed) {
+      const isStrictBound =
+        typeof this.isStrictConnectionBoundTab === 'function' && this.isStrictConnectionBoundTab()
       if (connectionId) {
         this.storedActiveConnectionId = connectionId
-        if (typeof window !== 'undefined' && typeof window.orca?.storage?.set === 'function') {
+        if (
+          !isStrictBound &&
+          typeof window !== 'undefined' &&
+          typeof window.orca?.storage?.set === 'function'
+        ) {
           try {
             void Promise.resolve(
               window.orca.storage.set(ACTIVE_CONNECTION_STORAGE_KEY, connectionId)
@@ -6441,9 +6893,14 @@ export class DatanoaStudioEditor {
             // Ignore storage write errors
           }
         }
+        if (typeof this.registerLiveStudioTab === 'function') {
+          void this.registerLiveStudioTab()
+        }
       } else {
         this.storedActiveConnectionId = null
-        clearStoredActiveConnectionId()
+        if (!isStrictBound) {
+          clearStoredActiveConnectionId()
+        }
       }
     }
 
@@ -13341,6 +13798,15 @@ export class DatanoaStudioEditor {
   private async activateSavedConnection(savedId: string): Promise<void> {
     this.hasUserInteraction = true
     this.clearConnectionSchemaState(savedId)
+    if (this.isStrictConnectionBoundTab() && this.boundConnectionId && savedId !== this.boundConnectionId) {
+      await this.refreshConnections()
+      await this.openConnectionInSeparateStudioTab(savedId)
+      return
+    }
+    if (this.tabLifecycleBannerState?.kind === 'superseded') {
+      await this.refreshConnections()
+      return
+    }
     if (savedId === this.activeConnectionId) {
       // Active profile changed (host, credentials, flags): force a full reset + re-introspection
       this.handleConnectionChanged(null)
@@ -14368,6 +14834,11 @@ export class DatanoaStudioEditor {
     this.queryHistoryDrawer.bumpSeq()
     this.dmlPreviewSeq++
     this.countRowsSeq++
+    this.stopTabHeartbeat()
+    this.unregisterLiveStudioTab()
+    this.tabLifecycleBannerEl?.remove()
+    this.tabLifecycleBannerEl = null
+    this.tabLifecycleBannerState = null
     this.txToolbar.rollbackOnUnload()
     this.txToolbar.destroy()
     this.activeConnectionId = null

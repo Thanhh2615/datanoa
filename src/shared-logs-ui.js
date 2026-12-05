@@ -528,6 +528,186 @@ body.light .datanoa-logs-resizer:hover .datanoa-logs-resizer-grip,
 body.light .datanoa-logs-resizer.is-resizing .datanoa-logs-resizer-grip {
   background: var(--accent-ring, var(--primary, var(--orca-foreground, #09090b)));
 }
+.datanoa-logs-conn-filter {
+  height: 26px;
+  max-width: 170px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border, var(--orca-border, rgba(255, 255, 255, 0.14)));
+  background: var(--surface, var(--card, var(--orca-card, rgba(255, 255, 255, 0.04))));
+  color: var(--text, var(--t1, var(--orca-foreground, #f4f4f5)));
+  font-size: 11px;
+  outline: none;
+}
+.datanoa-log-entry-group {
+  border-bottom: 1px solid var(--border, var(--orca-border, rgba(255, 255, 255, 0.06)));
+}
+.datanoa-log-entry-group .datanoa-log-row {
+  border-bottom: none;
+}
+.datanoa-log-row.has-detail {
+  cursor: pointer;
+}
+.datanoa-log-msg-wrap {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.datanoa-log-msg-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+}
+.datanoa-log-badge {
+  display: inline-block;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 16px;
+  background: rgba(148, 163, 184, 0.18);
+  color: var(--muted, var(--t2, var(--orca-muted-foreground, #cbd5e1)));
+  white-space: nowrap;
+}
+.datanoa-log-badge.is-stage {
+  background: rgba(239, 68, 68, 0.18);
+  color: #fca5a5;
+  text-transform: uppercase;
+}
+.datanoa-log-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.datanoa-log-mini-btn {
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border, var(--orca-border, rgba(255, 255, 255, 0.14)));
+  background: transparent;
+  color: var(--muted, var(--t2, var(--orca-muted-foreground, #a1a1aa)));
+  font-size: 10px;
+  line-height: 16px;
+  cursor: pointer;
+}
+.datanoa-log-mini-btn:hover {
+  background: var(--hover, rgba(255, 255, 255, 0.09));
+  color: var(--text, var(--t1, var(--orca-foreground, #f4f4f5)));
+}
+.datanoa-log-detail-panel {
+  margin: 0 10px 8px 14px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border, var(--orca-border, rgba(255, 255, 255, 0.1)));
+  background: var(--surface, var(--card, var(--orca-card, rgba(0, 0, 0, 0.22))));
+  font-family: var(--mono-font, var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace));
+  font-size: 11px;
+  line-height: 1.45;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.datanoa-log-detail-row {
+  display: grid;
+  grid-template-columns: 110px 1fr;
+  gap: 8px;
+  align-items: baseline;
+}
+.datanoa-log-detail-key {
+  color: var(--muted, var(--t2, var(--orca-muted-foreground, #94a3b8)));
+  font-weight: 600;
+  white-space: nowrap;
+}
+.datanoa-log-detail-val {
+  color: var(--text, var(--t1, var(--orca-foreground, #f4f4f5)));
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+.datanoa-log-detail-remedy {
+  margin-top: 4px;
+  padding: 6px 8px;
+  border-radius: 5px;
+  background: rgba(245, 158, 11, 0.14);
+  color: #fde68a;
+}
+.datanoa-log-detail-stack {
+  margin-top: 4px;
+}
+.datanoa-log-detail-stack summary {
+  cursor: pointer;
+  color: var(--muted, var(--t2, var(--orca-muted-foreground, #94a3b8)));
+  font-size: 10px;
+}
+.datanoa-log-detail-stack pre {
+  margin: 4px 0 0;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: var(--bg, var(--orca-background, rgba(0, 0, 0, 0.3)));
+  color: var(--text, var(--t1, var(--orca-foreground, #f4f4f5)));
+  overflow-x: auto;
+  font-size: 10px;
+  white-space: pre;
+}
+html.light .datanoa-logs-conn-filter,
+body.light .datanoa-logs-conn-filter {
+  background: var(--surface, var(--orca-card, #f4f4f5));
+  border-color: var(--border, var(--orca-border, rgba(15, 23, 42, 0.16)));
+  color: var(--text, var(--t1, var(--orca-foreground, #09090b)));
+}
+html.light .datanoa-log-entry-group,
+body.light .datanoa-log-entry-group {
+  border-bottom-color: var(--border, var(--orca-border, rgba(15, 23, 42, 0.08)));
+}
+html.light .datanoa-log-badge,
+body.light .datanoa-log-badge {
+  background: var(--hover, rgba(15, 23, 42, 0.08));
+  color: var(--muted, var(--t2, var(--orca-muted-foreground, #334155)));
+}
+html.light .datanoa-log-badge.is-stage,
+body.light .datanoa-log-badge.is-stage {
+  background: rgba(220, 38, 38, 0.12);
+  color: var(--danger, #b91c1c);
+}
+html.light .datanoa-log-mini-btn,
+body.light .datanoa-log-mini-btn {
+  border-color: var(--border, var(--orca-border, rgba(15, 23, 42, 0.16)));
+  color: var(--muted, var(--t2, var(--orca-muted-foreground, #475569)));
+}
+html.light .datanoa-log-mini-btn:hover,
+body.light .datanoa-log-mini-btn:hover {
+  background: var(--hover, rgba(15, 23, 42, 0.08));
+  color: var(--text, var(--t1, var(--orca-foreground, #09090b)));
+}
+html.light .datanoa-log-detail-panel,
+body.light .datanoa-log-detail-panel {
+  border-color: var(--border, var(--orca-border, rgba(15, 23, 42, 0.12)));
+  background: var(--surface, var(--orca-card, rgba(15, 23, 42, 0.03)));
+}
+html.light .datanoa-log-detail-key,
+body.light .datanoa-log-detail-key,
+html.light .datanoa-log-detail-stack summary,
+body.light .datanoa-log-detail-stack summary {
+  color: var(--muted, var(--t2, var(--orca-muted-foreground, #52525b)));
+}
+html.light .datanoa-log-detail-stack pre,
+body.light .datanoa-log-detail-stack pre {
+  background: var(--bg, var(--orca-background, rgba(15, 23, 42, 0.06)));
+  color: var(--text, var(--t1, var(--orca-foreground, #0f172a)));
+}
+html.light .datanoa-log-detail-val,
+body.light .datanoa-log-detail-val {
+  color: var(--text, var(--t1, var(--orca-foreground, #0f172a)));
+}
+html.light .datanoa-log-detail-remedy,
+body.light .datanoa-log-detail-remedy {
+  background: rgba(217, 119, 6, 0.12);
+  color: var(--warn, #92400e);
+}
 `
 
 let logsModalSeq = 0
@@ -663,14 +843,66 @@ export function formatPluginLogTimestamp(ts) {
   return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}.${pad3(d.getMilliseconds())}`
 }
 
+export function formatPluginLogEntryPlainText(entry) {
+  if (!entry || typeof entry !== 'object') return ''
+  const time = formatPluginLogTimestamp(entry.ts)
+  const lvl = String(entry.level || 'info').toUpperCase()
+  const src = String(entry.source || 'Worker')
+  const headline = `${time} [${lvl}] [${src}] ${String(entry.message || '')}`
+  const d = entry.errorDetail
+  if (!d || typeof d !== 'object') return headline
+
+  const lines = [headline]
+  const metaParts = []
+  if (d.stage) metaParts.push(`stage=${d.stage}`)
+  if (d.operation) metaParts.push(`op=${d.operation}`)
+  if (d.driver) metaParts.push(`driver=${d.driver}`)
+  if (typeof d.durationMs === 'number') metaParts.push(`duration=${d.durationMs}ms`)
+  if (metaParts.length > 0) lines.push(`  meta: ${metaParts.join(', ')}`)
+  if (d.connectionName || d.connectionId) {
+    lines.push(`  connection: ${d.connectionName || d.connectionId}`)
+  }
+  if (d.target) lines.push(`  target: ${d.target}`)
+  const codeParts = []
+  if (d.code) codeParts.push(`code=${d.code}`)
+  if (d.sqlState) codeParts.push(`sqlState=${d.sqlState}`)
+  if (d.errno !== undefined) codeParts.push(`errno=${d.errno}`)
+  if (d.httpStatus !== undefined) codeParts.push(`http=${d.httpStatus}`)
+  if (d.syscall) codeParts.push(`syscall=${d.syscall}`)
+  if (d.address) codeParts.push(`endpoint=${d.address}${d.port ? `:${d.port}` : ''}`)
+  if (codeParts.length > 0) lines.push(`  codes: ${codeParts.join(', ')}`)
+  if (d.rawMessage) lines.push(`  error: ${d.rawMessage}`)
+  if (d.detail) lines.push(`  detail: ${d.detail}`)
+  if (d.hint) lines.push(`  hint: ${d.hint}`)
+  if (d.where) lines.push(`  where: ${d.where}`)
+  if (d.sshStage || d.sshHop) {
+    lines.push(`  ssh: ${[d.sshStage, d.sshHop].filter(Boolean).join(' @ ')}`)
+  }
+  if (d.tls && typeof d.tls === 'object') {
+    const tlsBits = [d.tls.kind, d.tls.code, d.tls.summary, d.tls.certificateSubject, d.tls.fingerprintSha256].filter(Boolean)
+    if (tlsBits.length > 0) lines.push(`  tls: ${tlsBits.join(' | ')}`)
+  }
+  if (Array.isArray(d.causes) && d.causes.length > 0) {
+    for (const c of d.causes) {
+      if (!c || typeof c !== 'object') continue
+      const cBits = [c.name, c.code, c.syscall, c.address ? `${c.address}${c.port ? `:${c.port}` : ''}` : '', c.message].filter(Boolean)
+      lines.push(`  cause: ${cBits.join(' | ')}`)
+    }
+  }
+  if (d.remedy) lines.push(`  remedy: ${d.remedy}`)
+  if (d.stack) {
+    lines.push('  stack:')
+    for (const sl of String(d.stack).split('\n')) {
+      lines.push(`    ${sl}`)
+    }
+  }
+  return lines.join('\n')
+}
+
 export function formatPluginLogsPlainText(entries) {
   return (Array.isArray(entries) ? entries : [])
-    .map((entry) => {
-      const time = formatPluginLogTimestamp(entry.ts)
-      const lvl = String(entry.level || 'info').toUpperCase()
-      const src = String(entry.source || 'Worker')
-      return `${time} [${lvl}] [${src}] ${String(entry.message || '')}`
-    })
+    .map((entry) => formatPluginLogEntryPlainText(entry))
+    .filter(Boolean)
     .join('\n')
 }
 
@@ -775,7 +1007,9 @@ export async function openSharedPluginLogsModal(options) {
   let droppedCount = 0
   let maxEntries = DEFAULT_FETCH_LIMIT
   let activeLevel = 'all'
+  let activeConnectionId = ''
   let searchQuery = ''
+  const expandedSeqs = new Set()
   let liveEnabled = true
   let autoScroll = true
   let loading = true
@@ -854,6 +1088,11 @@ export async function openSharedPluginLogsModal(options) {
     filterBtns.set(def.level, { btn, countSpan })
   }
 
+  const connSelect = document.createElement('select')
+  connSelect.className = 'datanoa-logs-conn-filter'
+  connSelect.setAttribute('aria-label', t('shared.logs.connectionFilterAria'))
+  connSelect.hidden = true
+
   const searchInput = document.createElement('input')
   searchInput.type = 'search'
   searchInput.className = 'datanoa-logs-search'
@@ -899,7 +1138,7 @@ export async function openSharedPluginLogsModal(options) {
   clearBtn.textContent = t('common.clear')
 
   actionsWrap.append(liveBtn, refreshBtn, copyBtn, clearBtn)
-  toolbar.append(filtersWrap, searchInput, actionsWrap)
+  toolbar.append(filtersWrap, connSelect, searchInput, actionsWrap)
 
   // Error banner
   const errorBanner = document.createElement('div')
@@ -950,17 +1189,162 @@ export async function openSharedPluginLogsModal(options) {
 
   card.append(head, toolbar, errorBanner, listEl, foot, resizer)
 
+  const syncConnectionFilterOptions = () => {
+    const connMap = new Map()
+    for (const entry of entries) {
+      const cid = entry.connectionId || entry.errorDetail?.connectionId || ''
+      if (!cid) continue
+      const cname = entry.connectionName || entry.errorDetail?.connectionName || cid
+      if (!connMap.has(cid)) connMap.set(cid, cname)
+    }
+    if (connMap.size === 0) {
+      activeConnectionId = ''
+      connSelect.hidden = true
+      return
+    }
+    connSelect.hidden = false
+    if (activeConnectionId && !connMap.has(activeConnectionId)) {
+      activeConnectionId = ''
+    }
+    connSelect.replaceChildren()
+    const allOpt = document.createElement('option')
+    allOpt.value = ''
+    allOpt.textContent = t('shared.logs.allConnections')
+    connSelect.appendChild(allOpt)
+    for (const [cid, cname] of connMap.entries()) {
+      const opt = document.createElement('option')
+      opt.value = cid
+      opt.textContent = cname
+      connSelect.appendChild(opt)
+    }
+    connSelect.value = activeConnectionId
+  }
+
   const getFilteredEntries = () => {
     const q = searchQuery.trim().toLowerCase()
     return entries.filter((entry) => {
       if (activeLevel !== 'all' && entry.level !== activeLevel) return false
+      if (activeConnectionId) {
+        const entryConn = entry.connectionId || entry.errorDetail?.connectionId || ''
+        if (entryConn !== activeConnectionId) return false
+      }
       if (!q) return true
+      const d = entry.errorDetail
       return (
         String(entry.source || '').toLowerCase().includes(q) ||
         String(entry.message || '').toLowerCase().includes(q) ||
-        String(entry.level || '').toLowerCase().includes(q)
+        String(entry.level || '').toLowerCase().includes(q) ||
+        String(entry.connectionName || '').toLowerCase().includes(q) ||
+        String(entry.driver || '').toLowerCase().includes(q) ||
+        String(entry.stage || '').toLowerCase().includes(q) ||
+        String(d?.code || '').toLowerCase().includes(q) ||
+        String(d?.sqlState || '').toLowerCase().includes(q) ||
+        String(d?.target || '').toLowerCase().includes(q) ||
+        String(d?.rawMessage || '').toLowerCase().includes(q) ||
+        String(d?.remedy || '').toLowerCase().includes(q)
       )
     })
+  }
+
+  const buildErrorDetailPanel = (entry) => {
+    const d = entry.errorDetail
+    if (!d || typeof d !== 'object') return null
+    const panel = document.createElement('div')
+    panel.className = 'datanoa-log-detail-panel'
+
+    const addRow = (label, value) => {
+      if (value === undefined || value === null || value === '') return
+      const row = document.createElement('div')
+      row.className = 'datanoa-log-detail-row'
+      const k = document.createElement('span')
+      k.className = 'datanoa-log-detail-key'
+      k.textContent = label
+      const v = document.createElement('span')
+      v.className = 'datanoa-log-detail-val'
+      v.textContent = String(value)
+      row.append(k, v)
+      panel.appendChild(row)
+    }
+
+    const stageParts = [
+      d.stage ? String(d.stage).toUpperCase() : '',
+      d.operation || '',
+      typeof d.durationMs === 'number' ? `${d.durationMs} ms` : '',
+    ].filter(Boolean)
+    addRow(t('shared.logs.detailStage'), stageParts.join(' · '))
+    if (d.connectionName || d.driver) {
+      addRow(
+        t('shared.logs.detailConnection'),
+        [d.connectionName || d.connectionId, d.driver ? `(${d.driver})` : ''].filter(Boolean).join(' ')
+      )
+    }
+    addRow(t('shared.logs.detailTarget'), d.target)
+
+    const codes = []
+    if (d.code) codes.push(`code=${d.code}`)
+    if (d.sqlState) codes.push(`sqlState=${d.sqlState}`)
+    if (d.errno !== undefined) codes.push(`errno=${d.errno}`)
+    if (d.severity) codes.push(`severity=${d.severity}`)
+    if (d.position) codes.push(`pos=${d.position}`)
+    if (d.httpStatus !== undefined) codes.push(`HTTP ${d.httpStatus}`)
+    if (d.syscall) codes.push(`syscall=${d.syscall}`)
+    if (d.address) codes.push(`endpoint=${d.address}${d.port ? `:${d.port}` : ''}`)
+    addRow(t('shared.logs.detailCodes'), codes.join('  '))
+    addRow(t('shared.logs.detailError'), d.rawMessage)
+    addRow(t('shared.logs.detailInfo'), d.detail)
+    addRow(t('shared.logs.detailHint'), d.hint)
+    addRow(t('shared.logs.detailWhere'), d.where)
+
+    if (d.sshStage || d.sshHop) {
+      addRow('SSH', [d.sshStage, d.sshHop].filter(Boolean).join(' @ '))
+    }
+    if (d.tls && typeof d.tls === 'object') {
+      const tlsLines = [
+        d.tls.summary,
+        d.tls.kind ? `kind=${d.tls.kind}${d.tls.code ? ` (${d.tls.code})` : ''}` : '',
+        d.tls.certificateSubject ? `subject=${d.tls.certificateSubject}` : '',
+        d.tls.certificateIssuer ? `issuer=${d.tls.certificateIssuer}` : '',
+        d.tls.fingerprintSha256 ? `sha256=${d.tls.fingerprintSha256}` : '',
+        d.tls.detail || '',
+      ].filter(Boolean)
+      addRow('TLS', tlsLines.join('\n'))
+    }
+    if (Array.isArray(d.causes) && d.causes.length > 0) {
+      const causeText = d.causes
+        .map((c, idx) => {
+          const bits = [
+            c.name,
+            c.code ? `code=${c.code}` : '',
+            c.errno !== undefined ? `errno=${c.errno}` : '',
+            c.syscall ? `syscall=${c.syscall}` : '',
+            c.address ? `${c.address}${c.port ? `:${c.port}` : ''}` : '',
+            c.message,
+          ].filter(Boolean)
+          return `#${idx + 1} ${bits.join(' | ')}`
+        })
+        .join('\n')
+      addRow(t('shared.logs.detailCauses'), causeText)
+    }
+
+    if (d.remedy) {
+      const remedyEl = document.createElement('div')
+      remedyEl.className = 'datanoa-log-detail-remedy'
+      remedyEl.textContent = `${t('shared.logs.detailRemedy')}: ${d.remedy}`
+      panel.appendChild(remedyEl)
+    }
+
+    if (d.stack) {
+      const stackDetails = document.createElement('details')
+      stackDetails.className = 'datanoa-log-detail-stack'
+      const summary = document.createElement('summary')
+      summary.textContent = t('shared.logs.detailStack')
+      const pre = document.createElement('pre')
+      pre.textContent = String(d.stack)
+      stackDetails.append(summary, pre)
+      panel.appendChild(stackDetails)
+    }
+
+    return panel
   }
 
   const notifyViewed = () => {
@@ -975,6 +1359,7 @@ export async function openSharedPluginLogsModal(options) {
   }
 
   const render = () => {
+    syncConnectionFilterOptions()
     const counts = { all: entries.length, info: 0, warn: 0, error: 0 }
     for (const item of entries) {
       if (item.level === 'error') counts.error += 1
@@ -1024,8 +1409,13 @@ export async function openSharedPluginLogsModal(options) {
     } else {
       const frag = document.createDocumentFragment()
       for (const entry of visible) {
+        const hasDetail = Boolean(entry.errorDetail && typeof entry.errorDetail === 'object')
+        const isExpanded = hasDetail && expandedSeqs.has(entry.seq)
+        const group = document.createElement('div')
+        group.className = 'datanoa-log-entry-group'
+
         const row = document.createElement('div')
-        row.className = `datanoa-log-row level-${entry.level || 'info'}`
+        row.className = `datanoa-log-row level-${entry.level || 'info'}${hasDetail ? ' has-detail' : ''}`
 
         const timeEl = document.createElement('span')
         timeEl.className = 'datanoa-log-time'
@@ -1040,12 +1430,90 @@ export async function openSharedPluginLogsModal(options) {
         srcEl.className = 'datanoa-log-source'
         srcEl.textContent = `[${String(entry.source || 'Worker')}]`
 
+        const msgWrap = document.createElement('div')
+        msgWrap.className = 'datanoa-log-msg-wrap'
+
+        const msgMain = document.createElement('div')
+        msgMain.className = 'datanoa-log-msg-main'
+
+        const stageTag = entry.stage || entry.errorDetail?.stage
+        if (stageTag && stageTag !== 'unknown') {
+          const stageBadge = document.createElement('span')
+          stageBadge.className = 'datanoa-log-badge is-stage'
+          stageBadge.textContent = String(stageTag).toUpperCase()
+          msgMain.appendChild(stageBadge)
+        }
+        const connLabel = entry.connectionName || entry.errorDetail?.connectionName
+        if (connLabel) {
+          const connBadge = document.createElement('span')
+          connBadge.className = 'datanoa-log-badge'
+          connBadge.textContent = String(connLabel)
+          msgMain.appendChild(connBadge)
+        }
+
         const msgEl = document.createElement('span')
         msgEl.className = 'datanoa-log-msg'
         msgEl.textContent = String(entry.message || '')
+        msgMain.appendChild(msgEl)
 
-        row.append(timeEl, lvlEl, srcEl, msgEl)
-        frag.appendChild(row)
+        const rowActions = document.createElement('span')
+        rowActions.className = 'datanoa-log-row-actions'
+
+        if (hasDetail) {
+          const toggleBtn = document.createElement('button')
+          toggleBtn.type = 'button'
+          toggleBtn.className = 'datanoa-log-mini-btn'
+          toggleBtn.setAttribute('data-logs-row-toggle', String(entry.seq))
+          toggleBtn.setAttribute('aria-expanded', isExpanded ? 'true' : 'false')
+          toggleBtn.textContent = isExpanded ? t('shared.logs.hideDetails') : t('shared.logs.showDetails')
+          const toggleExpand = () => {
+            if (expandedSeqs.has(entry.seq)) expandedSeqs.delete(entry.seq)
+            else expandedSeqs.add(entry.seq)
+            render()
+          }
+          toggleBtn.addEventListener('click', (e) => {
+            e.stopPropagation()
+            toggleExpand()
+          })
+          row.addEventListener('click', toggleExpand)
+          rowActions.appendChild(toggleBtn)
+        }
+
+        const copyRowBtn = document.createElement('button')
+        copyRowBtn.type = 'button'
+        copyRowBtn.className = 'datanoa-log-mini-btn'
+        copyRowBtn.setAttribute('data-logs-row-copy', String(entry.seq))
+        copyRowBtn.title = t('shared.logs.copyEntryTitle')
+        copyRowBtn.textContent = t('common.copy')
+        copyRowBtn.addEventListener('click', (e) => {
+          e.stopPropagation()
+          const text = formatPluginLogEntryPlainText(entry)
+          if (!text) return
+          const copyFn = typeof copyText === 'function' ? copyText : fallbackCopyToClipboard
+          void Promise.resolve(copyFn(text))
+            .then((ok) => {
+              if (disposed || ok === false) return
+              copyRowBtn.textContent = t('common.copied')
+              setTimeout(() => {
+                if (!disposed && copyRowBtn.isConnected) {
+                  copyRowBtn.textContent = t('common.copy')
+                }
+              }, 1200)
+            })
+            .catch(() => {})
+        })
+        rowActions.appendChild(copyRowBtn)
+
+        msgWrap.append(msgMain, rowActions)
+        row.append(timeEl, lvlEl, srcEl, msgWrap)
+        group.appendChild(row)
+
+        if (isExpanded) {
+          const detailPanel = buildErrorDetailPanel(entry)
+          if (detailPanel) group.appendChild(detailPanel)
+        }
+
+        frag.appendChild(group)
       }
       listEl.appendChild(frag)
       if (autoScroll) {
@@ -1244,6 +1712,11 @@ export async function openSharedPluginLogsModal(options) {
       render()
     })
   }
+
+  connSelect.addEventListener('change', () => {
+    activeConnectionId = connSelect.value
+    render()
+  })
 
   searchInput.addEventListener('input', () => {
     searchQuery = searchInput.value

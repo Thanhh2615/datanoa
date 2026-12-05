@@ -4977,6 +4977,13 @@ async function openFullStudio(override) {
           ? t('panel.conn.openWorkspaceStudioError')
           : res?.message || t('panel.conn.openWorkspaceStudioError')
       showBanner(errorText, 'danger')
+    } else if (res?.ok && !silent && res.deduplicated && res.dedupeReason === 'same-target') {
+      showBanner(
+        t('panel.conn.duplicateTargetFocused', {
+          name: res.resolvedConnectionName || res.tabTitle || '',
+        }),
+        'info'
+      )
     }
   } catch (err) {
     if (!silent) {

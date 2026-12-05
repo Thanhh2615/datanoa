@@ -27,12 +27,14 @@ import {
 } from '../drivers/common/sql-tools'
 import type { WorkerSchemaMetadataCache } from './ai-sql-context'
 import { COPY_IMPORT_MAX_CHUNK_BYTES, type CopyImportRegistry } from './copy-import-registry'
+import { buildConnectionTargetSummary } from './error-diagnostics'
 import type { ErLayoutStateStore } from './er-layout-state-store'
 import { PageChunkStore } from './page-chunk-store'
 import { SchemaCatalog } from './schema-catalog'
 import type { SessionManager } from './session-manager'
 import type { TableDisplayStateStore } from './table-display-state-store'
 import { TxOwnershipController } from './tx-ownership'
+import { isDiagnosticErrorLogged, logStructuredDiagnosticError } from './worker-logs'
 import {
   assertMutableConnection,
   assertNoCompactedPreviewOverwrite,
@@ -247,9 +249,47 @@ export function registerDataAndSchemaHandlers({
     handler: (input: never, ctx: never) => unknown
   ) =>
     rawRegisterHandler(name as never, (async (input: never, ctx: never) => {
+      const startedAt = Date.now()
       try {
         return await handler(input, ctx)
       } catch (err: unknown) {
+        if (!isDiagnosticErrorLogged(err)) {
+          const rec = input && typeof input === 'object' ? (input as Record<string, unknown>) : null
+          const connId =
+            typeof rec?.connectionId === 'string' && rec.connectionId.trim()
+              ? rec.connectionId.trim()
+              : undefined
+          const errCode =
+            err && typeof err === 'object' && 'code' in err
+              ? String((err as { code?: unknown }).code ?? '')
+              : ''
+          if (errCode !== 'cancelled') {
+            const prof =
+              connId && typeof sessionManager.findProfile === 'function'
+                ? await sessionManager.findProfile(connId).catch(() => null)
+                : null
+            const opName = String(name)
+            const source = opName.startsWith('schema.')
+              ? 'Schema'
+              : opName.startsWith('ui.')
+                ? 'UI'
+                : 'Data'
+            logStructuredDiagnosticError(orca, {
+              source,
+              actionLabel: `${opName} failed`,
+              err,
+              context: {
+                operation: opName,
+                connectionId: prof?.id ?? connId,
+                connectionName: prof?.name,
+                driver: prof?.driver,
+                target: buildConnectionTargetSummary(prof ?? undefined),
+                durationMs: Date.now() - startedAt,
+                redactSqlContext: opName.startsWith('data.'),
+              },
+            })
+          }
+        }
         throw scrubAndEnhanceWorkerError(err)
       }
     }) as never)) as WorkerRegisterHandler

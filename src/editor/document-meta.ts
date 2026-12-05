@@ -36,6 +36,7 @@ export interface ParsedDatanoaDocument {
   cleanSql: string
   connectionId?: string
   studioId?: string
+  docPath?: string
   table?: string
   schema?: string
   viewMode?: StudioViewMode
@@ -90,7 +91,10 @@ export interface StudioPersistedViewState {
 }
 
 export const STUDIO_VIEW_STATE_STORAGE_KEY = 'datanoa.studioViewState'
+export const STUDIO_VIEW_STATES_BY_CONN_STORAGE_KEY = 'datanoa.studioViewStatesByConn'
 export const STUDIO_WARM_CACHE_STORAGE_KEY = 'datanoa.studioWarmCache'
+export const STUDIO_WARM_CACHES_BY_CONN_STORAGE_KEY = 'datanoa.studioWarmCachesByConn'
+const MAX_SCOPED_LOCAL_STUDIO_ENTRIES = 25
 
 export interface StudioWarmCacheSnapshot {
   updatedAt: number
@@ -124,6 +128,7 @@ export function parseDatanoaDocument(docText: string): ParsedDatanoaDocument {
   const metadataLines: string[] = []
   let connectionId: string | undefined
   let studioId: string | undefined
+  let docPath: string | undefined
   let table: string | undefined
   let schema: string | undefined
   let viewMode: StudioViewMode | undefined
@@ -142,6 +147,7 @@ export function parseDatanoaDocument(docText: string): ParsedDatanoaDocument {
       const val = kv[2].trim()
       if (key === 'connectionid' && val) connectionId = val
       else if (key === 'studioid' && isValidStudioDocumentUuid(val)) studioId = val
+      else if (key === 'docpath' && val) docPath = val
       else if (key === 'table' && val) table = val
       else if (key === 'schema' && val) schema = val
       else if (key === 'viewmode' && isValidStudioViewMode(val)) viewMode = val
@@ -155,6 +161,7 @@ export function parseDatanoaDocument(docText: string): ParsedDatanoaDocument {
     cleanSql,
     connectionId,
     ...(studioId ? { studioId } : {}),
+    ...(docPath ? { docPath } : {}),
     table,
     schema,
     ...(viewMode ? { viewMode } : {}),
@@ -262,9 +269,44 @@ export function sanitizeStringArrayRecord(raw: unknown): Record<string, string[]
   return out
 }
 
-export function readLocalStudioViewState(): StudioPersistedViewState | null {
+function normalizeLocalScopeKey(raw: unknown): string {
+  if (typeof raw !== 'string') return ''
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.length > 128 || FORBIDDEN_RECORD_KEYS.has(trimmed)) return ''
+  return trimmed
+}
+
+export function readLocalStudioViewState(scopeKey?: string): StudioPersistedViewState | null {
   if (typeof window === 'undefined') return null
+  const cleanScope = normalizeLocalScopeKey(scopeKey)
   try {
+    if (cleanScope) {
+      const rawMap = window.localStorage?.getItem(STUDIO_VIEW_STATES_BY_CONN_STORAGE_KEY)
+      if (rawMap) {
+        const parsedMap = JSON.parse(rawMap) as Record<string, StudioPersistedViewState>
+        if (
+          parsedMap &&
+          typeof parsedMap === 'object' &&
+          !Array.isArray(parsedMap) &&
+          Object.prototype.hasOwnProperty.call(parsedMap, cleanScope)
+        ) {
+          const entry = parsedMap[cleanScope]
+          if (entry && typeof entry === 'object') return entry
+        }
+      }
+      // Safe migration fallback: use legacy singleton only if it belonged to this exact connection.
+      const legacyRaw = window.localStorage?.getItem(STUDIO_VIEW_STATE_STORAGE_KEY)
+      if (!legacyRaw) return null
+      const legacyParsed = JSON.parse(legacyRaw) as StudioPersistedViewState
+      if (
+        legacyParsed &&
+        typeof legacyParsed === 'object' &&
+        legacyParsed.activeConnectionId === cleanScope
+      ) {
+        return legacyParsed
+      }
+      return null
+    }
     const raw = window.localStorage?.getItem(STUDIO_VIEW_STATE_STORAGE_KEY)
     if (!raw) return null
     const parsed = JSON.parse(raw) as StudioPersistedViewState
@@ -336,10 +378,38 @@ function sanitizeStudioSnapshotForLocalStorage(
   return sanitizeJsonPayload(safe) as StudioPersistedViewState
 }
 
-export function writeStudioViewStateSnapshot(snapshot: StudioPersistedViewState): void {
+export function writeStudioViewStateSnapshot(
+  snapshot: StudioPersistedViewState,
+  scopeKey?: string
+): void {
   if (typeof window === 'undefined') return
+  const cleanScope = normalizeLocalScopeKey(scopeKey)
   try {
     const safe = sanitizeStudioSnapshotForLocalStorage(snapshot)
+    if (cleanScope) {
+      let map: Record<string, StudioPersistedViewState> = {}
+      const rawMap = window.localStorage?.getItem(STUDIO_VIEW_STATES_BY_CONN_STORAGE_KEY)
+      if (rawMap) {
+        try {
+          const parsed = JSON.parse(rawMap) as Record<string, StudioPersistedViewState>
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            map = { ...parsed }
+          }
+        } catch {
+          map = {}
+        }
+      }
+      delete map[cleanScope]
+      map[cleanScope] = safe
+      const keys = Object.keys(map)
+      while (keys.length > MAX_SCOPED_LOCAL_STUDIO_ENTRIES) {
+        const oldest = keys.shift()
+        if (oldest) delete map[oldest]
+      }
+      window.localStorage?.setItem(STUDIO_VIEW_STATES_BY_CONN_STORAGE_KEY, JSON.stringify(map))
+      window.localStorage?.setItem(STUDIO_VIEW_STATE_STORAGE_KEY, JSON.stringify(safe))
+      return
+    }
     window.localStorage?.setItem(STUDIO_VIEW_STATE_STORAGE_KEY, JSON.stringify(safe))
   } catch {
     // Ignore storage quota errors
@@ -412,9 +482,48 @@ export function sanitizeWarmConnections(conns: ConnectionProfile[] | undefined):
   })
 }
 
-export function readLocalStudioWarmCache(): StudioWarmCacheSnapshot | null {
+export function readLocalStudioWarmCache(scopeKey?: string): StudioWarmCacheSnapshot | null {
   if (typeof window === 'undefined') return null
+  const cleanScope = normalizeLocalScopeKey(scopeKey)
   try {
+    if (cleanScope) {
+      const rawMap = window.localStorage?.getItem(STUDIO_WARM_CACHES_BY_CONN_STORAGE_KEY)
+      if (rawMap) {
+        const parsedMap = JSON.parse(rawMap) as Record<string, StudioWarmCacheSnapshot>
+        if (
+          parsedMap &&
+          typeof parsedMap === 'object' &&
+          !Array.isArray(parsedMap) &&
+          Object.prototype.hasOwnProperty.call(parsedMap, cleanScope)
+        ) {
+          const entry = parsedMap[cleanScope]
+          if (entry && typeof entry === 'object') {
+            if (entry.pageData != null || entry.lastSqlResult != null) {
+              const cleaned = stripLiveRowsForWarmCache(entry)
+              writeLocalStudioWarmCache(cleaned, cleanScope)
+              return cleaned
+            }
+            return entry
+          }
+        }
+      }
+      const legacyRaw = window.localStorage?.getItem(STUDIO_WARM_CACHE_STORAGE_KEY)
+      if (!legacyRaw) return null
+      const legacyParsed = JSON.parse(legacyRaw) as StudioWarmCacheSnapshot
+      if (
+        legacyParsed &&
+        typeof legacyParsed === 'object' &&
+        legacyParsed.activeConnectionId === cleanScope
+      ) {
+        if (legacyParsed.pageData != null || legacyParsed.lastSqlResult != null) {
+          const cleaned = stripLiveRowsForWarmCache(legacyParsed)
+          writeLocalStudioWarmCache(cleaned, cleanScope)
+          return cleaned
+        }
+        return legacyParsed
+      }
+      return null
+    }
     const raw = window.localStorage?.getItem(STUDIO_WARM_CACHE_STORAGE_KEY)
     if (!raw) return null
     const parsed = JSON.parse(raw) as StudioWarmCacheSnapshot
@@ -467,13 +576,73 @@ export function stripLiveRowsForWarmCache(
   }
 }
 
-export function writeLocalStudioWarmCache(snapshot: StudioWarmCacheSnapshot): void {
+export function writeLocalStudioWarmCache(
+  snapshot: StudioWarmCacheSnapshot,
+  scopeKey?: string
+): void {
   if (typeof window === 'undefined') return
+  const cleanScope = normalizeLocalScopeKey(scopeKey)
   try {
     const candidate = stripLiveRowsForWarmCache(snapshot)
     const clean = sanitizeJsonPayload(candidate) as StudioWarmCacheSnapshot
     clean.pageData = null
     clean.lastSqlResult = null
+    if (cleanScope) {
+      let map: Record<string, StudioWarmCacheSnapshot> = {}
+      const rawMap = window.localStorage?.getItem(STUDIO_WARM_CACHES_BY_CONN_STORAGE_KEY)
+      if (rawMap) {
+        try {
+          const parsed = JSON.parse(rawMap) as Record<string, StudioWarmCacheSnapshot>
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            map = { ...parsed }
+          }
+        } catch {
+          map = {}
+        }
+      }
+      delete map[cleanScope]
+      map[cleanScope] = clean
+      const evictToFit = (): string => {
+        const keys = Object.keys(map)
+        while (keys.length > MAX_SCOPED_LOCAL_STUDIO_ENTRIES) {
+          const oldest = keys.shift()
+          if (oldest) delete map[oldest]
+        }
+        let serialized = JSON.stringify(map)
+        while (measureWarmCacheBytes(serialized) > MAX_STUDIO_WARM_CACHE_BYTES) {
+          const otherKey = Object.keys(map).find((k) => k !== cleanScope)
+          if (otherKey) {
+            delete map[otherKey]
+            serialized = JSON.stringify(map)
+            continue
+          }
+          if (clean.schemaObjectsByKey) {
+            delete clean.schemaObjectsByKey
+            serialized = JSON.stringify(map)
+            continue
+          }
+          if (clean.schemaObjects) {
+            clean.schemaObjects = null
+            serialized = JSON.stringify(map)
+            continue
+          }
+          break
+        }
+        return serialized
+      }
+      const serialized = evictToFit()
+      if (measureWarmCacheBytes(serialized) <= MAX_STUDIO_WARM_CACHE_BYTES) {
+        window.localStorage?.setItem(STUDIO_WARM_CACHES_BY_CONN_STORAGE_KEY, serialized)
+      } else {
+        window.localStorage?.removeItem?.(STUDIO_WARM_CACHES_BY_CONN_STORAGE_KEY)
+      }
+      // Also mirror sanitized zero-row snapshot to legacy warm cache key for backward-compatible readers.
+      const singleSerialized = JSON.stringify(clean)
+      if (measureWarmCacheBytes(singleSerialized) <= MAX_STUDIO_WARM_CACHE_BYTES) {
+        window.localStorage?.setItem(STUDIO_WARM_CACHE_STORAGE_KEY, singleSerialized)
+      }
+      return
+    }
     let serialized = JSON.stringify(clean)
     if (measureWarmCacheBytes(serialized) > MAX_STUDIO_WARM_CACHE_BYTES && clean.schemaObjectsByKey) {
       delete clean.schemaObjectsByKey

@@ -489,5 +489,21 @@
   "shared.safety.readOnlyNonSelect": "Exécute une instruction hors SELECT ({verb}) sur une connexion en lecture seule — les contrôles côté client constituent une défense en profondeur ; en production, un compte de base de données en lecture seule est indispensable.",
   "shared.safety.readOnlyFunctionCall": "Appelle la fonction SQL \"{fn}\" sur une connexion en lecture seule — les fonctions SQL peuvent produire des effets de bord si le compte de base de données dispose de droits d’écriture. En production, un compte de base de données en lecture seule est indispensable.",
   "shared.safety.readOnlyBadgeFunction": "FONCTION LECTURE SEULE",
-  "shared.safety.readOnlyBadgeNonSelect": "HORS SELECT"
+  "shared.safety.readOnlyBadgeNonSelect": "HORS SELECT",
+  "shared.logs.connectionFilterAria": "Filtrer les journaux par connexion",
+  "shared.logs.allConnections": "Toutes les connexions",
+  "shared.logs.showDetails": "Détails",
+  "shared.logs.hideDetails": "Masquer",
+  "shared.logs.copyEntryTitle": "Copier l’entrée du journal avec les détails de diagnostic",
+  "shared.logs.detailStage": "Étape",
+  "shared.logs.detailConnection": "Connexion",
+  "shared.logs.detailTarget": "Cible",
+  "shared.logs.detailCodes": "Codes d’erreur",
+  "shared.logs.detailError": "Erreur du pilote",
+  "shared.logs.detailInfo": "Détail",
+  "shared.logs.detailHint": "Indice",
+  "shared.logs.detailWhere": "Contexte",
+  "shared.logs.detailCauses": "Chaîne de causes",
+  "shared.logs.detailRemedy": "Correction suggérée",
+  "shared.logs.detailStack": "Trace de pile (identifiants masqués)"
 }

@@ -489,5 +489,21 @@
   "shared.safety.readOnlyNonSelect": "Executa uma instrução não SELECT ({verb}) em uma conexão somente leitura — as verificações no cliente são defesa em profundidade; em produção é necessária uma conta de banco de dados somente leitura.",
   "shared.safety.readOnlyFunctionCall": "Chama a função SQL \"{fn}\" em uma conexão somente leitura — funções SQL ainda podem causar efeitos colaterais se a conta do banco de dados tiver privilégios de gravação. Em produção é necessária uma conta de banco de dados somente leitura.",
   "shared.safety.readOnlyBadgeFunction": "FUNÇÃO SOMENTE LEITURA",
-  "shared.safety.readOnlyBadgeNonSelect": "NÃO SELECT"
+  "shared.safety.readOnlyBadgeNonSelect": "NÃO SELECT",
+  "shared.logs.connectionFilterAria": "Filtrar logs por conexão",
+  "shared.logs.allConnections": "Todas as conexões",
+  "shared.logs.showDetails": "Detalhes",
+  "shared.logs.hideDetails": "Ocultar",
+  "shared.logs.copyEntryTitle": "Copiar entrada de log com detalhes de diagnóstico",
+  "shared.logs.detailStage": "Etapa",
+  "shared.logs.detailConnection": "Conexão",
+  "shared.logs.detailTarget": "Destino",
+  "shared.logs.detailCodes": "Códigos de erro",
+  "shared.logs.detailError": "Erro do driver",
+  "shared.logs.detailInfo": "Detalhe",
+  "shared.logs.detailHint": "Dica",
+  "shared.logs.detailWhere": "Contexto",
+  "shared.logs.detailCauses": "Cadeia de causas",
+  "shared.logs.detailRemedy": "Correção sugerida",
+  "shared.logs.detailStack": "Rastreamento de pilha (credenciais ocultadas)"
 }

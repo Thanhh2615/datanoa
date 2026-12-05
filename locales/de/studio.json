@@ -1530,5 +1530,11 @@
   "studio.cap.truncateUnsupported": "Truncate wird für diese Datenbank-Engine nicht unterstützt",
   "studio.cap.dropUnsupported": "Drop wird für diese Datenbank-Engine nicht unterstützt",
   "studio.cap.sqlWriteExportUnsupported": "SQL-INSERT/UPDATE-Export wird für diese Datenbank-Engine nicht unterstützt",
-  "studio.cap.sqlLiteralCopyUnsupported": "Kopieren von SQL-Literalen / IN-Listen wird für diese Datenbank-Engine nicht unterstützt"
+  "studio.cap.sqlLiteralCopyUnsupported": "Kopieren von SQL-Literalen / IN-Listen wird für diese Datenbank-Engine nicht unterstützt",
+  "studio.status.openStudioFailed": "Studio-Tab für diese Verbindung konnte nicht geöffnet werden.",
+  "studio.tab.duplicateTargetFocused": "Für dieselbe Datenbank bereits im Tab „{name}“ geöffnet — dorthin gewechselt.",
+  "studio.tab.focusActiveTab": "Zum aktiven Tab wechseln",
+  "studio.tab.renamedNotice": "Diese Verbindung wurde in „{name}“ umbenannt und in einem neuen Tab geöffnet. Sie können diesen alten Tab schließen.",
+  "studio.tab.deletedNotice": "Diese Verbindung wurde gelöscht. Sie können diesen Tab schließen.",
+  "studio.tab.duplicateGuardNotice": "Diese Datenbankverbindung ist in diesem Arbeitsbereich bereits im Tab „{name}“ geöffnet. Doppelte Tabs sind zur Konfliktvermeidung deaktiviert."
 }

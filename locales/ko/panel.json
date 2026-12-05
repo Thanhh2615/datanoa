@@ -1291,5 +1291,6 @@
   "panel.palette.cmd.savedQueriesKeywords": "저장된 쿼리 스니펫 라이브러리 sql",
   "panel.savedQueries.allDialects": "모든 방언",
   "panel.savedQueries.activeDialectOnly": "{driver}만",
-  "panel.savedQueries.closeAria": "저장된 쿼리 닫기"
+  "panel.savedQueries.closeAria": "저장된 쿼리 닫기",
+  "panel.conn.duplicateTargetFocused": "동일한 데이터베이스에 이미 연결된 기존 탭 \"{name}\"(으)로 전환했습니다."
 }

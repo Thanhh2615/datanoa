@@ -1291,5 +1291,6 @@
   "panel.palette.cmd.savedQueriesKeywords": "requêtes enregistrées extraits bibliothèque sql",
   "panel.savedQueries.allDialects": "Tous les dialectes",
   "panel.savedQueries.activeDialectOnly": "{driver} uniquement",
-  "panel.savedQueries.closeAria": "Fermer les requêtes enregistrées"
+  "panel.savedQueries.closeAria": "Fermer les requêtes enregistrées",
+  "panel.conn.duplicateTargetFocused": "Basculé vers l’onglet existant « {name} » déjà connecté à cette base de données."
 }

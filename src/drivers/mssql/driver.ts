@@ -25,6 +25,7 @@ import type {
 import {
   DatabaseDriverError,
   areChunksAlignedWithSqlSlices,
+  attachDriverTestRawError,
   attachFailedStatementMeta,
   copyFailedStatementMeta,
   runDriverConnectionTest,
@@ -572,10 +573,13 @@ export class MssqlSession implements IDatabaseSession {
       await req.query('SELECT 1 AS ok;')
       return { ok: true, message: 'SQL Server connection valid' }
     } catch (err: unknown) {
-      return {
-        ok: false,
-        message: extractMssqlErrorMessage(err, 'Failed to connect to SQL Server'),
-      }
+      return attachDriverTestRawError(
+        {
+          ok: false,
+          message: extractMssqlErrorMessage(err, 'Failed to connect to SQL Server'),
+        },
+        err
+      )
     }
   }
 

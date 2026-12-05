@@ -264,6 +264,9 @@ datanoa/
 │   │   └── mcp-panel.js                  # Side Panel Local MCP settings & interactive approval bindings
 │   └── worker/
 │       ├── index.ts                      # Trusted Worker entry & DAG lifecycle
+│       ├── connection-identity.ts        # Deterministic physical DB target keys & safe per-connection `.datanoa` tab paths
+│       ├── error-diagnostics.ts          # Structured, credential-scrubbed error diagnostic extraction & remedies
+│       ├── studio-tab-registry.ts        # Per-workspace live Studio tab registry, deduplication & rename lifecycle tracker
 │       ├── tx-ownership.ts               # Serialized cross-panel transaction ownership lock & autocommit lease controller
 │       ├── worker-logs.ts                # Scrubbed bounded ring-buffer worker logger & live log event broadcaster
 │       ├── worker-utils.ts               # Sanitization, serialized queues, IPC cap & backup

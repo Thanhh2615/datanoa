@@ -1291,5 +1291,6 @@
   "panel.palette.cmd.savedQueriesKeywords": "consultas guardadas fragmentos biblioteca sql",
   "panel.savedQueries.allDialects": "Todos los dialectos",
   "panel.savedQueries.activeDialectOnly": "Solo {driver}",
-  "panel.savedQueries.closeAria": "Cerrar consultas guardadas"
+  "panel.savedQueries.closeAria": "Cerrar consultas guardadas",
+  "panel.conn.duplicateTargetFocused": "Se cambió a la pestaña existente \"{name}\" que ya está conectada a esta base de datos."
 }

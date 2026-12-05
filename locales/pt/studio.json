@@ -1530,5 +1530,11 @@
   "studio.cap.truncateUnsupported": "Truncate não é suportado para este mecanismo de banco de dados",
   "studio.cap.dropUnsupported": "Drop não é suportado para este mecanismo de banco de dados",
   "studio.cap.sqlWriteExportUnsupported": "A exportação de SQL INSERT/UPDATE não é suportada para este mecanismo de banco de dados",
-  "studio.cap.sqlLiteralCopyUnsupported": "A cópia de literais SQL / lista IN não é suportada para este mecanismo de banco de dados"
+  "studio.cap.sqlLiteralCopyUnsupported": "A cópia de literais SQL / lista IN não é suportada para este mecanismo de banco de dados",
+  "studio.status.openStudioFailed": "Não foi possível abrir a aba do Studio para esta conexão.",
+  "studio.tab.duplicateTargetFocused": "Já aberto na aba \"{name}\" para o mesmo banco de dados — foco movido para ela.",
+  "studio.tab.focusActiveTab": "Ir para a aba ativa",
+  "studio.tab.renamedNotice": "Esta conexão foi renomeada para \"{name}\" e aberta em uma nova aba. Você pode fechar esta aba antiga.",
+  "studio.tab.deletedNotice": "Esta conexão foi excluída. Você pode fechar esta aba.",
+  "studio.tab.duplicateGuardNotice": "Esta conexão já está aberta na aba \"{name}\" neste espaço de trabalho. Abas duplicadas estão desativadas para evitar conflitos."
 }

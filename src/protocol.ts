@@ -831,8 +831,50 @@ interface DatanoaPluginRequests {
       message?: string
       navToken?: string
       documentKey?: string | null
+      deduplicated?: boolean
+      dedupeReason?: 'same-connection' | 'same-target'
+      resolvedConnectionId?: string
+      resolvedConnectionName?: string
+      tabTitle?: string
       code?: 'workspace_required' | 'workspace_not_found' | 'workspace_ambiguous' | 'document_create_unavailable'
     }
+  }
+  'studio.registerTab': {
+    input: {
+      workspaceId: string
+      docPath: string
+      documentKey: string
+      connectionId: string
+      isManagedDoc?: boolean
+    }
+    output: {
+      ok: true
+      status: 'active' | 'duplicate' | 'superseded' | 'deleted'
+      activeDocPath?: string
+      activeConnectionId?: string
+      activeConnectionName?: string
+      reason?: 'same-connection' | 'same-target' | 'renamed' | 'deleted'
+    }
+  }
+  'studio.heartbeatTab': {
+    input: {
+      workspaceId: string
+      documentKey: string
+      connectionId?: string
+    }
+    output: {
+      ok: boolean
+      status: 'active' | 'superseded' | 'deleted'
+      activeDocPath?: string
+      activeConnectionName?: string
+    }
+  }
+  'studio.unregisterTab': {
+    input: {
+      workspaceId?: string
+      documentKey?: string
+    }
+    output: { ok: true }
   }
   'studio.readOpenIntent': {
     input: { workspaceId: string; documentKey?: string; docPath?: string }
@@ -1072,7 +1114,7 @@ interface DatanoaPluginRequests {
     }
   }
   'ui.getSessionSnapshot': {
-    input: { surface?: 'panel' | 'studio' }
+    input: { surface?: 'panel' | 'studio'; scopeKey?: string }
     output: {
       viewState: Record<string, unknown> | null
       dataCache: Record<string, unknown> | null
@@ -1082,6 +1124,7 @@ interface DatanoaPluginRequests {
   'ui.saveSessionSnapshot': {
     input: {
       surface?: 'panel' | 'studio'
+      scopeKey?: string
       viewState?: Record<string, unknown> | null
       dataCache?: Record<string, unknown> | null
     }
@@ -1239,6 +1282,7 @@ interface DatanoaPluginRequests {
       sinceSeq?: number
       level?: PluginLogLevel | 'all'
       limit?: number
+      connectionId?: string
     }
     output: PluginLogsSnapshot
   }
@@ -1334,12 +1378,95 @@ export interface McpApprovalClaimResult {
 
 export type PluginLogLevel = 'info' | 'warn' | 'error'
 
+export type PluginLogErrorStage =
+  | 'network'
+  | 'dns'
+  | 'ssh'
+  | 'tls'
+  | 'auth'
+  | 'database'
+  | 'driver'
+  | 'timeout'
+  | 'config'
+  | 'query'
+  | 'unknown'
+
+export interface PluginLogErrorCause {
+  name?: string
+  message: string
+  code?: string
+  errno?: number
+  syscall?: string
+  address?: string
+  port?: number
+}
+
+export interface PluginLogTlsDetail {
+  kind: string
+  code?: string
+  summary: string
+  detail?: string
+  certificateSubject?: string
+  certificateIssuer?: string
+  fingerprintSha256?: string
+  remedy?: string
+}
+
+export interface PluginLogErrorDetail {
+  stage: PluginLogErrorStage
+  operation?: string
+  target?: string
+  driver?: string
+  connectionId?: string
+  connectionName?: string
+  durationMs?: number
+  rawMessage?: string
+  code?: string
+  errno?: number
+  sqlState?: string
+  severity?: string
+  detail?: string
+  hint?: string
+  where?: string
+  position?: string
+  syscall?: string
+  address?: string
+  port?: number
+  httpStatus?: number
+  sshStage?: string
+  sshHop?: string
+  tls?: PluginLogTlsDetail
+  causes?: PluginLogErrorCause[]
+  remedy?: string
+  stack?: string
+}
+
 export interface PluginLogEntry {
   seq: number
   ts: number
   level: PluginLogLevel
   source: string
   message: string
+  connectionId?: string
+  connectionName?: string
+  driver?: string
+  operation?: string
+  stage?: PluginLogErrorStage
+  errorDetail?: PluginLogErrorDetail
+}
+
+export interface StudioTabSupersededEvent {
+  workspaceId: string
+  connectionId: string
+  oldDocPath: string
+  oldDocumentKey?: string
+  newDocPath: string
+  newConnectionName: string
+}
+
+export interface StudioConnectionDeletedEvent {
+  connectionId: string
+  connectionName?: string
 }
 
 export interface PluginLogsSnapshot {
@@ -1566,6 +1693,8 @@ interface DatanoaPluginPanelEvents {
     documentKey?: string | null
     sequence?: number
   }
+  'studio.tabSuperseded': StudioTabSupersededEvent
+  'studio.connectionDeleted': StudioConnectionDeletedEvent
   'logs.updated': PluginLogsUpdatedEvent
   'mcp.approval.requested': { id: string }
   'mcp.approval.closed': { id: string }

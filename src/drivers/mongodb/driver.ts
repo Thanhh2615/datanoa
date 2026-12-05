@@ -48,6 +48,7 @@ import type {
 import {
   DatabaseDriverError,
   areChunksAlignedWithSqlSlices,
+  attachDriverTestRawError,
   attachFailedStatementMeta,
   copyFailedStatementMeta,
   runDriverConnectionTest,
@@ -2300,7 +2301,10 @@ export class MongoSession implements IDatabaseSession {
       await this.client.db(this.dbName).command({ ping: 1 })
       return { ok: true, message: 'MongoDB connection valid' }
     } catch (err: unknown) {
-      return { ok: false, message: scrubMongoErrorMessage(err, 'MongoDB connection test failed') }
+      return attachDriverTestRawError(
+        { ok: false, message: scrubMongoErrorMessage(err, 'MongoDB connection test failed') },
+        err
+      )
     }
   }
 

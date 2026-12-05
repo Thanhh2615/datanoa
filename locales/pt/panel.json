@@ -1291,5 +1291,6 @@
   "panel.palette.cmd.savedQueriesKeywords": "consultas salvas snippets biblioteca sql",
   "panel.savedQueries.allDialects": "Todos os dialetos",
   "panel.savedQueries.activeDialectOnly": "Somente {driver}",
-  "panel.savedQueries.closeAria": "Fechar consultas salvas"
+  "panel.savedQueries.closeAria": "Fechar consultas salvas",
+  "panel.conn.duplicateTargetFocused": "Alternado para a aba existente \"{name}\" que já está conectada a este banco de dados."
 }

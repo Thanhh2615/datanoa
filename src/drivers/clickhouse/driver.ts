@@ -24,6 +24,7 @@ import {
   DatabaseDriverError,
   attachFailedStatementMeta,
   buildCombinedAbortSignal,
+  attachDriverTestRawError,
   createUnsupportedTransactionError,
   createUnsupportedTransactionState,
   runDriverConnectionTest,
@@ -815,10 +816,13 @@ export class ClickHouseSession implements IDatabaseSession {
       await this.executeHttp('SELECT 1', { expectJsonCompact: true })
       return { ok: true, message: 'ClickHouse connection valid' }
     } catch (err: unknown) {
-      return {
-        ok: false,
-        message: formatClickHouseErrorMessage(err, 'Failed to connect to ClickHouse'),
-      }
+      return attachDriverTestRawError(
+        {
+          ok: false,
+          message: formatClickHouseErrorMessage(err, 'Failed to connect to ClickHouse'),
+        },
+        err
+      )
     }
   }
 

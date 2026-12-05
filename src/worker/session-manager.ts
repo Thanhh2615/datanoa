@@ -12,6 +12,8 @@ import type {
 import { SAVED_CONNECTIONS_STORAGE_KEY, sanitizeJsonPayload } from '../protocol'
 import {
   HealthPolicy,
+  attachDriverTestRawError,
+  getDriverTestRawError,
   type ConnectionHealthState,
   type HealthPolicySnapshot,
   type IDatabaseDriver,
@@ -33,7 +35,9 @@ import {
   getDefaultPortForDriver,
 } from '../drivers/common/engine-catalog'
 import { validateReadOnlyProfileOptions } from '../shared-sql-safety.js'
+import { buildConnectionTargetSummary } from './error-diagnostics'
 import type { SshHostKeyChallengeStore } from './ssh-host-key-challenge-store'
+import { logStructuredDiagnosticError, logStructuredInfo } from './worker-logs'
 import {
   appendActionableTlsErrorHint,
   createHostError,
@@ -1103,9 +1107,12 @@ export class SessionManager {
     }
 
     const createPromise = (async () => {
+      const startedAt = Date.now()
+      let resolvedProfile: ConnectionProfile | undefined
       try {
         const { expectedGen, profile, secret, extraSecrets } =
           await this.snapshotConnectionForConnect(connectionId)
+        resolvedProfile = profile
         const extraWithRetry = retryToken
           ? { ...extraSecrets, sshRetryToken: retryToken }
           : extraSecrets
@@ -1116,11 +1123,35 @@ export class SessionManager {
         }
         this.activeSessions.set(connectionId, session)
         this.getOrCreateHealthPolicy(connectionId).recordSuccess()
+        const elapsedMs = Date.now() - startedAt
+        const target = buildConnectionTargetSummary(profile)
+        logStructuredInfo(this.orca, {
+          source: 'Connect',
+          message: `Connected (${profile.name}, ${profile.driver}${target ? `, target=${target}` : ''}, ${elapsedMs}ms)`,
+          connectionId: profile.id,
+          connectionName: profile.name,
+          driver: profile.driver,
+          operation: 'connect',
+        })
         return session
       } catch (err: unknown) {
+        const elapsedMs = Date.now() - startedAt
         if (!(err instanceof SshHostKeyVerificationError)) {
           const msg = scrubCredentialsInText(err instanceof Error ? err.message : String(err))
           this.getOrCreateHealthPolicy(connectionId).recordFailure(msg)
+          logStructuredDiagnosticError(this.orca, {
+            source: 'Connect',
+            actionLabel: 'Connection failed',
+            err,
+            context: {
+              operation: 'connect',
+              connectionId: resolvedProfile?.id ?? connectionId,
+              connectionName: resolvedProfile?.name,
+              driver: resolvedProfile?.driver,
+              target: buildConnectionTargetSummary(resolvedProfile),
+              durationMs: elapsedMs,
+            },
+          })
         }
         throw err
       }
@@ -1505,6 +1536,7 @@ export class SessionManager {
     )
     let keepRetryPins = false
     let tunnel: SshTunnelHandle
+    const sshStartedAt = Date.now()
     try {
       tunnel = await this.openTrackedSshTunnel(profile, target, extraSecrets, retryToken)
     } catch (err: unknown) {
@@ -1518,6 +1550,20 @@ export class SessionManager {
           retryToken
         )
       }
+      logStructuredDiagnosticError(this.orca, {
+        source: 'SSH',
+        actionLabel: 'Tunnel failed',
+        err,
+        context: {
+          operation: 'ssh.tunnel',
+          connectionId: profile.id,
+          connectionName: profile.name,
+          driver: profile.driver,
+          target: buildConnectionTargetSummary(profile),
+          durationMs: Date.now() - sshStartedAt,
+          sshHop: profile.sshHost ? `${profile.sshHost}:${profile.sshPort ?? 22}` : undefined,
+        },
+      })
       throw err
     } finally {
       this.challengeStore?.endRetryScope(scopeKey, {
@@ -1595,11 +1641,13 @@ export class SessionManager {
     tlsFailure?: TlsFailure
     sshChallenge?: SshHostKeyChallenge
   }> {
+    const startedAt = Date.now()
     const useRetryScope = this.shouldTunnel(profile)
     let scopeKey = ''
     let hopSignature = ''
     let retryToken: string | undefined
     let keepRetryPins = false
+    let rawDiagnosticCause: unknown
     try {
       if (useRetryScope) {
         scopeKey = this.resolveSshPinScopeKey(profile, extraSecrets)
@@ -1618,6 +1666,11 @@ export class SessionManager {
           let existingTlsFailure: TlsFailure | undefined
           try {
             const rawRes: unknown = await driver.testConnection(target, secret, tlsOptions)
+            const attachedRawErr = getDriverTestRawError(rawRes)
+            if (attachedRawErr !== undefined) {
+              caughtDriverErr = attachedRawErr
+              rawDiagnosticCause = attachedRawErr
+            }
             if (!rawRes || typeof rawRes !== 'object' || Array.isArray(rawRes)) {
               res = { ok: false, message: 'Driver testConnection returned an invalid result' }
             } else {
@@ -1640,6 +1693,7 @@ export class SessionManager {
               throw driverErr
             }
             caughtDriverErr = driverErr
+            rawDiagnosticCause = driverErr
             if (driverErr && typeof driverErr === 'object' && 'tlsFailure' in driverErr) {
               existingTlsFailure = sanitizeTlsFailure(
                 (driverErr as { tlsFailure?: unknown }).tlsFailure
@@ -1699,11 +1753,37 @@ export class SessionManager {
           this.getOrCreateHealthPolicy(profile.id).recordFailure(msg)
         }
       }
-      if (!outcome.ok && typeof outcome.message === 'string') {
-        return {
-          ...outcome,
-          message: appendActionableTlsErrorHint(scrubCredentialsInText(outcome.message)),
+      if (!outcome.ok) {
+        const diagErr =
+          rawDiagnosticCause ?? new Error(outcome.message || 'Connection test failed')
+        if (outcome.tlsFailure && diagErr && typeof diagErr === 'object' && !('tlsFailure' in diagErr)) {
+          try {
+            ;(diagErr as { tlsFailure?: TlsFailure }).tlsFailure = outcome.tlsFailure
+          } catch {
+            // Non-extensible error object
+          }
         }
+        logStructuredDiagnosticError(this.orca, {
+          source: 'Connection',
+          actionLabel: 'Test failed',
+          err: diagErr,
+          context: {
+            operation: 'connection.test',
+            connectionId: profile.id || undefined,
+            connectionName: profile.name || undefined,
+            driver: profile.driver,
+            target: buildConnectionTargetSummary(profile),
+            durationMs: Date.now() - startedAt,
+          },
+        })
+        const finalRes =
+          typeof outcome.message === 'string'
+            ? {
+                ...outcome,
+                message: appendActionableTlsErrorHint(scrubCredentialsInText(outcome.message)),
+              }
+            : { ...outcome }
+        return attachDriverTestRawError(finalRes, diagErr)
       }
       return outcome
     } catch (err: unknown) {
@@ -1733,11 +1813,14 @@ export class SessionManager {
           : undefined
       )
       if (tlsFailure) {
-        return {
-          ok: false,
-          message: formatActionableWorkerErrorMessage(rawMsg || 'Connection test failed', err),
-          tlsFailure,
-        }
+        return attachDriverTestRawError(
+          {
+            ok: false,
+            message: formatActionableWorkerErrorMessage(rawMsg || 'Connection test failed', err),
+            tlsFailure,
+          },
+          err
+        )
       }
       const isUnknownDriverWithoutManager =
         !this.driverManager &&
@@ -1746,10 +1829,13 @@ export class SessionManager {
       if (isUnknownDriverWithoutManager) {
         throw err
       }
-      return {
-        ok: false,
-        message: formatActionableWorkerErrorMessage(rawMsg || 'Connection test failed', err),
-      }
+      return attachDriverTestRawError(
+        {
+          ok: false,
+          message: formatActionableWorkerErrorMessage(rawMsg || 'Connection test failed', err),
+        },
+        err
+      )
     } finally {
       if (useRetryScope && scopeKey) {
         this.challengeStore?.endRetryScope(scopeKey, {

@@ -583,6 +583,20 @@ export function createPanelExplorerController(ctx) {
 
       const cActions = document.createElement('div')
       cActions.className = 'tree-actions'
+      const openStudioRowBtn = document.createElement('button')
+      openStudioRowBtn.type = 'button'
+      openStudioRowBtn.className = 'mini-btn mini-btn-studio'
+      openStudioRowBtn.draggable = false
+      openStudioRowBtn.setAttribute('draggable', 'false')
+      openStudioRowBtn.title = t('panel.ctx.openInFullStudio')
+      openStudioRowBtn.setAttribute('aria-label', t('panel.ctx.openInFullStudio'))
+      openStudioRowBtn.innerHTML =
+        '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 2.5h4v4"></path><path d="M13.5 2.5L7.5 8.5"></path><path d="M12.5 9.5v3a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1h3"></path></svg>'
+      openStudioRowBtn.addEventListener('click', (e) => {
+        e.stopPropagation()
+        void openFullStudio({ connectionId: conn.id })
+      })
+      cActions.appendChild(openStudioRowBtn)
       const menuBtn = document.createElement('button')
       menuBtn.type = 'button'
       menuBtn.className = 'mini-btn'
@@ -619,6 +633,10 @@ export function createPanelExplorerController(ctx) {
       }
 
       connItem.addEventListener('click', toggleConn)
+      connItem.addEventListener('dblclick', (e) => {
+        e.stopPropagation()
+        void openFullStudio({ connectionId: conn.id })
+      })
       connItem.addEventListener('keydown', (e) => {
         if (
           e.altKey &&

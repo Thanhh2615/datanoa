@@ -39,6 +39,7 @@ import { buildInjectiveTableDisplayKey } from '../shared-table-display.js'
 import { folderWorkspaceIdentity, workspaceIdsMatch } from '../shared-workspace-id.js'
 import {
   extractDatanoaDocumentKey,
+  extractDatanoaHeaderValue,
   isValidStudioDocumentUuid,
   STUDIO_DOCUMENT_HEADER_READ_BYTES,
 } from '../studio-document-key.js'
@@ -51,12 +52,20 @@ import {
   scrubSensitiveText,
 } from '../shared-sql-safety.js'
 import {
+  computePhysicalTargetKey,
+  doesManagedDocPathMatchProfile,
+  normalizeManagedStudioDocPath,
+  resolveUniqueManagedDocRelPath,
+  sanitizeConnectionTabBaseName,
+} from './connection-identity'
+import {
   isBlockedScanRoot,
   isLocalWorkspaceHost,
   normalizePathForCompare,
   resolveSqliteFilePath,
 } from './discovery'
 import type { SessionManager } from './session-manager'
+import type { StudioTabRegistry } from './studio-tab-registry'
 
 export {
   ACTIONABLE_TLS_CERT_ERROR_HINT,
@@ -84,6 +93,11 @@ const PRE_CANCELLED_QUERY_TTL_MS = 60_000
 
 const STUDIO_DOCUMENT_FILE_NAME = 'studio.datanoa'
 const STUDIO_DOCUMENT_REL_PATH = `.datanoa/${STUDIO_DOCUMENT_FILE_NAME}`
+const WORKSPACE_STUDIO_DOCS_STORAGE_KEY = 'datanoa.workspaceStudioDocs'
+const SCOPED_STUDIO_VIEW_STATES_STORAGE_KEY = 'datanoa.studioViewStatesByConn'
+const MAX_WORKSPACE_STUDIO_DOC_WORKSPACES = 50
+const MAX_WORKSPACE_STUDIO_DOC_PER_WS = 100
+const MAX_SCOPED_STUDIO_VIEW_STATES = 30
 const STUDIO_OPEN_INTENT_TTL_MS = 120_000
 const MAX_STUDIO_OPEN_INTENTS = 64
 const HARD_LINK_UNSUPPORTED_CODES = new Set(['EPERM', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'EMLINK'])
@@ -158,6 +172,14 @@ export function normalizeOrcaWorkerError(err: unknown): Error & { code: string }
       sshChallenge?: unknown
     }
     if (typeof rec.code === 'string' && ORCA_HOST_ERROR_CODES.has(rec.code)) {
+      if (rec.tlsFailure !== undefined) {
+        const safeTlsFailure = sanitizeTlsFailure(rec.tlsFailure)
+        if (safeTlsFailure !== undefined) {
+          rec.tlsFailure = safeTlsFailure
+        } else {
+          delete rec.tlsFailure
+        }
+      }
       if (rec.sshChallenge !== undefined) {
         rec.sshChallenge = sanitizeJsonPayload(rec.sshChallenge)
       }
@@ -512,13 +534,11 @@ function normalizeStudioDocumentKey(raw: unknown): string {
 }
 
 function normalizeStudioManagedDocPath(raw: unknown): string {
-  if (typeof raw !== 'string') return ''
-  const cleaned = raw.trim().replace(/\\/g, '/').replace(/^\.\//, '')
-  return cleaned.toLowerCase() === STUDIO_DOCUMENT_REL_PATH ? STUDIO_DOCUMENT_REL_PATH : ''
+  return normalizeManagedStudioDocPath(raw)
 }
 
 function studioIntentKey(workspaceId: string, docPath: string): string {
-  return `${workspaceId}\u0000${docPath}`
+  return `${workspaceId}\u0000${docPath.toLowerCase()}`
 }
 
 interface StudioWorkspaceEntry {
@@ -594,19 +614,29 @@ export function createStudioOpenIntentStore(): StudioOpenIntentStore {
       const workspaceId = normalizeStudioWorkspaceId(query?.workspaceId)
       const documentKey = normalizeStudioDocumentKey(query?.documentKey)
       if (!workspaceId || !isValidStudioDocumentUuid(documentKey)) return null
-      if (query?.docPath && !normalizeStudioManagedDocPath(query.docPath)) return null
-      const intent = intents.get(studioIntentKey(workspaceId, STUDIO_DOCUMENT_REL_PATH))
-      if (intent) return intent.documentKey === documentKey ? intent : null
+      const normalizedDocPath = query?.docPath ? normalizeStudioManagedDocPath(query.docPath) : ''
+      if (query?.docPath && !normalizedDocPath) return null
+      if (normalizedDocPath) {
+        const direct = intents.get(studioIntentKey(workspaceId, normalizedDocPath))
+        if (direct) return direct.documentKey === documentKey ? direct : null
+      } else {
+        for (const candidate of intents.values()) {
+          if (candidate.workspaceId === workspaceId && candidate.documentKey === documentKey) {
+            return candidate
+          }
+        }
+      }
       const identity = folderWorkspaceIdentity(workspaceId)
       if (!identity) return null
       const matches = Array.from(intents.entries()).filter(
-        ([, candidate]) => folderWorkspaceIdentity(candidate.workspaceId) === identity
+        ([, candidate]) =>
+          folderWorkspaceIdentity(candidate.workspaceId) === identity &&
+          candidate.documentKey === documentKey &&
+          (!normalizedDocPath || candidate.docPath.toLowerCase() === normalizedDocPath.toLowerCase())
       )
       if (matches.length !== 1) return null
       const [key, candidate] = matches[0]
-      return verifiedFolderIdentities.get(key) === identity && candidate.documentKey === documentKey
-        ? candidate
-        : null
+      return verifiedFolderIdentities.get(key) === identity ? candidate : null
     },
     current(workspaceId: string, docPath: string): StudioOpenIntent | null {
       prune()
@@ -692,6 +722,283 @@ export async function claimStudioOpenIntentForPanel(
   return { intent, consumed: true, alreadyConsumed: false }
 }
 
+export interface WorkspaceStudioDocEntry {
+  docPath: string
+  documentKey: string
+  updatedAt: number
+}
+
+type WorkspaceStudioDocMap = Record<string, Record<string, WorkspaceStudioDocEntry>>
+
+const workspaceStudioDocMapQueue = createSerializedQueue()
+
+function sanitizeWorkspaceStudioDocMap(raw: unknown): WorkspaceStudioDocMap {
+  const out: WorkspaceStudioDocMap = {}
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out
+  let wsCount = 0
+  for (const [wsId, rawConns] of Object.entries(raw as Record<string, unknown>)) {
+    if (wsCount >= MAX_WORKSPACE_STUDIO_DOC_WORKSPACES) break
+    const cleanWs = wsId.trim()
+    if (!cleanWs || isUnsafeObjectKey(cleanWs)) continue
+    if (!rawConns || typeof rawConns !== 'object' || Array.isArray(rawConns)) continue
+    const perWs: Record<string, WorkspaceStudioDocEntry> = {}
+    let connCount = 0
+    for (const [connId, rawEntry] of Object.entries(rawConns as Record<string, unknown>)) {
+      if (connCount >= MAX_WORKSPACE_STUDIO_DOC_PER_WS) break
+      const cleanConn = connId.trim()
+      if (!cleanConn || isUnsafeObjectKey(cleanConn)) continue
+      if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) continue
+      const rec = rawEntry as Record<string, unknown>
+      const docPath = normalizeStudioManagedDocPath(rec.docPath)
+      const documentKey = typeof rec.documentKey === 'string' && isValidStudioDocumentUuid(rec.documentKey)
+        ? rec.documentKey.trim()
+        : ''
+      if (!docPath || !documentKey) continue
+      const updatedAt =
+        typeof rec.updatedAt === 'number' && Number.isFinite(rec.updatedAt) && rec.updatedAt >= 0
+          ? rec.updatedAt
+          : 0
+      perWs[cleanConn] = { docPath, documentKey, updatedAt }
+      connCount += 1
+    }
+    if (connCount > 0) {
+      out[cleanWs] = perWs
+      wsCount += 1
+    }
+  }
+  return out
+}
+
+export function isLegacyStudioDocPath(docPath: string | undefined | null): boolean {
+  if (!docPath) return false
+  return normalizeStudioManagedDocPath(docPath).toLowerCase() === STUDIO_DOCUMENT_REL_PATH
+}
+
+/**
+ * Authoritatively resolves the workspace-relative `.datanoa/<name>.datanoa` path for a live Studio
+ * document UUID (`studioId`), first from the persisted workspace doc map and then by safely
+ * scanning `.datanoa/*.datanoa` headers on disk. Required because Orca's sandboxed `orca/frame`
+ * `EditorSession` API does not expose the opened file path to custom editor iframes.
+ */
+export async function resolveWorkspaceManagedDocPathByKey(
+  orca: Pick<OrcaWorkerApi, 'storage' | 'host'>,
+  workspaceId: string,
+  documentKey: string
+): Promise<string> {
+  const cleanWs = workspaceId.trim()
+  const cleanKey = documentKey.trim()
+  if (!cleanWs || !isValidStudioDocumentUuid(cleanKey)) return ''
+
+  const docMap = await readWorkspaceStudioDocMap(orca)
+  const exactWsEntries = docMap[cleanWs]
+  if (exactWsEntries) {
+    for (const entry of Object.values(exactWsEntries)) {
+      if (entry.documentKey === cleanKey) {
+        const normalized = normalizeStudioManagedDocPath(entry.docPath)
+        if (normalized) return normalized
+      }
+    }
+  }
+  for (const [wsKey, perWs] of Object.entries(docMap)) {
+    if (wsKey === cleanWs || !workspaceIdsMatch(wsKey, cleanWs)) continue
+    for (const entry of Object.values(perWs)) {
+      if (entry.documentKey === cleanKey) {
+        const normalized = normalizeStudioManagedDocPath(entry.docPath)
+        if (normalized) return normalized
+      }
+    }
+  }
+
+  try {
+    const listResult = (await orca.host.call('workspace.list')) as StudioWorkspaceList | null
+    const workspaces = Array.isArray(listResult?.workspaces) ? listResult.workspaces : []
+    const ws = workspaces.find(
+      (w) => w && w.path && isLocalWorkspaceHost(w.hostId) && workspaceIdsMatch(w.id, cleanWs)
+    )
+    if (!ws?.path) return ''
+    const workspaceReal = await fs.promises.realpath(ws.path).catch(() => '')
+    if (!workspaceReal) return ''
+    const studioDir = path.join(workspaceReal, '.datanoa')
+    const dirStat = await fs.promises.lstat(studioDir).catch(() => null)
+    if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) return ''
+    const studioDirReal = await fs.promises.realpath(studioDir).catch(() => '')
+    if (!studioDirReal || !isContainedInRoot(workspaceReal, studioDirReal)) return ''
+    const entries = await fs.promises.readdir(studioDirReal, { withFileTypes: true }).catch(() => [])
+    for (const entry of entries) {
+      if (entry.isSymbolicLink() || !entry.isFile()) continue
+      if (!entry.name.toLowerCase().endsWith('.datanoa')) continue
+      const relPath = normalizeStudioManagedDocPath(`.datanoa/${entry.name}`)
+      if (!relPath) continue
+      const fullPath = path.join(studioDirReal, entry.name)
+      const st = await fs.promises.lstat(fullPath).catch(() => null)
+      if (!st || st.isSymbolicLink() || !st.isFile()) continue
+      const info = await readManagedDocHeaderInfo(fullPath, st)
+      if (info.documentKey === cleanKey) {
+        return relPath
+      }
+    }
+  } catch {
+    // Best-effort disk fallback
+  }
+  return ''
+}
+
+export async function readWorkspaceStudioDocMap(
+  orca: Pick<OrcaWorkerApi, 'storage'>
+): Promise<WorkspaceStudioDocMap> {
+  try {
+    const raw = await orca.storage.get(WORKSPACE_STUDIO_DOCS_STORAGE_KEY)
+    return sanitizeWorkspaceStudioDocMap(raw)
+  } catch {
+    return {}
+  }
+}
+
+async function upsertWorkspaceStudioDocEntry(
+  orca: Pick<OrcaWorkerApi, 'storage'>,
+  workspaceId: string,
+  connectionId: string,
+  entry: WorkspaceStudioDocEntry
+): Promise<void> {
+  const cleanWs = workspaceId.trim()
+  const cleanConn = connectionId.trim()
+  const cleanDocPath = normalizeStudioManagedDocPath(entry.docPath)
+  if (!cleanWs || !cleanConn || !cleanDocPath || !isValidStudioDocumentUuid(entry.documentKey)) return
+  if (isUnsafeObjectKey(cleanWs) || isUnsafeObjectKey(cleanConn)) return
+  await workspaceStudioDocMapQueue.run(async () => {
+    const map = await readWorkspaceStudioDocMap(orca)
+    const perWs = map[cleanWs] ? { ...map[cleanWs] } : {}
+    perWs[cleanConn] = {
+      docPath: cleanDocPath,
+      documentKey: entry.documentKey.trim(),
+      updatedAt: entry.updatedAt || Date.now(),
+    }
+    map[cleanWs] = perWs
+    try {
+      await orca.storage.set(WORKSPACE_STUDIO_DOCS_STORAGE_KEY, map as unknown as JsonValue)
+    } catch {
+      // Ignore storage persistence errors
+    }
+  })
+}
+
+async function readManagedDocHeaderInfo(
+  targetPath: string,
+  expectedIdentity?: { dev: number; ino: number }
+): Promise<{ documentKey: string | null; connectionId: string | null }> {
+  let handle: Awaited<ReturnType<typeof fs.promises.open>> | null = null
+  try {
+    const lstatBefore = await fs.promises.lstat(targetPath)
+    if (lstatBefore.isSymbolicLink() || !lstatBefore.isFile()) {
+      return { documentKey: null, connectionId: null }
+    }
+    if (
+      expectedIdentity &&
+      (lstatBefore.dev !== expectedIdentity.dev || lstatBefore.ino !== expectedIdentity.ino)
+    ) {
+      return { documentKey: null, connectionId: null }
+    }
+    const openFlags =
+      typeof fs.constants.O_NOFOLLOW === 'number'
+        ? fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW
+        : 'r'
+    handle = await fs.promises.open(targetPath, openFlags)
+    const before = await handle.stat()
+    if (!before.isFile()) {
+      return { documentKey: null, connectionId: null }
+    }
+    if (before.dev !== lstatBefore.dev || before.ino !== lstatBefore.ino) {
+      return { documentKey: null, connectionId: null }
+    }
+    const buffer = Buffer.alloc(STUDIO_DOCUMENT_HEADER_READ_BYTES)
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
+    const after = await handle.stat()
+    if (after.dev !== before.dev || after.ino !== before.ino) {
+      return { documentKey: null, connectionId: null }
+    }
+    const slice = buffer.subarray(0, bytesRead)
+    return {
+      documentKey: extractDatanoaDocumentKey(slice),
+      connectionId: extractDatanoaHeaderValue(slice, 'connectionId'),
+    }
+  } catch {
+    return { documentKey: null, connectionId: null }
+  } finally {
+    await handle?.close().catch(() => {})
+  }
+}
+
+async function scanManagedStudioDirOwners(
+  studioDirReal: string
+): Promise<{ ownersByLowerRelPath: Map<string, string>; existingLowerNames: Set<string> }> {
+  const ownersByLowerRelPath = new Map<string, string>()
+  const existingLowerNames = new Set<string>()
+  try {
+    const entries = await fs.promises.readdir(studioDirReal, { withFileTypes: true })
+    for (const entry of entries) {
+      existingLowerNames.add(entry.name.toLowerCase())
+      if (entry.isSymbolicLink() || !entry.isFile()) continue
+      if (!entry.name.toLowerCase().endsWith('.datanoa')) continue
+      const relPath = normalizeStudioManagedDocPath(`.datanoa/${entry.name}`)
+      if (!relPath) continue
+      const fullPath = path.join(studioDirReal, entry.name)
+      const st = await fs.promises.lstat(fullPath).catch(() => null)
+      if (!st || st.isSymbolicLink() || !st.isFile()) continue
+      const info = await readManagedDocHeaderInfo(fullPath, st)
+      if (info.connectionId) {
+        ownersByLowerRelPath.set(relPath.toLowerCase(), info.connectionId)
+      }
+    }
+  } catch {
+    // Best-effort directory ownership scan
+  }
+  return { ownersByLowerRelPath, existingLowerNames }
+}
+
+function isContainedInRoot(rootReal: string, candidateReal: string): boolean {
+  const rel = path.relative(rootReal, candidateReal)
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
+}
+
+async function safeUnlinkOwnedManagedDoc(
+  workspacePath: string,
+  relPath: string,
+  expectedConnectionId: string
+): Promise<boolean> {
+  const cleanRel = normalizeStudioManagedDocPath(relPath)
+  if (!cleanRel || !expectedConnectionId) return false
+  try {
+    const workspaceReal = await fs.promises.realpath(workspacePath)
+    const studioDir = path.join(workspaceReal, '.datanoa')
+    const studioDirStat = await fs.promises.lstat(studioDir)
+    if (studioDirStat.isSymbolicLink() || !studioDirStat.isDirectory()) return false
+    const studioDirReal = await fs.promises.realpath(studioDir)
+    if (!isContainedInRoot(workspaceReal, studioDirReal)) return false
+    const dirIdentity = await fs.promises.lstat(studioDirReal)
+    const fileName = cleanRel.slice('.datanoa/'.length)
+    const fullPath = path.join(studioDirReal, fileName)
+    const fileStat = await fs.promises.lstat(fullPath)
+    if (fileStat.isSymbolicLink() || !fileStat.isFile()) return false
+    const realFile = await fs.promises.realpath(fullPath)
+    if (!isContainedInRoot(studioDirReal, realFile)) return false
+    const info = await readManagedDocHeaderInfo(fullPath, fileStat)
+    if (info.connectionId !== expectedConnectionId) return false
+    // Re-verify directory identity & target file inode immediately before unlink to narrow TOCTOU
+    const dirCheck = await fs.promises.lstat(studioDirReal)
+    if (dirCheck.isSymbolicLink() || !dirCheck.isDirectory() || dirCheck.dev !== dirIdentity.dev || dirCheck.ino !== dirIdentity.ino) {
+      return false
+    }
+    const fileCheck = await fs.promises.lstat(fullPath)
+    if (fileCheck.isSymbolicLink() || !fileCheck.isFile() || fileCheck.dev !== fileStat.dev || fileCheck.ino !== fileStat.ino) {
+      return false
+    }
+    await fs.promises.unlink(fullPath)
+    return true
+  } catch {
+    return false
+  }
+}
+
 export async function openStudioDocumentInOrca(
   orca: OrcaWorkerApi,
   options?: {
@@ -704,13 +1011,19 @@ export async function openStudioDocumentInOrca(
     workspaceId?: string
   },
   sessionManager?: SessionManager,
-  intentStore?: StudioOpenIntentStore
+  intentStore?: StudioOpenIntentStore,
+  tabRegistry?: StudioTabRegistry
 ): Promise<{
   ok: boolean
   path?: string
   message?: string
   navToken?: string
   documentKey?: string | null
+  deduplicated?: boolean
+  dedupeReason?: 'same-connection' | 'same-target'
+  resolvedConnectionId?: string
+  resolvedConnectionName?: string
+  tabTitle?: string
   code?: 'workspace_required' | 'workspace_not_found' | 'workspace_ambiguous' | 'document_create_unavailable'
 }> {
   const intentSequence = intentStore ? intentStore.nextSequence() : 0
@@ -803,11 +1116,6 @@ export async function openStudioDocumentInOrca(
       target = matches[0]
     }
 
-    const isContainedInRoot = (rootReal: string, candidateReal: string): boolean => {
-      const rel = path.relative(rootReal, candidateReal)
-      return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
-    }
-
     const assertContainedRegularOrMissing = async (
       rootReal: string,
       targetPath: string,
@@ -856,7 +1164,8 @@ export async function openStudioDocumentInOrca(
       dirReal: string,
       identity: fs.Stats,
       targetPath: string,
-      fileContent: string
+      fileContent: string,
+      docLabel = STUDIO_DOCUMENT_REL_PATH
     ): Promise<{ created: boolean }> => {
       await assertStudioDirIdentity(dirReal, identity)
       const tmpPath = `${targetPath}.tmp.${process.pid}.${Date.now()}.${randomUUID().slice(0, 8)}`
@@ -870,7 +1179,7 @@ export async function openStudioDocumentInOrca(
         const alreadyPresent = await assertContainedRegularOrMissing(
           dirReal,
           targetPath,
-          '.datanoa/studio.datanoa'
+          docLabel
         )
         if (alreadyPresent) return { created: false }
         try {
@@ -882,7 +1191,7 @@ export async function openStudioDocumentInOrca(
             const raced = await assertContainedRegularOrMissing(
               dirReal,
               targetPath,
-              '.datanoa/studio.datanoa'
+              docLabel
             )
             if (raced) return { created: false }
             throw err
@@ -912,30 +1221,12 @@ export async function openStudioDocumentInOrca(
       targetPath: string,
       expectedIdentity?: { dev: number; ino: number }
     ): Promise<string | null> => {
-      let handle: Awaited<ReturnType<typeof fs.promises.open>> | null = null
-      try {
-        handle = await fs.promises.open(targetPath, 'r')
-        const before = await handle.stat()
-        if (
-          expectedIdentity &&
-          (before.dev !== expectedIdentity.dev || before.ino !== expectedIdentity.ino)
-        ) {
-          return null
-        }
-        const buffer = Buffer.alloc(STUDIO_DOCUMENT_HEADER_READ_BYTES)
-        const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
-        const after = await handle.stat()
-        if (after.dev !== before.dev || after.ino !== before.ino) return null
-        return extractDatanoaDocumentKey(buffer.subarray(0, bytesRead))
-      } catch {
-        return null
-      } finally {
-        await handle?.close().catch(() => {})
-      }
+      const info = await readManagedDocHeaderInfo(targetPath, expectedIdentity)
+      return info.documentKey
     }
 
     const workspaceReal = await fs.promises.realpath(target.path)
-    const studioDir = path.join(target.path, '.datanoa')
+    const studioDir = path.join(workspaceReal, '.datanoa')
     let studioDirStat: fs.Stats | null = null
     try {
       studioDirStat = await fs.promises.lstat(studioDir)
@@ -981,8 +1272,7 @@ export async function openStudioDocumentInOrca(
       })
     }
 
-    const fileName = STUDIO_DOCUMENT_FILE_NAME
-    const fullFilePath = path.join(studioDirReal, fileName)
+    const fileNameFallback = STUDIO_DOCUMENT_FILE_NAME
 
     let resolvedConnectionId =
       typeof options?.connectionId === 'string' && options.connectionId.trim().length > 0
@@ -1005,6 +1295,11 @@ export async function openStudioDocumentInOrca(
       }
     }
 
+    const profile =
+      resolvedConnectionId && sessionManager
+        ? await sessionManager.findProfile(resolvedConnectionId)
+        : null
+
     let resolvedSchema =
       typeof options?.schema === 'string' && options.schema.trim().length > 0
         ? options.schema.trim()
@@ -1020,14 +1315,234 @@ export async function openStudioDocumentInOrca(
     const validViewMode = normalizeStudioViewMode(options?.viewMode)
     const studioAction = options?.action === 'import' ? 'import' : undefined
     const navToken = randomUUID()
+    const folderIdentity = target.kind === 'folder' ? folderWorkspaceIdentity(target.id) : ''
+    const hasUniqueFolderIdentity = Boolean(
+      folderIdentity &&
+        !listResult?.truncated &&
+        workspaces.filter((workspace) => workspaceIdsMatch(workspace.id, target.id)).length === 1
+    )
+
+    const profileWantsNamedTab = Boolean(
+      profile &&
+        resolvedConnectionId &&
+        sanitizeConnectionTabBaseName(profile.name, profile.id).toLowerCase() !== 'studio'
+    )
+    const staleTabsToSupersede: Array<{
+      connectionId: string
+      docPath: string
+      documentKey: string
+    }> = []
+
+    const verifyManagedDocExistsOnDisk = async (relCandidate: string): Promise<boolean> => {
+      const safeRel = normalizeStudioManagedDocPath(relCandidate)
+      if (!safeRel) return false
+      const candName = safeRel.slice('.datanoa/'.length)
+      const candFull = path.join(studioDirReal, candName)
+      try {
+        const st = await assertContainedRegularOrMissing(studioDirReal, candFull, safeRel)
+        return Boolean(st)
+      } catch {
+        return false
+      }
+    }
+
+    // Deduplication Check 1: same connectionId already open in a live Studio tab of this workspace.
+    if (tabRegistry && resolvedConnectionId) {
+      const existingLive = tabRegistry.findLiveTabByConnection(target.id, resolvedConnectionId)
+      const safeLivePath = existingLive ? normalizeStudioManagedDocPath(existingLive.docPath) : ''
+      if (existingLive && safeLivePath) {
+        const liveFileExists = await verifyManagedDocExistsOnDisk(safeLivePath)
+        if (!liveFileExists) {
+          // Never call editor.open on a deleted/missing file (prevents Orca ENOENT tab error).
+          tabRegistry.unregisterByPanel(existingLive.panelId)
+        } else {
+          const isStaleLegacy = profileWantsNamedTab && isLegacyStudioDocPath(safeLivePath)
+          const isStalePreRename = Boolean(
+            profile && !isLegacyStudioDocPath(safeLivePath) && !doesManagedDocPathMatchProfile(safeLivePath, profile)
+          )
+          if (isStaleLegacy || isStalePreRename) {
+            staleTabsToSupersede.push({
+              connectionId: existingLive.connectionId,
+              docPath: safeLivePath,
+              documentKey: existingLive.documentKey,
+            })
+          } else {
+            const dedupedIntent: StudioOpenIntent = {
+              connectionId: existingLive.connectionId,
+              table: options?.table || null,
+              schema: resolvedSchema || null,
+              ...(validViewMode ? { viewMode: validViewMode } : {}),
+              ...(studioAction ? { action: studioAction } : {}),
+              navToken,
+              workspaceId: target.id,
+              docPath: safeLivePath,
+              documentKey: existingLive.documentKey,
+              sequence: intentSequence,
+            }
+            try {
+              await orca.host.call('workspace.open', { workspaceId: target.id })
+            } catch {
+              // Ignore if workspace is already focused
+            }
+            await orca.host.call('editor.open', {
+              workspaceId: target.id,
+              path: safeLivePath,
+            })
+            if (intentStore) {
+              intentStore.record(dedupedIntent, hasUniqueFolderIdentity ? folderIdentity : undefined)
+            }
+            const currentIntent = intentStore ? intentStore.current(target.id, safeLivePath) : null
+            if (!intentStore || (currentIntent && currentIntent.navToken === navToken)) {
+              try {
+                orca.panels?.post?.('studio.opened', dedupedIntent)
+              } catch {
+                // Optional event bus
+              }
+            }
+            return {
+              ok: true,
+              path: safeLivePath,
+              navToken,
+              documentKey: existingLive.documentKey,
+              deduplicated: true,
+              dedupeReason: 'same-connection',
+              resolvedConnectionId: existingLive.connectionId,
+              resolvedConnectionName: profile?.name,
+              tabTitle: path.basename(safeLivePath),
+            }
+          }
+        }
+      }
+    }
+
+    // Deduplication Check 2: a different profile pointing to the EXACT same physical DB is already open in this workspace.
+    if (tabRegistry && profile) {
+      const physicalTargetKey = computePhysicalTargetKey(profile)
+      if (physicalTargetKey) {
+        const existingSameTarget = tabRegistry.findLiveTabByPhysicalTarget(target.id, physicalTargetKey)
+        const safeTargetPath = existingSameTarget
+          ? normalizeStudioManagedDocPath(existingSameTarget.docPath)
+          : ''
+        if (existingSameTarget && safeTargetPath) {
+          const targetFileExists = await verifyManagedDocExistsOnDisk(safeTargetPath)
+          if (!targetFileExists) {
+            tabRegistry.unregisterByPanel(existingSameTarget.panelId)
+          } else if (profileWantsNamedTab && isLegacyStudioDocPath(safeTargetPath)) {
+            if (!staleTabsToSupersede.some((t) => t.documentKey === existingSameTarget.documentKey)) {
+              staleTabsToSupersede.push({
+                connectionId: existingSameTarget.connectionId,
+                docPath: safeTargetPath,
+                documentKey: existingSameTarget.documentKey,
+              })
+            }
+          } else {
+            const existingProfile = sessionManager
+              ? await sessionManager.findProfile(existingSameTarget.connectionId)
+              : null
+            const existingName = existingProfile?.name || existingSameTarget.connectionId
+            try {
+              await orca.host.call('workspace.open', { workspaceId: target.id })
+            } catch {
+              // Ignore if workspace is already focused
+            }
+            await orca.host.call('editor.open', {
+              workspaceId: target.id,
+              path: safeTargetPath,
+            })
+            return {
+              ok: true,
+              path: safeTargetPath,
+              navToken,
+              documentKey: existingSameTarget.documentKey,
+              deduplicated: true,
+              dedupeReason: 'same-target',
+              resolvedConnectionId: existingSameTarget.connectionId,
+              resolvedConnectionName: existingName,
+              tabTitle: path.basename(safeTargetPath),
+              message: `Focused existing tab "${existingName}" connected to the same database.`,
+            }
+          }
+        }
+      }
+    }
+
     const studioId = randomUUID()
     const sanitizeHeaderVal = (raw: string): string => raw.replace(/[\r\n\0]+/g, ' ').trim()
+
+    // Resolve managed document path FIRST so the exact `.datanoa/<Connection Name>.datanoa`
+    // path can also be embedded into the document header for sandboxed Orca custom editor frames
+    // (where `EditorSession` exposes file text but not the file path).
+    let relPath = STUDIO_DOCUMENT_REL_PATH
+    let fileName = fileNameFallback
+    if (profile && resolvedConnectionId) {
+      const wsDocMap = await readWorkspaceStudioDocMap(orca)
+      const perWsDocs = wsDocMap[target.id] ?? {}
+      const { ownersByLowerRelPath: diskOwners, existingLowerNames } =
+        await scanManagedStudioDirOwners(studioDirReal)
+      const mappedOwners = new Map<string, string>()
+      for (const [cid, entry] of Object.entries(perWsDocs)) {
+        mappedOwners.set(entry.docPath.toLowerCase(), cid)
+      }
+      const isOwnedByAnotherConnection = (candidateRelPath: string): boolean => {
+        const lower = candidateRelPath.toLowerCase()
+        const diskOwner = diskOwners.get(lower)
+        if (diskOwner && diskOwner !== resolvedConnectionId) return true
+        const mappedOwner = mappedOwners.get(lower)
+        if (mappedOwner && mappedOwner !== resolvedConnectionId) return true
+        // Also avoid clobbering an unrelated existing `.datanoa/<file>.datanoa` that has no connectionId header
+        if (!diskOwner && !mappedOwner) {
+          const candidateName = candidateRelPath.slice('.datanoa/'.length).toLowerCase()
+          if (existingLowerNames.has(candidateName)) {
+            return true
+          }
+        }
+        return false
+      }
+
+      const desiredRelPath = resolveUniqueManagedDocRelPath(profile, isOwnedByAnotherConnection)
+      const existingMapped = perWsDocs[resolvedConnectionId]
+      const mappedMatchesName = Boolean(
+        existingMapped && doesManagedDocPathMatchProfile(existingMapped.docPath, profile)
+      )
+
+      if (mappedMatchesName && existingMapped) {
+        const mappedName = existingMapped.docPath.slice('.datanoa/'.length)
+        const mappedFull = path.join(studioDirReal, mappedName)
+        const mappedStat = await assertContainedRegularOrMissing(
+          studioDirReal,
+          mappedFull,
+          existingMapped.docPath
+        )
+        if (mappedStat) {
+          const mappedHeader = await readManagedDocHeaderInfo(mappedFull, mappedStat)
+          if (!mappedHeader.connectionId || mappedHeader.connectionId === resolvedConnectionId) {
+            relPath = existingMapped.docPath
+            fileName = mappedName
+          } else {
+            relPath = desiredRelPath
+            fileName = desiredRelPath.slice('.datanoa/'.length)
+          }
+        } else {
+          relPath = desiredRelPath
+          fileName = desiredRelPath.slice('.datanoa/'.length)
+        }
+      } else {
+        // Never unlink the previously mapped file here: Orca may still have that tab open in its
+        // tab bar (no tabs.close API in Host API 1.10). Unlinking on open causes ENOENT in Orca;
+        // superseded files are cleaned up safely when the old tab closes or the connection is deleted.
+        relPath = desiredRelPath
+        fileName = desiredRelPath.slice('.datanoa/'.length)
+      }
+    }
+
     const safeConnHeader = sanitizeHeaderVal(resolvedConnectionId)
+    const safeDocPathHeader = sanitizeHeaderVal(relPath)
     const safeTableHeader = options?.table ? sanitizeHeaderVal(options.table) : ''
     const safeSchemaHeader = resolvedSchema ? sanitizeHeaderVal(resolvedSchema) : ''
     const headerLines = [
       `-- datanoa: connectionId=${safeConnHeader}`,
       `-- datanoa: studioId=${studioId}`,
+      safeDocPathHeader ? `-- datanoa: docPath=${safeDocPathHeader}` : '',
       safeTableHeader ? `-- datanoa: table=${safeTableHeader}` : '',
       safeSchemaHeader ? `-- datanoa: schema=${safeSchemaHeader}` : '',
       validViewMode ? `-- datanoa: viewMode=${sanitizeHeaderVal(validViewMode)}` : '',
@@ -1035,10 +1550,6 @@ export async function openStudioDocumentInOrca(
       navToken ? `-- datanoa: navToken=${sanitizeHeaderVal(navToken)}` : '',
     ].filter(Boolean)
 
-    const profile =
-      resolvedConnectionId && sessionManager
-        ? await sessionManager.findProfile(resolvedConnectionId)
-        : null
     const dialect = profile?.driver ?? 'postgres'
     const quotedTable = options?.table ? quoteIdentForDialect(options.table, dialect) : ''
     const qualifiedTable =
@@ -1070,28 +1581,42 @@ export async function openStudioDocumentInOrca(
                 : '-- Datanoa SQL Studio\nSELECT 1;\n')
 
     const content = `${headerLines.join('\n')}\n${defaultSql}\n`
-    const relPath = STUDIO_DOCUMENT_REL_PATH
+
+    const fullFilePath = path.join(studioDirReal, fileName)
     const existingDocument = await assertContainedRegularOrMissing(
       studioDirReal,
       fullFilePath,
-      '.datanoa/studio.datanoa'
+      relPath
     )
     let documentKey: string | null = null
     if (existingDocument) {
-      documentKey = await readStudioDocumentKey(fullFilePath, existingDocument)
+      const existingInfo = await readManagedDocHeaderInfo(fullFilePath, existingDocument)
+      if (
+        profile &&
+        resolvedConnectionId &&
+        existingInfo.connectionId &&
+        existingInfo.connectionId !== resolvedConnectionId
+      ) {
+        throw createHostError(
+          'conflict',
+          `Refusing to open ${relPath} because it is owned by another connection.`
+        )
+      }
+      documentKey = existingInfo.documentKey
     } else {
       documentKey = studioId
       const published = await publishStudioDocumentExclusive(
         studioDirReal,
         studioDirIdentity,
         fullFilePath,
-        content
+        content,
+        relPath
       )
       if (!published.created) {
         const racedDocument = await assertContainedRegularOrMissing(
           studioDirReal,
           fullFilePath,
-          '.datanoa/studio.datanoa'
+          relPath
         )
         documentKey = racedDocument
           ? await readStudioDocumentKey(fullFilePath, racedDocument)
@@ -1125,9 +1650,47 @@ export async function openStudioDocumentInOrca(
     } catch (err) {
       throw err
     }
-    const folderIdentity = target.kind === 'folder' ? folderWorkspaceIdentity(target.id) : ''
-    const hasUniqueFolderIdentity = folderIdentity && !listResult?.truncated &&
-      workspaces.filter((workspace) => workspaceIdsMatch(workspace.id, target.id)).length === 1
+
+    if (tabRegistry && documentKey) {
+      // Clear any previous superseded mark if this exact file is intentionally reopened
+      // (e.g. connection renamed `redis` -> `av` -> back to `redis`).
+      tabRegistry.clearSupersededRecord(documentKey)
+    }
+
+    if (tabRegistry && staleTabsToSupersede.length > 0 && !isLegacyStudioDocPath(relPath)) {
+      const nextDisplayName = profile?.name || resolvedConnectionId
+      for (const staleTab of staleTabsToSupersede) {
+        if (staleTab.docPath.toLowerCase() === relPath.toLowerCase()) continue
+        tabRegistry.markTabsSuperseded(
+          target.id,
+          staleTab.connectionId,
+          staleTab.docPath,
+          relPath,
+          nextDisplayName
+        )
+        try {
+          orca.panels?.post?.('studio.tabSuperseded', {
+            workspaceId: target.id,
+            connectionId: staleTab.connectionId,
+            oldDocPath: staleTab.docPath,
+            oldDocumentKey: staleTab.documentKey,
+            newDocPath: relPath,
+            newConnectionName: nextDisplayName,
+          })
+        } catch {
+          // Optional event bus
+        }
+      }
+    }
+
+    if (profile && resolvedConnectionId && documentKey && isValidStudioDocumentUuid(documentKey)) {
+      await upsertWorkspaceStudioDocEntry(orca, target.id, resolvedConnectionId, {
+        docPath: relPath,
+        documentKey,
+        updatedAt: Date.now(),
+      })
+    }
+
     if (intentStore) intentStore.record(intent, hasUniqueFolderIdentity ? folderIdentity : undefined)
 
     const currentIntent = intentStore ? intentStore.current(target.id, relPath) : null
@@ -1143,14 +1706,232 @@ export async function openStudioDocumentInOrca(
       path: relPath,
       navToken,
       documentKey,
+      resolvedConnectionId: resolvedConnectionId || undefined,
+      resolvedConnectionName: profile?.name,
+      tabTitle: path.basename(relPath),
     }
   } catch (err: unknown) {
     const msg = scrubCredentialsInText(err instanceof Error ? err.message : String(err))
-    orca.log(`[Worker] studio.open failed: ${msg}`)
+    orca.log?.(`[Worker] studio.open failed: ${msg}`)
     if (readFsErrorCode(err) === 'unavailable') {
       return { ok: false, code: 'document_create_unavailable', message: msg }
     }
     return { ok: false, message: msg }
+  }
+}
+
+export async function cleanupSupersededDocIfUnused(
+  orca: Pick<OrcaWorkerApi, 'host'>,
+  tabRegistry: StudioTabRegistry,
+  record: { workspaceId: string; connectionId: string; oldDocPath: string; newDocPath: string }
+): Promise<void> {
+  if (!record.oldDocPath || isLegacyStudioDocPath(record.oldDocPath)) return
+  if (record.oldDocPath.toLowerCase() === record.newDocPath.toLowerCase()) return
+  if (tabRegistry.hasLiveTabAtPath(record.workspaceId, record.oldDocPath)) return
+  try {
+    const listResult = (await orca.host.call('workspace.list')) as StudioWorkspaceList | null
+    const workspaces = Array.isArray(listResult?.workspaces) ? listResult.workspaces : []
+    const ws = workspaces.find(
+      (w) => w && w.path && isLocalWorkspaceHost(w.hostId) && workspaceIdsMatch(w.id, record.workspaceId)
+    )
+    if (!ws?.path) return
+    await safeUnlinkOwnedManagedDoc(ws.path, record.oldDocPath, record.connectionId)
+  } catch {
+    // Best-effort cleanup on superseded tab close
+  }
+}
+
+export async function migrateConnectionStudioDocsOnRename(
+  orca: OrcaWorkerApi,
+  sessionManager: SessionManager,
+  tabRegistry: StudioTabRegistry,
+  intentStore: StudioOpenIntentStore | undefined,
+  prevProfile: ConnectionProfile,
+  nextProfile: ConnectionProfile
+): Promise<void> {
+  if (!prevProfile?.id || !nextProfile?.id || prevProfile.id !== nextProfile.id) return
+  const prevBase = sanitizeConnectionTabBaseName(prevProfile.name, prevProfile.id)
+  const nextBase = sanitizeConnectionTabBaseName(nextProfile.name, nextProfile.id)
+  const nextTargetKey = computePhysicalTargetKey(nextProfile)
+  tabRegistry.updateConnectionPhysicalTarget(nextProfile.id, nextTargetKey)
+  if (prevBase === nextBase) return
+
+  const wsMap = await readWorkspaceStudioDocMap(orca)
+  const liveTabs = tabRegistry.findLiveTabsByConnectionAcrossWorkspaces(nextProfile.id)
+
+  let workspaces: StudioWorkspaceEntry[] = []
+  try {
+    const listResult = (await orca.host.call('workspace.list')) as StudioWorkspaceList | null
+    if (Array.isArray(listResult?.workspaces)) {
+      workspaces = listResult.workspaces
+    }
+  } catch {
+    return
+  }
+
+  // Deduplicate affected workspaces by canonical workspace entry from `workspace.list`
+  // so folder/UUID aliases never split a single workspace into two conflicting branches.
+  const affectedWorkspaces = new Map<
+    string,
+    { ws: StudioWorkspaceEntry; liveTab?: { docPath: string; workspaceId: string }; mapKeys: string[]; mapDocPath?: string }
+  >()
+  const ensureBucket = (ws: StudioWorkspaceEntry) => {
+    let bucket = affectedWorkspaces.get(ws.id)
+    if (!bucket) {
+      bucket = { ws, mapKeys: [] }
+      affectedWorkspaces.set(ws.id, bucket)
+    }
+    return bucket
+  }
+
+  for (const tab of liveTabs) {
+    const ws = workspaces.find(
+      (w) => w && w.path && isLocalWorkspaceHost(w.hostId) && workspaceIdsMatch(w.id, tab.workspaceId)
+    )
+    if (!ws) continue
+    const bucket = ensureBucket(ws)
+    bucket.liveTab = { docPath: tab.docPath, workspaceId: tab.workspaceId }
+  }
+  for (const [mapWsId, perWs] of Object.entries(wsMap)) {
+    const entry = perWs[nextProfile.id]
+    if (!entry) continue
+    const ws = workspaces.find(
+      (w) => w && w.path && isLocalWorkspaceHost(w.hostId) && workspaceIdsMatch(w.id, mapWsId)
+    )
+    if (!ws) continue
+    const bucket = ensureBucket(ws)
+    bucket.mapKeys.push(mapWsId)
+    if (!bucket.mapDocPath) bucket.mapDocPath = entry.docPath
+  }
+  if (affectedWorkspaces.size === 0) return
+
+  for (const { ws, liveTab, mapKeys, mapDocPath } of affectedWorkspaces.values()) {
+    const oldDocPath = liveTab?.docPath || mapDocPath || ''
+    if (!oldDocPath) continue
+
+    if (liveTab) {
+      // Mark old live tab superseded first so openStudioDocumentInOrca creates & opens the new-named file
+      // while leaving oldDocPath intact on disk until the user closes the old tab (prevents Orca ENOENT).
+      const provisionalNewPath = `.datanoa/${nextBase}.datanoa`
+      const supersededTabs = tabRegistry.markTabsSuperseded(
+        ws.id,
+        nextProfile.id,
+        oldDocPath,
+        provisionalNewPath,
+        nextProfile.name
+      )
+      const opened = await openStudioDocumentInOrca(
+        orca,
+        { connectionId: nextProfile.id, workspaceId: ws.id },
+        sessionManager,
+        intentStore,
+        tabRegistry
+      )
+      if (!opened.ok || !opened.path) {
+        tabRegistry.restoreSupersededTabs(supersededTabs)
+        continue
+      }
+      tabRegistry.updateSupersededNewPath(supersededTabs, opened.path)
+      if (opened.path.toLowerCase() !== oldDocPath.toLowerCase()) {
+        try {
+          orca.panels?.post?.('studio.tabSuperseded', {
+            workspaceId: ws.id,
+            connectionId: nextProfile.id,
+            oldDocPath,
+            ...(supersededTabs[0]?.documentKey ? { oldDocumentKey: supersededTabs[0].documentKey } : {}),
+            newDocPath: opened.path,
+            newConnectionName: nextProfile.name,
+          })
+        } catch {
+          // Optional event bus
+        }
+      }
+    } else if (mapKeys.length > 0) {
+      // Clear stale docMap mapping so the next open creates the newly-named file; do not unlink
+      // oldDocPath eagerly in case Orca still holds an unmounted/restored tab for it (zero ENOENT).
+      await workspaceStudioDocMapQueue.run(async () => {
+        const latest = await readWorkspaceStudioDocMap(orca)
+        let changed = false
+        for (const mapWsId of mapKeys) {
+          if (latest[mapWsId]?.[nextProfile.id]) {
+            delete latest[mapWsId][nextProfile.id]
+            if (Object.keys(latest[mapWsId]).length === 0) {
+              delete latest[mapWsId]
+            }
+            changed = true
+          }
+        }
+        if (changed) {
+          await orca.storage.set(WORKSPACE_STUDIO_DOCS_STORAGE_KEY, latest as unknown as JsonValue).catch(() => {})
+        }
+      })
+    }
+  }
+}
+
+export async function cleanupConnectionStudioDocsOnDelete(
+  orca: OrcaWorkerApi,
+  tabRegistry: StudioTabRegistry,
+  deletedConnectionId: string,
+  deletedConnectionName?: string
+): Promise<void> {
+  if (!deletedConnectionId) return
+  const liveTabs = tabRegistry.markConnectionDeleted(deletedConnectionId)
+  const wsMap = await readWorkspaceStudioDocMap(orca)
+
+  const docsToClean = new Map<string, Set<string>>()
+  for (const tab of liveTabs) {
+    if (!docsToClean.has(tab.workspaceId)) docsToClean.set(tab.workspaceId, new Set())
+    docsToClean.get(tab.workspaceId)?.add(tab.docPath)
+  }
+  for (const [wsId, perWs] of Object.entries(wsMap)) {
+    const entry = perWs[deletedConnectionId]
+    if (entry?.docPath) {
+      if (!docsToClean.has(wsId)) docsToClean.set(wsId, new Set())
+      docsToClean.get(wsId)?.add(entry.docPath)
+    }
+  }
+
+  if (docsToClean.size > 0) {
+    try {
+      const listResult = (await orca.host.call('workspace.list')) as StudioWorkspaceList | null
+      const workspaces = Array.isArray(listResult?.workspaces) ? listResult.workspaces : []
+      for (const [wsId, paths] of docsToClean.entries()) {
+        const ws = workspaces.find((w) => w && workspaceIdsMatch(w.id, wsId))
+        if (!ws || !ws.path || !isLocalWorkspaceHost(ws.hostId)) continue
+        for (const relPath of paths) {
+          await safeUnlinkOwnedManagedDoc(ws.path, relPath, deletedConnectionId)
+        }
+      }
+    } catch {
+      // Ignore host list failures on delete cleanup
+    }
+  }
+
+  await workspaceStudioDocMapQueue.run(async () => {
+    const latest = await readWorkspaceStudioDocMap(orca)
+    let changed = false
+    for (const [wsId, perWs] of Object.entries(latest)) {
+      if (perWs[deletedConnectionId]) {
+        delete perWs[deletedConnectionId]
+        if (Object.keys(perWs).length === 0) {
+          delete latest[wsId]
+        }
+        changed = true
+      }
+    }
+    if (changed) {
+      await orca.storage.set(WORKSPACE_STUDIO_DOCS_STORAGE_KEY, latest as unknown as JsonValue).catch(() => {})
+    }
+  })
+
+  try {
+    orca.panels?.post?.('studio.connectionDeleted', {
+      connectionId: deletedConnectionId,
+      ...(deletedConnectionName ? { connectionName: deletedConnectionName } : {}),
+    })
+  } catch {
+    // Optional event bus
   }
 }
 
@@ -1407,7 +2188,7 @@ export interface HostConfigBackupPayload {
 }
 
 const inMemoryUiSessionSnapshots = new Map<
-  'panel' | 'studio',
+  string,
   {
     viewState: Record<string, unknown> | null
     dataCache: Record<string, unknown> | null
@@ -1416,6 +2197,27 @@ const inMemoryUiSessionSnapshots = new Map<
 >()
 let inMemorySelectedSchemaByConn: Record<string, PersistedSchemaSelectionEntry> | null = null
 const selectedSchemaStoreQueue = createSerializedQueue()
+
+function normalizeUiSessionScopeKey(raw: unknown): string {
+  if (typeof raw !== 'string') return ''
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.length > 128 || isUnsafeObjectKey(trimmed)) return ''
+  return trimmed
+}
+
+function uiSessionSnapshotMemKey(surface: 'panel' | 'studio', scopeKey?: string): string {
+  const cleanScope = surface === 'studio' ? normalizeUiSessionScopeKey(scopeKey) : ''
+  return cleanScope ? `studio:${cleanScope}` : surface
+}
+
+function pruneScopedStudioSnapshotsInMemory(): void {
+  const scopedKeys = Array.from(inMemoryUiSessionSnapshots.keys()).filter((k) => k.startsWith('studio:'))
+  while (scopedKeys.length > MAX_SCOPED_STUDIO_VIEW_STATES) {
+    const oldestKey = scopedKeys.shift()
+    if (!oldestKey) break
+    inMemoryUiSessionSnapshots.delete(oldestKey)
+  }
+}
 
 export function clearInMemoryUiSessionSnapshots(): void {
   inMemoryUiSessionSnapshots.clear()
@@ -1666,6 +2468,23 @@ export async function clearPersistedSelectedSchema(
         // Ignore storage update error
       }
     }
+    // Also prune connection-scoped Studio view state from worker RAM and persistent storage.
+    inMemoryUiSessionSnapshots.delete(`studio:${cleanConn}`)
+    try {
+      const rawScoped = await orca.storage.get(SCOPED_STUDIO_VIEW_STATES_STORAGE_KEY)
+      if (rawScoped && typeof rawScoped === 'object' && !Array.isArray(rawScoped)) {
+        const scopedMap = { ...(rawScoped as Record<string, unknown>) }
+        if (cleanConn in scopedMap) {
+          delete scopedMap[cleanConn]
+          await orca.storage.set(
+            SCOPED_STUDIO_VIEW_STATES_STORAGE_KEY,
+            scopedMap as unknown as JsonValue
+          )
+        }
+      }
+    } catch {
+      // Ignore storage update error
+    }
     if (isLiveDesktopHost && (backupPatch.panelViewState || backupPatch.studioViewState)) {
       void writeHostConfigBackupPatch(backupPatch)
     }
@@ -1840,16 +2659,37 @@ export function scrubAndEnhanceWorkerError(err: unknown): unknown {
     sanitized.name = err.name
     const rec = err as Error & {
       code?: unknown
+      errno?: unknown
+      sqlState?: unknown
+      syscall?: unknown
+      address?: unknown
+      port?: unknown
+      severity?: unknown
+      position?: unknown
       tlsFailure?: unknown
       sshChallenge?: unknown
     }
     const sanitizedRec = sanitized as Error & {
       code?: unknown
+      errno?: unknown
+      sqlState?: unknown
+      syscall?: unknown
+      address?: unknown
+      port?: unknown
+      severity?: unknown
+      position?: unknown
       tlsFailure?: unknown
       sshChallenge?: unknown
     }
-    if (rec.code !== undefined) {
-      sanitizedRec.code = rec.code
+    if (rec.code !== undefined) sanitizedRec.code = rec.code
+    if (typeof rec.errno === 'number' && Number.isFinite(rec.errno)) sanitizedRec.errno = rec.errno
+    if (typeof rec.sqlState === 'string' && rec.sqlState.trim()) sanitizedRec.sqlState = rec.sqlState
+    if (typeof rec.syscall === 'string' && rec.syscall.trim()) sanitizedRec.syscall = rec.syscall
+    if (typeof rec.address === 'string' && rec.address.trim()) sanitizedRec.address = rec.address
+    if (typeof rec.port === 'number' && Number.isFinite(rec.port)) sanitizedRec.port = rec.port
+    if (typeof rec.severity === 'string' && rec.severity.trim()) sanitizedRec.severity = rec.severity
+    if (typeof rec.position === 'string' || typeof rec.position === 'number') {
+      sanitizedRec.position = rec.position
     }
     const safeTlsFailure = sanitizeTlsFailure(rec.tlsFailure)
     if (safeTlsFailure !== undefined) {
@@ -2200,14 +3040,22 @@ export async function clearUiDataCacheForConnection(connectionId: string): Promi
   if (!cleanConn) return
   for (const surface of ['panel', 'studio'] as const) {
     await uiSessionSnapshotQueues[surface].run(async () => {
-      const prev = inMemoryUiSessionSnapshots.get(surface)
-      if (!prev?.dataCache || typeof prev.dataCache !== 'object') return
-      const nextDataCache = pruneConnectionFromUiDataCache(prev.dataCache, cleanConn)
-      inMemoryUiSessionSnapshots.set(surface, {
-        ...prev,
-        dataCache: nextDataCache,
-        updatedAt: Date.now(),
-      })
+      const targetKeys =
+        surface === 'panel'
+          ? ['panel']
+          : Array.from(inMemoryUiSessionSnapshots.keys()).filter(
+              (key) => key === 'studio' || key.startsWith('studio:')
+            )
+      for (const key of targetKeys) {
+        const prev = inMemoryUiSessionSnapshots.get(key)
+        if (!prev?.dataCache || typeof prev.dataCache !== 'object') continue
+        const nextDataCache = pruneConnectionFromUiDataCache(prev.dataCache, cleanConn)
+        inMemoryUiSessionSnapshots.set(key, {
+          ...prev,
+          dataCache: nextDataCache,
+          updatedAt: Date.now(),
+        })
+      }
     })
   }
 }
@@ -2216,12 +3064,15 @@ export async function saveUiSessionSnapshot(
   orca: OrcaWorkerApi,
   surface: 'panel' | 'studio',
   input: {
+    scopeKey?: string
     viewState?: Record<string, unknown> | null
     dataCache?: Record<string, unknown> | null
   }
 ): Promise<{ ok: true; updatedAt: number }> {
+  const cleanScope = surface === 'studio' ? normalizeUiSessionScopeKey(input?.scopeKey) : ''
+  const memKey = uiSessionSnapshotMemKey(surface, cleanScope)
   return await uiSessionSnapshotQueues[surface].run(async () => {
-    const prev = inMemoryUiSessionSnapshots.get(surface) ?? {
+    const prev = inMemoryUiSessionSnapshots.get(memKey) ?? {
       viewState: null,
       dataCache: null,
       updatedAt: 0,
@@ -2257,28 +3108,52 @@ export async function saveUiSessionSnapshot(
       nextDataCache = bounded.dataCache ?? null
     }
     const updatedAt = Date.now()
-    inMemoryUiSessionSnapshots.set(surface, {
+    inMemoryUiSessionSnapshots.delete(memKey)
+    inMemoryUiSessionSnapshots.set(memKey, {
       viewState: nextViewState,
       dataCache: nextDataCache,
       updatedAt,
     })
+    if (cleanScope) {
+      pruneScopedStudioSnapshotsInMemory()
+    }
 
     if (nextViewState) {
       await mergePersistedSelectedSchemas(orca, nextViewState)
-      const storageKey =
-        surface === 'panel' ? 'datanoa.panelViewState' : 'datanoa.studioViewState'
-      try {
-        await orca.storage.set(storageKey, nextViewState as JsonValue)
-      } catch {
-        // Ignore storage write failure
-      }
-      const isLiveDesktopHost = Boolean(orca.host && typeof orca.host.call === 'function')
-      if (isLiveDesktopHost) {
-        void writeHostConfigBackupPatch(
-          surface === 'panel'
-            ? { panelViewState: nextViewState }
-            : { studioViewState: nextViewState }
-        )
+      if (cleanScope) {
+        try {
+          const rawMap = await orca.storage.get(SCOPED_STUDIO_VIEW_STATES_STORAGE_KEY)
+          const map: Record<string, Record<string, unknown>> =
+            rawMap && typeof rawMap === 'object' && !Array.isArray(rawMap)
+              ? { ...(rawMap as Record<string, Record<string, unknown>>) }
+              : {}
+          delete map[cleanScope]
+          map[cleanScope] = { ...nextViewState, updatedAt }
+          const keys = Object.keys(map)
+          while (keys.length > MAX_SCOPED_STUDIO_VIEW_STATES) {
+            const oldest = keys.shift()
+            if (oldest) delete map[oldest]
+          }
+          await orca.storage.set(SCOPED_STUDIO_VIEW_STATES_STORAGE_KEY, map as unknown as JsonValue)
+        } catch {
+          // Ignore storage write failure
+        }
+      } else {
+        const storageKey =
+          surface === 'panel' ? 'datanoa.panelViewState' : 'datanoa.studioViewState'
+        try {
+          await orca.storage.set(storageKey, nextViewState as JsonValue)
+        } catch {
+          // Ignore storage write failure
+        }
+        const isLiveDesktopHost = Boolean(orca.host && typeof orca.host.call === 'function')
+        if (isLiveDesktopHost) {
+          void writeHostConfigBackupPatch(
+            surface === 'panel'
+              ? { panelViewState: nextViewState }
+              : { studioViewState: nextViewState }
+          )
+        }
       }
     }
     return { ok: true, updatedAt }
@@ -2359,34 +3234,67 @@ function reconcileViewStateWithPersistedSchemas(
 
 export async function getUiSessionSnapshot(
   orca: OrcaWorkerApi,
-  surface: 'panel' | 'studio'
+  surface: 'panel' | 'studio',
+  scopeKey?: string
 ): Promise<{
   viewState: Record<string, unknown> | null
   dataCache: Record<string, unknown> | null
   updatedAt: number
 }> {
-  const mem = inMemoryUiSessionSnapshots.get(surface)
+  const cleanScope = surface === 'studio' ? normalizeUiSessionScopeKey(scopeKey) : ''
+  const memKey = uiSessionSnapshotMemKey(surface, cleanScope)
+  const mem = inMemoryUiSessionSnapshots.get(memKey)
   let baseView: Record<string, unknown> | null = mem?.viewState
     ? stripSecretsFromViewState(mem.viewState)
     : null
   if (!mem || (!mem.viewState && !mem.dataCache)) {
-    const storageKey =
-      surface === 'panel' ? 'datanoa.panelViewState' : 'datanoa.studioViewState'
-    try {
-      const raw = await orca.storage.get(storageKey)
-      if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-        baseView = stripSecretsFromViewState(raw as Record<string, unknown>)
+    if (cleanScope) {
+      try {
+        const rawMap = await orca.storage.get(SCOPED_STUDIO_VIEW_STATES_STORAGE_KEY)
+        if (rawMap && typeof rawMap === 'object' && !Array.isArray(rawMap)) {
+          const entry = (rawMap as Record<string, unknown>)[cleanScope]
+          if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+            baseView = stripSecretsFromViewState(entry as Record<string, unknown>)
+          }
+        }
+      } catch {
+        // Ignore storage read failure
       }
-    } catch {
-      // Ignore storage read failure
-    }
-    const isLiveDesktopHost = Boolean(orca.host && typeof orca.host.call === 'function')
-    if (!baseView && isLiveDesktopHost) {
-      const backup = await readHostConfigBackup()
-      const fromBackup =
-        surface === 'panel' ? backup?.panelViewState : backup?.studioViewState
-      if (fromBackup && typeof fromBackup === 'object' && !Array.isArray(fromBackup)) {
-        baseView = stripSecretsFromViewState(fromBackup)
+      if (!baseView) {
+        // Safe migration fallback: reuse legacy singleton studioViewState ONLY if it belonged to this exact connection.
+        try {
+          const legacy = await orca.storage.get('datanoa.studioViewState')
+          if (
+            legacy &&
+            typeof legacy === 'object' &&
+            !Array.isArray(legacy) &&
+            (legacy as Record<string, unknown>).activeConnectionId === cleanScope
+          ) {
+            baseView = stripSecretsFromViewState(legacy as Record<string, unknown>)
+          }
+        } catch {
+          // Ignore legacy fallback failure
+        }
+      }
+    } else {
+      const storageKey =
+        surface === 'panel' ? 'datanoa.panelViewState' : 'datanoa.studioViewState'
+      try {
+        const raw = await orca.storage.get(storageKey)
+        if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+          baseView = stripSecretsFromViewState(raw as Record<string, unknown>)
+        }
+      } catch {
+        // Ignore storage read failure
+      }
+      const isLiveDesktopHost = Boolean(orca.host && typeof orca.host.call === 'function')
+      if (!baseView && isLiveDesktopHost) {
+        const backup = await readHostConfigBackup()
+        const fromBackup =
+          surface === 'panel' ? backup?.panelViewState : backup?.studioViewState
+        if (fromBackup && typeof fromBackup === 'object' && !Array.isArray(fromBackup)) {
+          baseView = stripSecretsFromViewState(fromBackup)
+        }
       }
     }
   }
@@ -2407,7 +3315,8 @@ export async function getUiSessionSnapshot(
     updatedAt: Math.max(mem?.updatedAt ?? 0, viewTs),
   }
   if (reconciledView) {
-    inMemoryUiSessionSnapshots.set(surface, snapshot)
+    inMemoryUiSessionSnapshots.set(memKey, snapshot)
+    if (cleanScope) pruneScopedStudioSnapshotsInMemory()
   }
   return snapshot
 }

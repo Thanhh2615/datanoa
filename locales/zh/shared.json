@@ -489,5 +489,21 @@
   "shared.safety.readOnlyNonSelect": "在只读连接上执行非 SELECT 语句（{verb}）— 客户端校验仅作为纵深防御，生产环境必须使用只读权限的数据库账号。",
   "shared.safety.readOnlyFunctionCall": "在只读连接上调用 SQL 函数 \"{fn}\" — 如果数据库账号具有写入权限，SQL 函数仍可能产生副作用。生产环境必须使用只读权限的数据库账号。",
   "shared.safety.readOnlyBadgeFunction": "只读函数调用",
-  "shared.safety.readOnlyBadgeNonSelect": "非 SELECT"
+  "shared.safety.readOnlyBadgeNonSelect": "非 SELECT",
+  "shared.logs.connectionFilterAria": "按连接筛选日志",
+  "shared.logs.allConnections": "所有连接",
+  "shared.logs.showDetails": "详情",
+  "shared.logs.hideDetails": "收起",
+  "shared.logs.copyEntryTitle": "复制包含诊断详情的日志条目",
+  "shared.logs.detailStage": "阶段",
+  "shared.logs.detailConnection": "连接",
+  "shared.logs.detailTarget": "目标地址",
+  "shared.logs.detailCodes": "错误代码",
+  "shared.logs.detailError": "驱动错误",
+  "shared.logs.detailInfo": "详细信息",
+  "shared.logs.detailHint": "提示",
+  "shared.logs.detailWhere": "上下文",
+  "shared.logs.detailCauses": "原因链",
+  "shared.logs.detailRemedy": "排查建议",
+  "shared.logs.detailStack": "堆栈跟踪（已脱敏凭据）"
 }

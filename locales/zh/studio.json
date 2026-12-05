@@ -1530,5 +1530,11 @@
   "studio.cap.truncateUnsupported": "此数据库引擎不支持清空（Truncate）操作",
   "studio.cap.dropUnsupported": "此数据库引擎不支持删除（Drop）操作",
   "studio.cap.sqlWriteExportUnsupported": "此数据库引擎不支持导出 SQL INSERT/UPDATE",
-  "studio.cap.sqlLiteralCopyUnsupported": "此数据库引擎不支持复制 SQL 字面量 / IN 列表"
+  "studio.cap.sqlLiteralCopyUnsupported": "此数据库引擎不支持复制 SQL 字面量 / IN 列表",
+  "studio.status.openStudioFailed": "无法为此连接打开 Studio 标签页。",
+  "studio.tab.duplicateTargetFocused": "同一数据库已在标签页“{name}”中打开，已切换到该标签页。",
+  "studio.tab.focusActiveTab": "切换到活动标签页",
+  "studio.tab.renamedNotice": "此连接已重命名为“{name}”并在新标签页中打开。您可以关闭此旧标签页。",
+  "studio.tab.deletedNotice": "此连接已被删除。您可以关闭此标签页。",
+  "studio.tab.duplicateGuardNotice": "此数据库连接已在此工作区的标签页“{name}”中打开。已停用重复标签页以防止冲突。"
 }

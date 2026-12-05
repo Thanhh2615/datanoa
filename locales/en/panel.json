@@ -1291,5 +1291,6 @@
   "panel.palette.cmd.savedQueriesKeywords": "saved queries snippets library favorites sql",
   "panel.savedQueries.allDialects": "All Dialects",
   "panel.savedQueries.activeDialectOnly": "{driver} only",
-  "panel.savedQueries.closeAria": "Close Saved Queries"
+  "panel.savedQueries.closeAria": "Close Saved Queries",
+  "panel.conn.duplicateTargetFocused": "Switched to existing tab \"{name}\" already connected to this database."
 }

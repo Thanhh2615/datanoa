@@ -5,11 +5,19 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import { scrubDriverErrorText } from '../drivers/common/sql-credentials'
 import type {
   PluginLogEntry,
+  PluginLogErrorDetail,
+  PluginLogErrorStage,
   PluginLogLevel,
   PluginLogsSnapshot,
   PluginLogsUpdatedEvent,
 } from '../protocol'
 import { scrubSensitiveText } from '../shared-sql-safety.js'
+import {
+  extractDiagnosticErrorDetail,
+  formatDiagnosticSummaryLine,
+  sanitizeAndBoundErrorDetail,
+  type DiagnosticErrorContext,
+} from './error-diagnostics'
 import type { WorkerRegisterHandler } from './worker-utils'
 
 export const DEFAULT_MAX_LOG_ENTRIES = 400
@@ -50,7 +58,8 @@ export function sanitizePluginLogMessage(
       : rawMessage instanceof Error
         ? rawMessage.message
         : String(rawMessage ?? '')
-  const normalizedWhitespace = rawStr
+  const preBounded = rawStr.length > 16_000 ? rawStr.slice(0, 16_000) : rawStr
+  const normalizedWhitespace = preBounded
     .replace(LOG_CONTROL_CHARS_RE, '')
     .replace(/\r?\n+/g, ' ')
     .trim()
@@ -91,6 +100,19 @@ function parseLogMetadata(
   return { source, body, level }
 }
 
+export interface StructuredLogEntryInput {
+  level?: PluginLogLevel
+  source?: string
+  message: unknown
+  ts?: number
+  connectionId?: string
+  connectionName?: string
+  driver?: string
+  operation?: string
+  stage?: PluginLogErrorStage
+  errorDetail?: PluginLogErrorDetail
+}
+
 /**
  * In-memory ring buffer storing recent sanitized plugin logs with coalesced update notifications.
  */
@@ -121,21 +143,32 @@ export class WorkerLogBuffer {
     this.onNotify = fn
   }
 
-  append(
-    rawMessage: unknown,
-    options?: { level?: PluginLogLevel; source?: string; ts?: number }
-  ): PluginLogEntry | null {
+  appendStructured(input: StructuredLogEntryInput): PluginLogEntry | null {
     if (this.disposed) return null
-    const safeFull = sanitizePluginLogMessage(rawMessage, this.maxMessageChars)
+    const safeFull = sanitizePluginLogMessage(input.message, this.maxMessageChars)
     if (!safeFull) return null
-    const { source, body, level } = parseLogMetadata(safeFull, options?.level, options?.source)
+    const { source, body, level } = parseLogMetadata(safeFull, input.level, input.source)
     this.seq += 1
     const entry: PluginLogEntry = {
       seq: this.seq,
-      ts: typeof options?.ts === 'number' && Number.isFinite(options.ts) ? options.ts : Date.now(),
+      ts: typeof input.ts === 'number' && Number.isFinite(input.ts) ? input.ts : Date.now(),
       level,
       source,
       message: body,
+      ...(typeof input.connectionId === 'string' && input.connectionId.trim()
+        ? { connectionId: input.connectionId.trim().slice(0, 128) }
+        : {}),
+      ...(typeof input.connectionName === 'string' && input.connectionName.trim()
+        ? { connectionName: sanitizePluginLogMessage(input.connectionName, 128) }
+        : {}),
+      ...(typeof input.driver === 'string' && input.driver.trim()
+        ? { driver: input.driver.trim().slice(0, 48) }
+        : {}),
+      ...(typeof input.operation === 'string' && input.operation.trim()
+        ? { operation: input.operation.trim().slice(0, 64) }
+        : {}),
+      ...(input.stage ? { stage: input.stage } : {}),
+      ...(input.errorDetail ? { errorDetail: sanitizeAndBoundErrorDetail(input.errorDetail) } : {}),
     }
     this.entries.push(entry)
     while (this.entries.length > this.maxEntries) {
@@ -144,6 +177,18 @@ export class WorkerLogBuffer {
     }
     this.scheduleNotify()
     return entry
+  }
+
+  append(
+    rawMessage: unknown,
+    options?: { level?: PluginLogLevel; source?: string; ts?: number }
+  ): PluginLogEntry | null {
+    return this.appendStructured({
+      message: rawMessage,
+      level: options?.level,
+      source: options?.source,
+      ts: options?.ts,
+    })
   }
 
   getSummary(): PluginLogsUpdatedEvent {
@@ -165,6 +210,7 @@ export class WorkerLogBuffer {
     sinceSeq?: number
     level?: PluginLogLevel | 'all'
     limit?: number
+    connectionId?: string
   }): PluginLogsSnapshot {
     const sinceSeq =
       typeof query?.sinceSeq === 'number' && Number.isFinite(query.sinceSeq)
@@ -174,9 +220,16 @@ export class WorkerLogBuffer {
       query?.level === 'info' || query?.level === 'warn' || query?.level === 'error'
         ? query.level
         : 'all'
+    const connFilter =
+      typeof query?.connectionId === 'string' && query.connectionId.trim()
+        ? query.connectionId.trim()
+        : ''
     const limit = clampPositiveInt(query?.limit, this.maxEntries, 1, this.maxEntries)
     const filtered = this.entries.filter(
-      (entry) => entry.seq > sinceSeq && (levelFilter === 'all' || entry.level === levelFilter)
+      (entry) =>
+        entry.seq > sinceSeq &&
+        (levelFilter === 'all' || entry.level === levelFilter) &&
+        (!connFilter || entry.connectionId === connFilter)
     )
     const sliced = filtered.length > limit ? filtered.slice(filtered.length - limit) : filtered
     const summary = this.getSummary()
@@ -232,6 +285,112 @@ export class WorkerLogBuffer {
   }
 }
 
+const loggedOrcaBindings = new WeakMap<
+  object,
+  { buffer: WorkerLogBuffer; forwardRaw: (safeText: string) => void }
+>()
+const loggedDiagnosticErrors = new WeakSet<object>()
+
+export function isDiagnosticErrorLogged(err: unknown): boolean {
+  return Boolean(err && typeof err === 'object' && loggedDiagnosticErrors.has(err))
+}
+
+export function markDiagnosticErrorLogged(err: unknown): void {
+  if (err && typeof err === 'object') {
+    loggedDiagnosticErrors.add(err)
+  }
+}
+
+export function logStructuredDiagnosticError(
+  orca: Pick<OrcaWorkerApi, 'log'> | undefined,
+  opts: {
+    source: string
+    actionLabel: string
+    err: unknown
+    context: DiagnosticErrorContext
+    level?: PluginLogLevel
+    summaryOverride?: string
+    dedupe?: boolean
+  }
+): PluginLogErrorDetail {
+  const detail = extractDiagnosticErrorDetail(opts.err, opts.context)
+  if (opts.dedupe !== false && isDiagnosticErrorLogged(opts.err)) {
+    return detail
+  }
+  markDiagnosticErrorLogged(opts.err)
+  const rawSummary =
+    opts.summaryOverride || formatDiagnosticSummaryLine(opts.source, opts.actionLabel, detail)
+  const safeSummary = sanitizePluginLogMessage(rawSummary)
+  if (!safeSummary) return detail
+
+  const binding = orca && typeof orca === 'object' ? loggedOrcaBindings.get(orca) : undefined
+  if (binding) {
+    binding.buffer.appendStructured({
+      level: opts.level ?? 'error',
+      source: opts.source,
+      message: safeSummary,
+      connectionId: detail.connectionId,
+      connectionName: detail.connectionName,
+      driver: detail.driver,
+      operation: detail.operation,
+      stage: detail.stage,
+      errorDetail: detail,
+    })
+    try {
+      binding.forwardRaw(safeSummary)
+    } catch {
+      // Ignore host logger failures
+    }
+  } else {
+    try {
+      orca?.log?.(safeSummary)
+    } catch {
+      // Ignore logger failures in minimal hosts
+    }
+  }
+  return detail
+}
+
+export function logStructuredInfo(
+  orca: Pick<OrcaWorkerApi, 'log'> | undefined,
+  opts: {
+    source: string
+    message: string
+    connectionId?: string
+    connectionName?: string
+    driver?: string
+    operation?: string
+    level?: PluginLogLevel
+  }
+): void {
+  const fullLine = opts.message.startsWith('[') ? opts.message : `[${opts.source}] ${opts.message}`
+  const safeSummary = sanitizePluginLogMessage(fullLine)
+  if (!safeSummary) return
+  const binding = orca && typeof orca === 'object' ? loggedOrcaBindings.get(orca) : undefined
+  if (binding) {
+    binding.buffer.appendStructured({
+      level: opts.level ?? 'info',
+      source: opts.source,
+      message: safeSummary,
+      connectionId: opts.connectionId,
+      connectionName: opts.connectionName,
+      driver: opts.driver,
+      operation: opts.operation,
+    })
+    try {
+      binding.forwardRaw(safeSummary)
+    } catch {
+      // Ignore host logger failures
+    }
+  } else {
+    try {
+      orca?.log?.(safeSummary)
+    } catch {
+      // Ignore logger failures
+    }
+  }
+}
+
 /**
  * Wraps `orca.log` so every worker log line is credential-scrubbed, retained in `buffer`,
  * and still forwarded to Orca's host `orca.log(...)`.
@@ -244,19 +403,22 @@ export function createLoggedOrcaApi(rawOrca: OrcaWorkerApi, buffer: WorkerLogBuf
       // Optional event bus in test/minimal hosts
     }
   })
-  const loggedLog = (message: string): void => {
-    const safeText = sanitizePluginLogMessage(message)
-    if (!safeText) return
-    buffer.append(safeText)
+  const forwardRaw = (safeText: string): void => {
     try {
       rawOrca.log?.(safeText)
     } catch {
       // Ignore host logger failures
     }
   }
+  const loggedLog = (message: string): void => {
+    const safeText = sanitizePluginLogMessage(message)
+    if (!safeText) return
+    buffer.append(safeText)
+    forwardRaw(safeText)
+  }
   // Orca freezes rawOrca before activate(), making `log` non-writable and non-configurable,
   // which causes a Proxy over rawOrca to throw a [[Get]] invariant TypeError.
-  return {
+  const wrapped: OrcaWorkerApi = {
     get api() {
       return rawOrca.api
     },
@@ -289,6 +451,8 @@ export function createLoggedOrcaApi(rawOrca: OrcaWorkerApi, buffer: WorkerLogBuf
     },
     log: loggedLog,
   }
+  loggedOrcaBindings.set(wrapped, { buffer, forwardRaw })
+  return wrapped
 }
 
 export function registerLogHandlers(
@@ -303,7 +467,11 @@ export function registerLogHandlers(
         ? raw.level
         : 'all'
     const limit = typeof raw.limit === 'number' ? raw.limit : undefined
-    return buffer.snapshot({ sinceSeq, level, limit })
+    const connectionId =
+      typeof raw.connectionId === 'string' && raw.connectionId.trim()
+        ? raw.connectionId.trim()
+        : undefined
+    return buffer.snapshot({ sinceSeq, level, limit, connectionId })
   })
 
   registerHandler('logs.clear', () => {

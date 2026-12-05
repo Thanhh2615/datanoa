@@ -38,6 +38,7 @@ import {
   boundSqliteSelect,
   createUnsupportedTransactionError,
   createUnsupportedTransactionState,
+  attachDriverTestRawError,
   formatHttpRateLimitMessage,
   runDriverConnectionTest,
   sanitizeHttpRetryAfter,
@@ -1213,10 +1214,13 @@ export class LibsqlSession implements IDatabaseSession {
       await this.executeSingle('SELECT 1;')
       return { ok: true, message: 'LibSQL connection valid' }
     } catch (err: unknown) {
-      return {
-        ok: false,
-        message: err instanceof Error ? err.message : 'Failed to connect to LibSQL',
-      }
+      return attachDriverTestRawError(
+        {
+          ok: false,
+          message: err instanceof Error ? err.message : 'Failed to connect to LibSQL',
+        },
+        err
+      )
     }
   }
 

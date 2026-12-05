@@ -53,9 +53,10 @@ import {
   isMysqlImplicitCommitStatement,
   SQL_STANDALONE_ROLLBACK_RE,
 } from '../drivers/common/sql-lexer'
+import { buildConnectionTargetSummary } from './error-diagnostics'
 import type { SessionManager } from './session-manager'
 import { TxOwnershipController } from './tx-ownership'
-import { formatSafeQueryFailureLog } from './worker-logs'
+import { formatSafeQueryFailureLog, logStructuredDiagnosticError } from './worker-logs'
 import {
   assertMutableConnection,
   createHostError,
@@ -1433,6 +1434,19 @@ export function registerQueryAndTxHandlers({
       return res
     } catch (err: unknown) {
       if (!executionStarted) {
+        logStructuredDiagnosticError(orca, {
+          source: 'Connect',
+          actionLabel: 'Query session failed',
+          err,
+          context: {
+            operation: 'query.connect',
+            connectionId: profile.id,
+            connectionName: profile.name,
+            driver: profile.driver,
+            target: buildConnectionTargetSummary(profile),
+            durationMs: Date.now() - startedAt,
+          },
+        })
         throw scrubThrownError(err)
       }
       if (containsDdlStatement(trimmed, profile.driver)) {
@@ -1443,7 +1457,21 @@ export function registerQueryAndTxHandlers({
         err instanceof Error ? err.message : String(err),
         err
       )
-      orca.log(formatSafeQueryFailureLog(profile.driver, err))
+      logStructuredDiagnosticError(orca, {
+        source: 'Query',
+        actionLabel: 'Execution failed',
+        err,
+        context: {
+          operation: 'query.run',
+          connectionId: profile.id,
+          connectionName: profile.name,
+          driver: profile.driver,
+          target: buildConnectionTargetSummary(profile),
+          durationMs: executionTimeMs,
+          redactSqlContext: true,
+        },
+        summaryOverride: formatSafeQueryFailureLog(profile.driver, err),
+      })
       await recordQueryHistory({
         id: queryId,
         timestamp: Date.now(),

@@ -29,6 +29,7 @@ import {
 } from '../common/schema-er-graph'
 import {
   DatabaseDriverError,
+  attachDriverTestRawError,
   attachFailedStatementMeta,
   runDriverConnectionTest,
 } from '../common/driver'
@@ -259,7 +260,10 @@ export class SqliteSession implements IDatabaseSession {
       await this.sendToWorker('exec', { sql: 'SELECT 1;' })
       return { ok: true, message: 'SQLite connection valid' }
     } catch (err: unknown) {
-      return { ok: false, message: extractSqliteErrMessage(err, 'SQLite test failed') }
+      return attachDriverTestRawError(
+        { ok: false, message: extractSqliteErrMessage(err, 'SQLite test failed') },
+        err
+      )
     }
   }
 

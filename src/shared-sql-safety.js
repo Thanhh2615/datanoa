@@ -1218,10 +1218,11 @@ function redactUriCredentials(input) {
     if (!isUriSchemeBoundaryValid(input, matchStart)) continue
 
     const bodyStart = matchStart + match[0].length
-    // Fast O(len(user)) pre-check: credentialed URIs must have `:` before any URI/text delimiter.
+    // Fast O(len(user)) pre-check: credentialed URIs must have `:` before any URI/text delimiter
+    // (allowing empty username for password-only URIs such as `redis://:secret@host:6379`).
     let colonPos = bodyStart
     while (colonPos < input.length && !/[:/?#@[\]\\\s"'`<>]/.test(input[colonPos])) colonPos++
-    if (colonPos === bodyStart || input[colonPos] !== ':') continue
+    if (input[colonPos] !== ':') continue
 
     const prevCh = matchStart > 0 ? input[matchStart - 1] : ''
     const outerDelim =
@@ -1247,7 +1248,7 @@ function redactUriCredentials(input) {
     const atIdx = findCredentialAuthorityAtIndex(match[1], body, colonIdx)
     if (atIdx <= colonIdx) continue
 
-    out += input.slice(cursor, bodyStart) + body.slice(0, colonIdx) + '@'
+    out += input.slice(cursor, bodyStart) + (colonIdx > 0 ? body.slice(0, colonIdx) + '@' : '')
     cursor = bodyStart + atIdx + 1
     URI_SCHEME_GLOBAL_RE.lastIndex = cursor
   }

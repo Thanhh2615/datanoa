@@ -22,6 +22,7 @@ import type {
 } from '../common/driver'
 import {
   DatabaseDriverError,
+  attachDriverTestRawError,
   attachFailedStatementMeta,
   runDriverConnectionTest,
   truncateUtf8Bytes,
@@ -748,13 +749,16 @@ export class MysqlSession implements IDatabaseSession {
         }
       }
     } catch (err: unknown) {
-      return {
-        ok: false,
-        message: extractMysqlErrorMessage(
-          err,
-          `Failed to connect to ${this.driverType === 'mariadb' ? 'MariaDB' : 'MySQL'}`
-        ),
-      }
+      return attachDriverTestRawError(
+        {
+          ok: false,
+          message: extractMysqlErrorMessage(
+            err,
+            `Failed to connect to ${this.driverType === 'mariadb' ? 'MariaDB' : 'MySQL'}`
+          ),
+        },
+        err
+      )
     }
   }
 

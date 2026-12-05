@@ -45,6 +45,7 @@ import {
 } from './copy-in-stream'
 import {
   DatabaseDriverError,
+  attachDriverTestRawError,
   attachFailedStatementMeta,
   copyFailedStatementMeta,
   runDriverConnectionTest,
@@ -805,10 +806,13 @@ export class PostgresSession implements IDatabaseSession {
         lease.release(failed || errorGuard.hasError())
       }
     } catch (err: unknown) {
-      return {
-        ok: false,
-        message: formatPostgresError(err, this.driverType, this.profile),
-      }
+      return attachDriverTestRawError(
+        {
+          ok: false,
+          message: formatPostgresError(err, this.driverType, this.profile),
+        },
+        err
+      )
     }
   }
 

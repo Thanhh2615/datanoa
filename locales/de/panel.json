@@ -1291,5 +1291,6 @@
   "panel.palette.cmd.savedQueriesKeywords": "gespeicherte abfragen snippets bibliothek sql",
   "panel.savedQueries.allDialects": "Alle Dialekte",
   "panel.savedQueries.activeDialectOnly": "Nur {driver}",
-  "panel.savedQueries.closeAria": "Gespeicherte Abfragen schließen"
+  "panel.savedQueries.closeAria": "Gespeicherte Abfragen schließen",
+  "panel.conn.duplicateTargetFocused": "Zum bestehenden Tab „{name}“ gewechselt, der bereits mit dieser Datenbank verbunden ist."
 }

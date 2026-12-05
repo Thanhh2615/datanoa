@@ -22,6 +22,7 @@ import {
   DatabaseDriverError,
   attachFailedStatementMeta,
   copyFailedStatementMeta,
+  attachDriverTestRawError,
   createUnsupportedTransactionError,
   createUnsupportedTransactionState,
   runDriverConnectionTest,
@@ -1197,10 +1198,13 @@ export class RedisSession implements IDatabaseSession {
         message: 'Redis connection valid',
       }
     } catch (err: unknown) {
-      return {
-        ok: false,
-        message: formatRedisErrorMessage(err, 'Failed to connect to Redis'),
-      }
+      return attachDriverTestRawError(
+        {
+          ok: false,
+          message: formatRedisErrorMessage(err, 'Failed to connect to Redis'),
+        },
+        err
+      )
     }
   }
 

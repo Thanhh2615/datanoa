@@ -30,6 +30,7 @@ export declare function createLogsBadgeController(
   getDotEl: HTMLElement | null | (() => HTMLElement | null)
 ): LogsBadgeController
 export declare function formatPluginLogTimestamp(ts: number): string
+export declare function formatPluginLogEntryPlainText(entry: PluginLogEntry): string
 export declare function formatPluginLogsPlainText(entries: readonly PluginLogEntry[]): string
 export declare function openSharedPluginLogsModal(
   options: OpenSharedPluginLogsModalOptions

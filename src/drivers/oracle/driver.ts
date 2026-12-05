@@ -31,6 +31,7 @@ import {
 import {
   DatabaseDriverError,
   areChunksAlignedWithSqlSlices,
+  attachDriverTestRawError,
   attachFailedStatementMeta,
   copyFailedStatementMeta,
   runDriverConnectionTest,
@@ -1202,10 +1203,13 @@ export class OracleSession implements IDatabaseSession {
       })
       return { ok: true, message: 'Oracle connection valid' }
     } catch (err: unknown) {
-      return {
-        ok: false,
-        message: extractOracleErrorMessage(err, 'Failed to connect to Oracle'),
-      }
+      return attachDriverTestRawError(
+        {
+          ok: false,
+          message: extractOracleErrorMessage(err, 'Failed to connect to Oracle'),
+        },
+        err
+      )
     }
   }
 

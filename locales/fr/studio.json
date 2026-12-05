@@ -1530,5 +1530,11 @@
   "studio.cap.truncateUnsupported": "Truncate n'est pas pris en charge pour ce moteur de base de données",
   "studio.cap.dropUnsupported": "Drop n'est pas pris en charge pour ce moteur de base de données",
   "studio.cap.sqlWriteExportUnsupported": "L'export SQL INSERT/UPDATE n'est pas pris en charge pour ce moteur de base de données",
-  "studio.cap.sqlLiteralCopyUnsupported": "La copie de littéraux SQL / liste IN n'est pas prise en charge pour ce moteur de base de données"
+  "studio.cap.sqlLiteralCopyUnsupported": "La copie de littéraux SQL / liste IN n'est pas prise en charge pour ce moteur de base de données",
+  "studio.status.openStudioFailed": "Impossible d’ouvrir l’onglet Studio pour cette connexion.",
+  "studio.tab.duplicateTargetFocused": "Déjà ouvert dans l’onglet « {name} » pour la même base de données — basculé dessus.",
+  "studio.tab.focusActiveTab": "Aller à l’onglet actif",
+  "studio.tab.renamedNotice": "Cette connexion a été renommée en « {name} » et ouverte dans un nouvel onglet. Vous pouvez fermer cet ancien onglet.",
+  "studio.tab.deletedNotice": "Cette connexion a été supprimée. Vous pouvez fermer cet onglet.",
+  "studio.tab.duplicateGuardNotice": "Cette connexion est déjà ouverte dans l’onglet « {name} » de cet espace de travail. Les onglets en double sont désactivés pour éviter les conflits."
 }

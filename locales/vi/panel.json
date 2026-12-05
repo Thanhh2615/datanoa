@@ -1291,5 +1291,6 @@
   "panel.palette.cmd.savedQueriesKeywords": "câu lệnh đã lưu thư viện snippet sql",
   "panel.savedQueries.allDialects": "Tất cả hệ CSDL",
   "panel.savedQueries.activeDialectOnly": "Chỉ {driver}",
-  "panel.savedQueries.closeAria": "Đóng thư viện câu lệnh đã lưu"
+  "panel.savedQueries.closeAria": "Đóng thư viện câu lệnh đã lưu",
+  "panel.conn.duplicateTargetFocused": "Đã chuyển sang tab \"{name}\" đang mở sẵn kết nối tới cùng cơ sở dữ liệu này."
 }
