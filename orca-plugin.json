@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "datanoa",
   "name": "Datanoa Studio",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "license": "MIT",
   "author": {
     "name": "Thanhh2615",
@@ -14,7 +14,7 @@
   "icon": "assets/icon.png",
   "cover": {
     "path": "images/cover.webp",
-    "alt": "Datanoa Studio v1.4.0 database client and SQL studio for Orca showing Studio Split View and interactive ER Diagram"
+    "alt": "Datanoa Studio v1.4.1 database client and SQL studio for Orca showing Studio Split View and interactive ER Diagram"
   },
   "screenshots": [
     {

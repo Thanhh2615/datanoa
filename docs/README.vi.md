@@ -57,7 +57,7 @@
 - **Orca Directory:** **[Cài đặt Datanoa Studio trong Orca →](https://orca.dev/plugins/thanhh2615.datanoa?catalog=community)** hoặc tìm **`Datanoa Studio`** tại **Settings → Plugins → Community Plugins**.
 - **Orca CLI:**
   ```
-  orca plugin install https://github.com/Thanhh2615/datanoa#v1.4.0
+  orca plugin install https://github.com/Thanhh2615/datanoa#v1.4.1
   ```
 
 1. Mở **Datanoa Studio** (`+` → **Datanoa Studio**, hoặc mở bất kỳ tệp `.sql` / `.datanoa` nào) hoặc bật Bảng điều khiển cạnh **Datanoa** ở thanh bên phải.

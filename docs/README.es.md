@@ -57,7 +57,7 @@
 - **Orca Directory:** **[Instalar Datanoa Studio en Orca →](https://orca.dev/plugins/thanhh2615.datanoa?catalog=community)** o busca **`Datanoa Studio`** en **Settings → Plugins → Community Plugins**.
 - **Orca CLI:**
   ```bash
-  orca plugin install https://github.com/Thanhh2615/datanoa#v1.4.0
+  orca plugin install https://github.com/Thanhh2615/datanoa#v1.4.1
   ```
 
 1. Abre **Datanoa Studio** (`+` → **Datanoa Studio**, o abre cualquier archivo `.sql` / `.datanoa`) o activa el panel lateral **Datanoa** en la barra derecha.

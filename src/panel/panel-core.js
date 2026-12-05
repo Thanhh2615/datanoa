@@ -52,7 +52,7 @@ import { estimateColumnTypeBadgeChars } from '../shared-table-display.js'
 
 export { analyzeDangerousSql, maskConnectionUriSecret }
 
-export const DATANOA_VERSION = '1.4.0'
+export const DATANOA_VERSION = '1.4.1'
 export const DATANOA_GITHUB_ISSUES_URL = 'https://github.com/Thanhh2615/datanoa/issues/new'
 
 export const ENGINES = [

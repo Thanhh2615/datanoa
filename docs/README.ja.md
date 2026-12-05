@@ -57,7 +57,7 @@
 - **Orca Directory:** **[Orca で Datanoa Studio をインストール →](https://orca.dev/plugins/thanhh2615.datanoa?catalog=community)** または **Settings → Plugins → Community Plugins** で **`Datanoa Studio`** を検索。
 - **Orca CLI:**
   ```
-  orca plugin install https://github.com/Thanhh2615/datanoa#v1.4.0
+  orca plugin install https://github.com/Thanhh2615/datanoa#v1.4.1
   ```
 
 1. **Datanoa Studio** を開く（`+` → **Datanoa Studio**、または任意の `.sql` / `.datanoa` ファイルを開く）か、右サイドバーで **Datanoa** サイドパネルを切り替えます。
