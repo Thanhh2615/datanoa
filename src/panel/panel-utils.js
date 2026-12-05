@@ -45,11 +45,25 @@ export function setDbLogoElement(container, driver, size = 14) {
 
 const panelRpcScheduler = createPanelRpcScheduler({
   maxConcurrent: 4,
+  initialMaxConcurrent: 2,
+  bootYieldMicrotasks: 2,
   maxBackgroundConcurrent: 1,
 })
 
 export function resetPanelRpcScheduler() {
   panelRpcScheduler.reset()
+}
+
+export function scheduleHostCall(method, fn, options) {
+  const methodName = typeof method === 'string' && method.trim() ? method.trim() : 'host:call'
+  const priority = options?.priority || inferDefaultRpcPriority(methodName)
+  return panelRpcScheduler.schedule(() => Promise.resolve(fn()), {
+    method: methodName,
+    priority,
+    signal: options?.signal,
+    timeoutMs: options?.timeoutMs,
+    ...(options?.maxRetries !== undefined ? { maxRetries: options.maxRetries } : {}),
+  })
 }
 
 export async function rpc(name, input, options) {
@@ -263,7 +277,11 @@ export async function syncOrcaTypography() {
       window.orca?.host?.call &&
       (typeof window.orca.host.has !== 'function' || window.orca.host.has('editor.readTypography'))
     ) {
-      const typo = await window.orca.host.call('editor.readTypography')
+      const typo = await scheduleHostCall(
+        'host:editor.readTypography',
+        () => window.orca.host.call('editor.readTypography'),
+        { priority: 'background' }
+      )
       applyTypographySnapshot(typo)
     }
   } catch {}

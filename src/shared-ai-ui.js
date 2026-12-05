@@ -5077,12 +5077,18 @@ export async function saveOrcaSettingsPatch(patch, options) {
     options && options.forceKeys
       ? new Set(Array.isArray(options.forceKeys) ? options.forceKeys : options.forceKeys)
       : null
+  const scheduleHost =
+    options && typeof options.scheduleHost === 'function' ? options.scheduleHost : null
+  const runHost = (method, fn) =>
+    scheduleHost
+      ? scheduleHost(method, () => Promise.resolve(fn()), { priority: 'foreground' })
+      : Promise.resolve(fn())
   const settingsApi = window.orca.settings
   const hostApi = window.orca.host
   let currentSettings = null
   if (settingsApi && typeof settingsApi.get === 'function') {
     try {
-      const snapshot = await settingsApi.get()
+      const snapshot = await runHost('host:settings.get', () => settingsApi.get())
       if (snapshot && typeof snapshot === 'object') {
         currentSettings = snapshot
       }
@@ -5101,9 +5107,9 @@ export async function saveOrcaSettingsPatch(patch, options) {
       continue
     }
     if (settingsApi && typeof settingsApi.set === 'function') {
-      await settingsApi.set(key, value)
+      await runHost('host:settings.set', () => settingsApi.set(key, value))
     } else if (hostApi && typeof hostApi.call === 'function') {
-      await hostApi.call('settings.set', { key, value })
+      await runHost('host:settings.set', () => hostApi.call('settings.set', { key, value }))
     }
   }
 }

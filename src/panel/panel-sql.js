@@ -60,6 +60,7 @@ import {
   $,
   setDbLogoElement,
   rpc,
+  scheduleHostCall,
   setButtonLoading,
   createElapsedTimer,
   downloadTextFile,
@@ -3282,7 +3283,13 @@ export function createPanelSqlController(ctx) {
     let configuredMaxRows
     if (typeof window.orca?.settings?.get === 'function') {
       try {
-        const rawMax = Number(await window.orca.settings.get('maxRows'))
+        const rawMax = Number(
+          await scheduleHostCall(
+            'host:settings.get',
+            () => window.orca.settings.get('maxRows'),
+            { priority: 'foreground' }
+          )
+        )
         if (Number.isFinite(rawMax) && rawMax > 0) {
           configuredMaxRows = Math.max(1, Math.min(50000, Math.floor(rawMax)))
         }

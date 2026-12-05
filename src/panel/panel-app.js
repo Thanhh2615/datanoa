@@ -6,6 +6,7 @@ import {
   createSessionSnapshotCoalescer,
   isPanelRateLimitError,
   isUnsupportedRpcMethodError,
+  readCoalescedOrcaSettings,
 } from '../shared-rpc-scheduler.js'
 import {
   ENGINE_BY_ID,
@@ -33,6 +34,7 @@ import {
   $,
   setDbLogoElement,
   rpc,
+  scheduleHostCall,
   resetPanelRpcScheduler,
   syncThemeFromTokens,
   syncSidebarBackgroundFromTokens,
@@ -1346,19 +1348,39 @@ function restorePanelWarmCacheFromLocal() {
 
 async function persistActiveConnectionId(connectionId) {
   try {
+    const storageApi = window.orca?.storage
     if (connectionId) {
-      await window.orca?.storage?.set?.(ACTIVE_CONNECTION_STORAGE_KEY, connectionId)
-    } else if (typeof window.orca?.storage?.delete === 'function') {
-      await window.orca.storage.delete(ACTIVE_CONNECTION_STORAGE_KEY)
-    } else {
-      await window.orca?.storage?.set?.(ACTIVE_CONNECTION_STORAGE_KEY, '')
+      if (typeof storageApi?.set === 'function') {
+        await scheduleHostCall(
+          'host:storage.set',
+          () => storageApi.set(ACTIVE_CONNECTION_STORAGE_KEY, connectionId),
+          { priority: 'background' }
+        )
+      }
+    } else if (typeof storageApi?.delete === 'function') {
+      await scheduleHostCall(
+        'host:storage.delete',
+        () => storageApi.delete(ACTIVE_CONNECTION_STORAGE_KEY),
+        { priority: 'background' }
+      )
+    } else if (typeof storageApi?.set === 'function') {
+      await scheduleHostCall(
+        'host:storage.set',
+        () => storageApi.set(ACTIVE_CONNECTION_STORAGE_KEY, ''),
+        { priority: 'background' }
+      )
     }
   } catch {}
 }
 
 async function readPersistedActiveConnectionId() {
   try {
-    const stored = await window.orca?.storage?.get?.(ACTIVE_CONNECTION_STORAGE_KEY)
+    if (typeof window.orca?.storage?.get !== 'function') return null
+    const stored = await scheduleHostCall(
+      'host:storage.get',
+      () => window.orca.storage.get(ACTIVE_CONNECTION_STORAGE_KEY),
+      { priority: 'foreground' }
+    )
     return typeof stored === 'string' && stored.trim().length > 0 ? stored : null
   } catch {
     return null
@@ -1796,6 +1818,7 @@ function setFormOpen(open) {
   if (state.formOpen) {
     const viewport = document.querySelector('.viewport')
     if (viewport) viewport.scrollTop = 0
+    void connFormCtrl.refreshPanelByodAndWorkspaces?.()
   }
   savePanelViewState()
 }
@@ -2245,7 +2268,11 @@ async function refreshConnections(options = {}) {
       reconcilePanelSelectedSchemasFromSnapshot(workerView, false)
     } else if (!state.activeConnectionId && typeof window.orca?.storage?.get === 'function') {
       try {
-        const hostSaved = await window.orca.storage.get(PANEL_VIEW_STATE_STORAGE_KEY)
+        const hostSaved = await scheduleHostCall(
+          'host:storage.get',
+          () => window.orca.storage.get(PANEL_VIEW_STATE_STORAGE_KEY),
+          { priority: 'foreground' }
+        )
         if (hostSaved && typeof hostSaved === 'object') {
           applyPanelViewStateSnapshot(hostSaved, { forceOverwrite: true })
         }
@@ -4845,7 +4872,11 @@ async function resolveCurrentHostWorkspaceId(explicitWorkspaceId) {
   }
   try {
     if (window.orca?.host?.has?.('workspace.readContext')) {
-      const ctx = await window.orca.host.call('workspace.readContext')
+      const ctx = await scheduleHostCall(
+        'host:workspace.readContext',
+        () => window.orca.host.call('workspace.readContext'),
+        { priority: 'foreground' }
+      )
       const wsId = ctx?.workspaceListId?.trim() || ctx?.workspaceId?.trim() || ''
       if (wsId) {
         return wsId
@@ -4905,22 +4936,48 @@ function maybeAutoOpenPinnedStudioForCurrentWorkspace() {
   void openFullStudio({ connectionId: pinnedConn.id, workspaceId: scopeId, silent: true })
 }
 
-async function refreshCurrentWorkspacePins(workspaceId) {
-  const seq = ++workspacePinScopeSeq
-  if (!workspaceId) return
-  const scope = await rpc('workspace.listScopes').catch(() => null)
-  if (seq !== workspacePinScopeSeq || workspaceId !== currentHostWorkspaceId) return
-  const nextScope = scope?.contextWorkspaceId === workspaceId && scope.currentScopeVerified && scope.currentScopeId
-    ? scope
-    : null
-  const previousId = currentWorkspacePinScope?.currentScopeId || ''
-  const previousAlias = currentWorkspacePinScope?.currentScopeAlias || ''
-  currentWorkspacePinScope = nextScope
-  if (state.connections.length &&
-      (previousId !== (nextScope?.currentScopeId || '') || previousAlias !== (nextScope?.currentScopeAlias || ''))) {
-    renderExplorer()
+let inFlightWorkspacePinScopeId = ''
+let pendingForcedWorkspacePinScopeId = ''
+
+async function refreshCurrentWorkspacePins(workspaceId, options) {
+  const cleanWorkspaceId = typeof workspaceId === 'string' ? workspaceId.trim() : ''
+  if (!cleanWorkspaceId) return
+  if (inFlightWorkspacePinScopeId === cleanWorkspaceId) {
+    if (options?.force) pendingForcedWorkspacePinScopeId = cleanWorkspaceId
+    return
   }
-  maybeAutoOpenPinnedStudioForCurrentWorkspace()
+  const seq = ++workspacePinScopeSeq
+  inFlightWorkspacePinScopeId = cleanWorkspaceId
+  try {
+    const scope = await rpc('workspace.listScopes').catch(() => null)
+    if (seq !== workspacePinScopeSeq || cleanWorkspaceId !== currentHostWorkspaceId) return
+    const nextScope =
+      scope?.contextWorkspaceId === cleanWorkspaceId && scope.currentScopeVerified && scope.currentScopeId
+        ? scope
+        : null
+    const previousId = currentWorkspacePinScope?.currentScopeId || ''
+    const previousAlias = currentWorkspacePinScope?.currentScopeAlias || ''
+    currentWorkspacePinScope = nextScope
+    if (
+      state.connections.length &&
+      (previousId !== (nextScope?.currentScopeId || '') ||
+        previousAlias !== (nextScope?.currentScopeAlias || ''))
+    ) {
+      renderExplorer()
+    }
+    maybeAutoOpenPinnedStudioForCurrentWorkspace()
+  } finally {
+    if (inFlightWorkspacePinScopeId === cleanWorkspaceId) {
+      inFlightWorkspacePinScopeId = ''
+      if (pendingForcedWorkspacePinScopeId) {
+        const nextId = pendingForcedWorkspacePinScopeId
+        pendingForcedWorkspacePinScopeId = ''
+        if (nextId === currentHostWorkspaceId) {
+          void refreshCurrentWorkspacePins(nextId)
+        }
+      }
+    }
+  }
 }
 
 const STUDIO_WORKSPACE_ROUTING_CODES = new Set([
@@ -8250,34 +8307,9 @@ if (window.orca?.on) {
       if (state.connections.length) renderExplorer()
       void refreshCurrentWorkspacePins(nextWsId)
       if (state.formOpen) {
-        void refreshPanelByodAndWorkspaces()
+        void refreshPanelByodAndWorkspaces({ force: true })
       }
     }))
-    for (const event of ['workspace.created', 'workspace.removed']) {
-      trackOrcaDisposable(window.orca.on(event, () => {
-        void refreshCurrentWorkspacePins(currentHostWorkspaceId)
-      }))
-    }
-    if (window.orca?.host?.has?.('events.subscribe')) {
-      for (const event of ['workspace.changed', 'workspace.created', 'workspace.removed']) {
-        void window.orca.host.call('events.subscribe', { event }).catch(() => {})
-      }
-    }
-    if (currentHostWorkspaceId) {
-      void refreshCurrentWorkspacePins(currentHostWorkspaceId)
-    } else if (window.orca?.host?.has?.('workspace.readContext')) {
-      void window.orca.host
-        .call('workspace.readContext')
-        .then((ctx) => {
-          const wsId = typeof ctx?.workspaceId === 'string' ? ctx.workspaceId.trim() : ''
-          if (wsId && !currentHostWorkspaceId) {
-            currentHostWorkspaceId = wsId
-            if (state.connections.length) renderExplorer()
-            void refreshCurrentWorkspacePins(wsId)
-          }
-        })
-        .catch(() => {})
-    }
   } catch {}
 }
 if (typeof window.orca?.settings?.onDidChange === 'function') {
@@ -8288,16 +8320,17 @@ if (typeof window.orca?.settings?.onDidChange === 'function') {
           void hydrateAiStatus()
         }
         const k = change?.key
+        const panelKeymapKeys = new Set([
+          'editorKeymap',
+          'shortcutRunStatement',
+          'shortcutRunAll',
+          'shortcutFormatSql',
+        ])
         if (typeof k === 'string') {
-          if (
-            k === 'all' ||
-            k === 'editorKeymap' ||
-            k === 'shortcutRunStatement' ||
-            k === 'shortcutRunAll' ||
-            k === 'shortcutFormatSql' ||
-            k.startsWith('datanoa.editorKeymap') ||
-            k.startsWith('datanoa.shortcut')
-          ) {
+          const strippedKey = k.startsWith('datanoa.') ? k.slice('datanoa.'.length) : k
+          if (panelKeymapKeys.has(strippedKey)) {
+            void hydratePanelKeymapSettings(strippedKey)
+          } else if (k === 'all') {
             void hydratePanelKeymapSettings()
           }
           if (
@@ -8630,23 +8663,80 @@ async function hydrateAiStatus() {
   }
 }
 
-async function hydratePanelKeymapSettings() {
+let currentPanelKeymapSettings = {}
+
+function applyPanelKeymapSnapshot(snapshot, changedKey) {
+  if (!isPanelActive() || !snapshot || typeof snapshot !== 'object') return
+  const next = changedKey ? { ...currentPanelKeymapSettings } : {}
+  if (changedKey && typeof snapshot[changedKey] !== 'string') {
+    delete next[changedKey]
+  }
+  if (typeof snapshot.editorKeymap === 'string') next.editorKeymap = snapshot.editorKeymap
+  if (typeof snapshot.shortcutRunStatement === 'string') {
+    next.shortcutRunStatement = snapshot.shortcutRunStatement
+  }
+  if (typeof snapshot.shortcutRunAll === 'string') next.shortcutRunAll = snapshot.shortcutRunAll
+  if (typeof snapshot.shortcutFormatSql === 'string') {
+    next.shortcutFormatSql = snapshot.shortcutFormatSql
+  }
+  currentPanelKeymapSettings = next
+  sqlCtrl?.applySqlKeymapSettings?.(next)
+}
+
+async function applyPanelLocaleValue(nextLang) {
+  if (!isPanelActive()) return
+  currentUiLanguageSetting = normalizeUiLanguageSetting(nextLang)
+  const prevLocale = getLocale()
+  const resolved = await initI18n({
+    uiLanguage: nextLang,
+    hostLocale: window.orca?.locale,
+  })
+  if (!isPanelActive()) return
+  if (resolved === prevLocale) {
+    if (resolved !== 'en') applyPanelLocale()
+    else syncPanelLanguageButtonTitle()
+  }
+}
+
+async function hydratePanelBootSettings() {
   try {
-    const getter = window.orca?.settings?.get
-    if (typeof getter !== 'function') return
-    const [editorKeymap, shortcutRunStatement, shortcutRunAll, shortcutFormatSql] = await Promise.all([
-      Promise.resolve(getter('editorKeymap')),
-      Promise.resolve(getter('shortcutRunStatement')),
-      Promise.resolve(getter('shortcutRunAll')),
-      Promise.resolve(getter('shortcutFormatSql')),
-    ])
+    const settingsApi = window.orca?.settings
+    if (typeof settingsApi?.get !== 'function') {
+      await applyPanelLocaleValue(undefined)
+      return
+    }
+    const snapshot = await readCoalescedOrcaSettings(
+      settingsApi,
+      [
+        'uiLanguage',
+        'editorKeymap',
+        'shortcutRunStatement',
+        'shortcutRunAll',
+        'shortcutFormatSql',
+      ],
+      (fn, opts) => scheduleHostCall(opts?.method || 'host:settings.get', fn, opts)
+    )
     if (!isPanelActive()) return
-    const next = {}
-    if (typeof editorKeymap === 'string') next.editorKeymap = editorKeymap
-    if (typeof shortcutRunStatement === 'string') next.shortcutRunStatement = shortcutRunStatement
-    if (typeof shortcutRunAll === 'string') next.shortcutRunAll = shortcutRunAll
-    if (typeof shortcutFormatSql === 'string') next.shortcutFormatSql = shortcutFormatSql
-    sqlCtrl?.applySqlKeymapSettings?.(next)
+    applyPanelKeymapSnapshot(snapshot)
+    await applyPanelLocaleValue(snapshot.uiLanguage)
+  } catch {
+    // Non-blocking when settings API is absent under minimal test mocks
+  }
+}
+
+async function hydratePanelKeymapSettings(changedKey) {
+  try {
+    const settingsApi = window.orca?.settings
+    if (typeof settingsApi?.get !== 'function') return
+    const targetKeys = changedKey
+      ? [changedKey]
+      : ['editorKeymap', 'shortcutRunStatement', 'shortcutRunAll', 'shortcutFormatSql']
+    const snapshot = await readCoalescedOrcaSettings(
+      settingsApi,
+      targetKeys,
+      (fn, opts) => scheduleHostCall(opts?.method || 'host:settings.get', fn, opts)
+    )
+    applyPanelKeymapSnapshot(snapshot, changedKey)
   } catch {
     // Non-blocking when settings API is absent
   }
@@ -8801,7 +8891,11 @@ async function openAiSettingsModal(initialRole) {
   closeExistingAiSettingsBackdrops()
   await openSharedAiConfigModal({
     rpc,
-    saveSettings: saveOrcaSettingsPatch,
+    saveSettings: (patch, opts) =>
+      saveOrcaSettingsPatch(patch, {
+        ...opts,
+        scheduleHost: (method, fn, hostOpts) => scheduleHostCall(method, fn, hostOpts),
+      }),
     initialStatus: state.aiStatus,
     ...(initialRole ? { initialRole } : {}),
     onStatusUpdated: (snapshot) => applyAiStatus(snapshot),
@@ -8934,7 +9028,10 @@ async function applyPanelUiLanguageSelection(nextSetting) {
   try {
     await saveOrcaSettingsPatch(
       { uiLanguage: currentUiLanguageSetting },
-      { forceKeys: ['uiLanguage'] }
+      {
+        forceKeys: ['uiLanguage'],
+        scheduleHost: (method, fn, hostOpts) => scheduleHostCall(method, fn, hostOpts),
+      }
     )
   } catch {
     // Non-blocking when settings persistence is unavailable
@@ -8950,19 +9047,15 @@ async function applyPanelUiLanguageSelection(nextSetting) {
 
 async function hydratePanelLocale() {
   try {
-    const nextLang = await Promise.resolve(window.orca?.settings?.get?.('uiLanguage'))
-    if (!isPanelActive()) return
-    currentUiLanguageSetting = normalizeUiLanguageSetting(nextLang)
-    const prevLocale = getLocale()
-    const resolved = await initI18n({
-      uiLanguage: nextLang,
-      hostLocale: window.orca?.locale,
-    })
-    if (!isPanelActive()) return
-    if (resolved === prevLocale) {
-      if (resolved !== 'en') applyPanelLocale()
-      else syncPanelLanguageButtonTitle()
-    }
+    const snapshot =
+      typeof window.orca?.settings?.get === 'function'
+        ? await readCoalescedOrcaSettings(
+            window.orca.settings,
+            ['uiLanguage'],
+            (fn, opts) => scheduleHostCall(opts?.method || 'host:settings.get', fn, opts)
+          )
+        : {}
+    await applyPanelLocaleValue(snapshot.uiLanguage)
   } catch {
     // Non-blocking when settings API is absent under minimal test mocks
   }
@@ -8974,15 +9067,60 @@ trackOrcaDisposable(onLocaleChange(() => {
 }))
 restorePanelViewStateFromLocal()
 setPanelGridViewLayout(state.gridViewLayout, false)
-void hydratePanelLocale()
-void hydrateAiStatus()
-void mcpCtrl.hydrateStatus()
-void hydratePanelLogsBadge()
-void hydratePanelKeymapSettings()
 bindSelectTooltipsInRoot(document)
 syncThemeFromTokens()
 setSqlColorScheme(document.documentElement.classList.contains('light'))
 updateViewportLayout()
 restorePanelWarmCacheFromLocal()
+
+// Enqueue foreground boot calls synchronously (panelRpcScheduler's bootYieldMicrotasks lets
+// Orca's internal `events.subscribe` calls enter the host first before scheduled RPCs dispatch).
+const bootRefreshPromise = refreshConnections({ isBoot: true })
+void hydratePanelBootSettings()
+if (!currentHostWorkspaceId && window.orca?.host?.has?.('workspace.readContext')) {
+  void scheduleHostCall(
+    'host:workspace.readContext',
+    () => window.orca.host.call('workspace.readContext'),
+    { priority: 'foreground' }
+  )
+    .then((ctx) => {
+      if (!isPanelActive()) return
+      const wsId = typeof ctx?.workspaceId === 'string' ? ctx.workspaceId.trim() : ''
+      if (wsId && !currentHostWorkspaceId) {
+        currentHostWorkspaceId = wsId
+        if (state.connections.length) renderExplorer()
+        void refreshCurrentWorkspacePins(wsId)
+      }
+    })
+    .catch(() => {})
+}
+// Enqueue background hydration strictly after foreground boot requests.
 void syncOrcaTypography()
-void refreshConnections({ isBoot: true })
+void hydrateAiStatus()
+void mcpCtrl.hydrateStatus()
+void hydratePanelLogsBadge()
+if (currentHostWorkspaceId) {
+  void refreshCurrentWorkspacePins(currentHostWorkspaceId)
+}
+// Subscribe secondary workspace lifecycle events through background scheduler slots
+// after initial connections AND any triggered initial schema load settle so Tick-0 and schema loads stay <= 4 in-flight.
+void Promise.resolve(bootRefreshPromise)
+  .catch(() => {})
+  .then(() => Promise.allSettled(Array.from(schemaInFlightByConn.values())))
+  .finally(() => {
+    if (!isPanelActive() || !window.orca?.on) return
+    for (const event of ['workspace.created', 'workspace.removed']) {
+      void scheduleHostCall(
+        'host:events.subscribe',
+        () => {
+          if (!isPanelActive() || !window.orca?.on) return
+          trackOrcaDisposable(
+            window.orca.on(event, () => {
+              void refreshCurrentWorkspacePins(currentHostWorkspaceId, { force: true })
+            })
+          )
+        },
+        { priority: 'background' }
+      ).catch(() => {})
+    }
+  })
